@@ -33,6 +33,16 @@ Answers come back down the same thread. Work flows down the same tree.
 | Project lead | One project's domain. Plans tasks, answers its workers. Never talks to pruett. Lives in its project channel + that channel's context thread. |
 | Worker | Replaceable. Knows only its role definition and one task. Asks only its lead. |
 
+### Communication paths (decided 2026-11-28)
+
+| Path | Rule |
+|---|---|
+| Results up | A lead reports a finished or failed goal to k2. k2 combines the reports and acts on, or answers, anything it can on its own. It goes to pruett only when it can't answer or act. |
+| Lead ↔ lead | Only through k2. The lead asks k2 with `ask=lead-<p>`, and k2 sets a goal for the other lead. |
+| Skip-level | pruett may @mention `lead-<p>` in that project's channel. The lead answers in that thread and tells k2 in hq. |
+| Notifying pruett | A notification hook set per organization in code: a Herdr popup, a Rex pane, Slack, email, or more than one of them. The board stays the record. |
+| Bugs to fix | The lead doesn't wake when k2 replies to its `ask=lead-<p>` thread (`packages/agent/src/watch.ts:54-58`). k2 doesn't wake when a goal is completed or failed (`watch.ts:67`). |
+
 ## Orchestration
 
 | | |

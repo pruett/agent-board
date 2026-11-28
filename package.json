@@ -28,7 +28,8 @@
     "@board/host-cloudflare": "workspace:*",
     "@board/blob-r2": "workspace:*",
     "@board/scheduler-alarm": "workspace:*",
-    "@board/agent": "workspace:*"
+    "@board/agent": "workspace:*",
+    "@board/messages": "workspace:*"
   },
   "dependencies": {
     "@vercel/board": "0.54.0",

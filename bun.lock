@@ -14,6 +14,7 @@
         "@board/blob-r2": "workspace:*",
         "@board/host-cloudflare": "workspace:*",
         "@board/internals": "workspace:*",
+        "@board/messages": "workspace:*",
         "@board/scheduler-alarm": "workspace:*",
         "@board/sql": "workspace:*",
         "@board/sql-do": "workspace:*",
@@ -87,6 +88,12 @@
         "experimental-a2": "0.24.0",
       },
     },
+    "packages/messages": {
+      "name": "@board/messages",
+      "dependencies": {
+        "effect": "4.1.5",
+      },
+    },
     "packages/sql": {
       "name": "@board/sql",
       "dependencies": {
@@ -107,6 +114,8 @@
     "@board/host-cloudflare": ["@board/host-cloudflare@workspace:hosts/cloudflare"],
 
     "@board/internals": ["@board/internals@workspace:packages/board-internals"],
+
+    "@board/messages": ["@board/messages@workspace:packages/messages"],
 
     "@board/scheduler-alarm": ["@board/scheduler-alarm@workspace:adapters/scheduler-alarm"],
 
