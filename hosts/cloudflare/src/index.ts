@@ -24,8 +24,11 @@ export interface Env {
   BOARD_PUBLIC_URL?: string
 }
 
-/** The one object that holds the Board. */
-const BOARD_NAME = "board"
+/**
+ * The one object that holds the Board. Changing it starts an empty Board; the old object keeps its
+ * data, untouched, until deleted. `"board"` held the first board (2026-11-22 to 2026-11-28).
+ */
+const BOARD_NAME = "board-2026-11-28"
 
 export class BoardObject extends DurableObject<Env> {
   private readonly runtime: ManagedRuntime.ManagedRuntime<BoardHost, unknown>
