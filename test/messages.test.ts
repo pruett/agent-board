@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Exit, Option } from "effect"
-import { checkRoute, fromLabels, type Message, toLabels } from "@board/messages"
+import { checkRoute, fromLabels, type Message, receiver, toLabels } from "@board/messages"
 
 const read = (labels: Record<string, string>) => Effect.runSync(fromLabels(labels))
 const readExit = (labels: Record<string, string>) => Effect.runSyncExit(fromLabels(labels))
@@ -10,6 +10,7 @@ describe("labels", () => {
   test("each kind reads back from the labels it writes", () => {
     const messages: Array<Message> = [
       { msg: "owner", intent: "goal" },
+      { msg: "owner", intent: "change", project: "fleet2" },
       { msg: "goal", goal: "fleet2" },
       { msg: "ask", ask: "lead-fleet2" },
       { msg: "ask", ask: "k2" },
@@ -38,6 +39,19 @@ describe("labels", () => {
       { msg: "owner" },
       { msg: "gossip" },
     ]) expect(Exit.isFailure(readExit(labels))).toBe(true)
+  })
+})
+
+describe("receivers", () => {
+  test("each kind reaches the level it is for", () => {
+    expect(receiver({ msg: "owner", intent: "goal" }, "hq")).toEqual({ level: "k2" })
+    expect(receiver({ msg: "owner", intent: "goal", project: "fleet2" }, "hq")).toEqual({ level: "k2" })
+    expect(receiver({ msg: "owner", intent: "question" }, "fleet2")).toEqual({ level: "lead", project: "fleet2" })
+    expect(receiver({ msg: "goal", goal: "fleet2" }, "hq")).toEqual({ level: "lead", project: "fleet2" })
+    expect(receiver({ msg: "ask", ask: "lead-fleet2" }, "hq")).toEqual({ level: "k2" })
+    expect(receiver({ msg: "ask", ask: "k2" }, "hq")).toEqual({ level: "owner" })
+    expect(receiver({ msg: "report", goal: "fleet2", outcome: "completed" }, "hq")).toEqual({ level: "k2" })
+    expect(receiver({ msg: "task", role: "reviewer" }, "fleet2")).toEqual({ level: "worker", project: "fleet2", role: "reviewer" })
   })
 })
 

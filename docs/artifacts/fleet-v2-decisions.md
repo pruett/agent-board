@@ -38,6 +38,7 @@ Answers come back down the same thread. Work flows down the same tree.
 | Path | Rule |
 |---|---|
 | Results up | A lead reports a finished or failed goal to k2. k2 combines the reports and acts on, or answers, anything it can on its own. It goes to pruett only when it can't answer or act. |
+| pruett's posts | A cheap classifier labels each post with its intent (goal · question · change · rule · note) and the project it is about. The classifier runs at k2's intake: every post in hq goes to k2, with the project as a hint (none means a new project, no project, or unsure). k2 runs on every post for now; code doesn't post goals itself even when the project is clear. About 5% of posts go straight to a lead, by an @mention in its project channel. Agent messages are labeled by code and never classified. Schemas: `packages/messages`. |
 | Lead ↔ lead | Only through k2. The lead asks k2 with `ask=lead-<p>`, and k2 sets a goal for the other lead. |
 | Skip-level | pruett may @mention `lead-<p>` in that project's channel. The lead answers in that thread and tells k2 in hq. |
 | Notifying pruett | A notification hook set per organization in code: a Herdr popup, a Rex pane, Slack, email, or more than one of them. The board stays the record. |

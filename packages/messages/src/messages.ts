@@ -3,8 +3,8 @@
  *
  * A message's kind lives in its `msg` label, and its other labels are the kind's fields; the text is
  * the body. Agents write these labels when they post, so code reads an agent's message without a
- * model. The owner writes plain text: a classifier picks its intent and labels it `msg=owner
- * intent=…`, and from then on it is handled the same way.
+ * model. The owner writes plain text: a classifier picks its intent and the project it is about,
+ * and labels it `msg=owner intent=… [project=…]`; from then on it is handled the same way.
  */
 import { Effect, Option, Schema } from "effect"
 
@@ -43,6 +43,17 @@ export const intentCriteria = {
 export const Intent = Schema.Literals(["goal", "question", "change", "rule", "note"])
 export type Intent = typeof Intent.Type
 
+/**
+ * The classifier's questions about one owner post, asked in one request. `projects` in its state
+ * lists the project channels. `intent` and `project` are choices; `aboutProject` is the yes/no check
+ * that tells code when no project fits (a choice always picks one).
+ */
+export const classifierQuestions = {
+  intent: "What does the owner want from this message?",
+  aboutProject: "Is this message about one of the projects in `projects`?",
+  project: "Which project in `projects` is this message about?",
+} as const
+
 // ---------------------------------------------------------------------------------------------
 // The messages
 
@@ -51,8 +62,12 @@ export type Intent = typeof Intent.Type
  * answers, and its thread's root says what it answers.
  */
 export const Message = Schema.Union([
-  /** The owner's post, once classified. In hq for k2, or in a project channel @mentioning its lead. */
-  Schema.Struct({ msg: Schema.tag("owner"), intent: Intent }),
+  /**
+   * The owner's post, once classified at k2's intake. In hq it goes to k2; `project` is the project
+   * the classifier found it is about, a hint k2 acts on (absent: a new project, none, or unsure).
+   * In a project channel, @mentioning its lead, it goes to that lead.
+   */
+  Schema.Struct({ msg: Schema.tag("owner"), intent: Intent, project: Schema.optionalKey(Project) }),
   /** k2 hands a project's lead a goal: a task in hq. */
   Schema.Struct({ msg: Schema.tag("goal"), goal: Project }),
   /** A question one level up: a task in hq, blocked until answered in its thread. */
@@ -116,6 +131,26 @@ export const checkRoute = Effect.fnUntraced(function*(sender: Sender, message: M
   }
   return message
 })
+
+/** Who a message is for: a level, the project for a lead or worker, and the role for a worker. */
+export interface Receiver {
+  readonly level: Level
+  readonly project?: string
+  readonly role?: typeof Role.Type
+}
+
+/**
+ * Who receives `message`, posted in `channel`. Work goes down, asks and reports go up, and an
+ * answer goes back to whoever asked, as a reply in the asker's thread (so it is not a kind here).
+ */
+export const receiver = (message: Message, channel: string): Receiver =>
+  Message.match(message, {
+    owner: (): Receiver => (channel === "hq" ? { level: "k2" } : { level: "lead", project: channel }),
+    goal: (m): Receiver => ({ level: "lead", project: m.goal }),
+    ask: (m): Receiver => (m.ask === "k2" ? { level: "owner" } : { level: "k2" }),
+    report: (): Receiver => ({ level: "k2" }),
+    task: (m): Receiver => ({ level: "worker", project: channel, role: m.role }),
+  })
 
 // ---------------------------------------------------------------------------------------------
 // Labels in and out
