@@ -44,14 +44,20 @@ export const Intent = Schema.Literals(["goal", "question", "change", "rule", "no
 export type Intent = typeof Intent.Type
 
 /**
- * The classifier's questions about one owner post, asked in one request. `projects` in its state
- * lists the project channels. `intent` and `project` are choices; `aboutProject` is the yes/no check
- * that tells code when no project fits (a choice always picks one).
+ * The classifier's questions about one owner post, asked in one request (see classifier.ts for the
+ * state they read). `intent` and `project` are choices; `aboutProject` is the yes/no check that tells
+ * code when no project fits, since a choice always picks one.
  */
 export const classifierQuestions = {
-  intent: "What does the owner want from this message?",
-  aboutProject: "Is this message about one of the projects in `projects`?",
-  project: "Which project in `projects` is this message about?",
+  intent: "What does the owner want from `message`?",
+  aboutProject: {
+    instructions: "Is `message` about one of the projects in `projects`?",
+    criteria: {
+      true: "The message is about work in one of the listed projects.",
+      false: "The message starts something new, is about the whole organization, or names no listed project.",
+    },
+  },
+  project: "Which project in `projects` is `message` about?",
 } as const
 
 // ---------------------------------------------------------------------------------------------
