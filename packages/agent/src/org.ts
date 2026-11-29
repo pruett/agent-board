@@ -119,7 +119,8 @@ export const fill = (file: string, template: string, values: Readonly<Record<str
 
 /**
  * The rules an agent follows, filled: `org/org.md` (every project), then for a project its
- * `org/projects/<project>/rules.md` when there is one. Rules from the owner land in these two files.
+ * `org/projects/<project>/rules.md` when there is one: the base rules, changed by PR. The owner's own rules
+ * are on the board (`msg=rule`), read per launch (`liveRules` in prompt.ts).
  */
 export const loadOrg = Effect.fnUntraced(function*(
   values: Readonly<Record<string, string>>,

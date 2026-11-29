@@ -1,8 +1,16 @@
 # The organization
 
 How the agents on the board are organized, as files the programs read at launch. Change one in a
-pull request and every new run follows it. Rules from the owner arrive as posts the classifier
-labels `intent=rule`; the orchestrator writes each into the right file below and lands it as a PR.
+pull request and every new run follows it. `org.md` and `projects/<p>/rules.md` are the base rules,
+changed this way.
+
+The owner's own rules live on the board, not here: root posts in hq labeled `msg=rule` and
+`scope=org` (every project) or `scope=<project>`. The owner's post the classifier labels
+`intent=rule` reaches the orchestrator, which posts the rule (`vb post hq … --label msg=rule`),
+changes it (`vb edit <id>`) or ends it (`vb label <id> status=retired`). Every agent reads the live
+ones (org and its project, retired left out) at each launch, so a rule applies from the next event
+or task on, and puts them after the org rules as "Rules from <owner>". If the read fails the agent
+still starts, told to read them itself.
 
 ```
 org/
@@ -39,5 +47,5 @@ Agents launch with only their role's skills and no MCP servers. Your own CLAUDE.
 them unless the machine sets `AGENT_CLAUDE_CONFIG_DIR` to a Claude config folder for agents, logged
 in once: `CLAUDE_CONFIG_DIR=<dir> claude /login`.
 
-The message kinds the instructions name (`msg=owner|goal|ask|report|task`) are defined in
+The message kinds the instructions name (`msg=owner|goal|ask|report|task|rule`) are defined in
 `packages/messages`. Decisions behind these rules: `docs/artifacts/fleet-v2-decisions.md`.

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Console, Deferred, Effect, Fiber, Layer, Option } from "effect"
@@ -18,6 +18,8 @@ import {
   type Task,
   loadOrg,
   resolveRole,
+  type Rule,
+  rulesSection,
   type WorkerConfig,
   type WorkerRole,
 } from "@board/agent"
@@ -58,12 +60,21 @@ describe("agent choice", () => {
 
 describe("prompt", () => {
   test("the org rules, the role file, then the task", async () => {
-    const prompt = buildPrompt({ org: await Effect.runPromise(loadOrg(values)), instructions: (await load("implementer")).instructions, profile: "implementer-test", taskId: "7" })
+    const prompt = buildPrompt({ org: await Effect.runPromise(loadOrg(values)), rules: "", instructions: (await load("implementer")).instructions, profile: "implementer-test", taskId: "7" })
     expect(prompt).toStartWith("# How the organization runs")
     expect(prompt).toContain("## Workers")
     expect(prompt).toContain("# Your role\n\nYou are implementer-test, an implementer.")
     expect(prompt).toEndWith("You already hold task #7 (claimed for you as implementer-test). Read it and its whole thread: vb read 7. Finish with vb tasks complete or vb tasks fail, then exit.")
     expect(prompt).not.toContain("{{")
+    expect(prompt).not.toContain("# Rules from")
+  })
+
+  test("the owner's live rules sit between the org rules and the role, one line each", async () => {
+    const rules = rulesSection("pruett", { _tag: "Read", rules: [{ id: "2", scope: "org", text: "Tests first" }, { id: "3", scope: "fleet2", text: "Bun only" }] })
+    const prompt = buildPrompt({ org: await Effect.runPromise(loadOrg(values)), rules, instructions: (await load("implementer")).instructions, profile: "implementer-test", taskId: "7" })
+    expect(prompt).toContain("\n\n# Rules from pruett\n\n- Tests first (#2, org)\n- Bun only (#3, fleet2)\n\n# Your role\n\n")
+    expect(prompt.indexOf("## Workers")).toBeLessThan(prompt.indexOf("# Rules from pruett"))
+    expect(rulesSection("pruett", { _tag: "Read", rules: [] })).toBe("")
   })
 })
 
@@ -84,6 +95,8 @@ const fakeBoard = (options: {
   renewFails?: string
   /** Overrides renew: the nth call's answer (0-based). */
   renew?: (n: number) => Effect.Effect<void, BoardError>
+  /** The owner's rules for a project (none: no rules). */
+  rules?: (project: string | undefined) => Effect.Effect<Array<Rule>, BoardError>
 }) => {
   const calls: Array<string> = []
   const held = new Set<string>()
@@ -120,6 +133,7 @@ const fakeBoard = (options: {
         calls.push(`release ${id}`)
         held.delete(id)
       }),
+    rules: options.rules ?? (() => Effect.succeed([])),
   })
   return { board, calls, held }
 }
@@ -145,8 +159,145 @@ const task: Task = { id: "9", channel: "fleet2", labels: { role: "implementer" }
 
 /** Runs `body` on a TestClock with the event log silenced. */
 const quiet = { ...console, log: () => {} } as unknown as Console.Console
-const run = <A, E>(layer: Layer.Layer<Board>, body: Effect.Effect<A, E, Board>) =>
-  Effect.runPromise(body.pipe(Effect.provide(Layer.merge(layer, TestClock.layer())), Effect.provideService(Console.Console, quiet)))
+const run = <A, E>(layer: Layer.Layer<Board>, body: Effect.Effect<A, E, Board>, console: Console.Console = quiet) =>
+  Effect.runPromise(body.pipe(Effect.provide(Layer.merge(layer, TestClock.layer())), Effect.provideService(Console.Console, console)))
+
+/**
+ * What `vb read hq --label msg=rule --label scope=org|fleet2 --json` printed on a local board (fields
+ * trimmed), plus a lumen rule the board would not return for that filter: the fake CLI below filters
+ * by the scope label as the board does.
+ */
+const ruleThreads = [
+  { id: "2", text: "Always write tests first, then code", labels: { msg: "rule", scope: "org" }, createdAt: "2026-11-29T17:39:58.441Z" },
+  { id: "3", text: "fleet2: use bun only", labels: { msg: "rule", scope: "fleet2" }, createdAt: "2026-11-29T17:39:58.516Z" },
+  { id: "4", text: "lumen: never deploy fridays", labels: { msg: "rule", scope: "lumen" }, createdAt: "2026-11-29T17:39:58.586Z" },
+  { id: "5", text: "old org rule", labels: { msg: "rule", scope: "org", status: "retired" }, createdAt: "2026-11-29T17:39:58.656Z" },
+].map((m) => ({
+  message: {
+    ...m,
+    channel: "hq",
+    re: null,
+    replyTo: null,
+    thread: `t${m.id}`,
+    reactions: {},
+    by: { actor: "token:user:pruett", principal: "token:user:pruett", profile: null },
+    editedAt: null,
+    deleted: false,
+    attachments: [],
+    version: Number(m.id),
+    author: { kind: "person", handle: "pruett", name: "pruett", avatar: null, verified: true },
+  },
+  replies: 0,
+  last: null,
+}))
+
+/** A stand-in for `vb`: answers `read hq --label msg=rule --label scope=…` from ruleThreads, newest first, and records its argv. */
+const fakeVb = () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-vb-"))
+  const script = join(dir, "vb.ts")
+  const argvFile = join(dir, "argv.json")
+  writeFileSync(join(dir, "threads.json"), JSON.stringify(ruleThreads))
+  writeFileSync(script, `const args = process.argv.slice(2)
+await Bun.write(${JSON.stringify(argvFile)}, JSON.stringify(args))
+const threads = JSON.parse(await Bun.file(${JSON.stringify(join(dir, "threads.json"))}).text())
+const scope = args.find((a) => a.startsWith("scope="))?.slice(6).split("|") ?? []
+console.log(JSON.stringify({ threads: threads.filter((t) => scope.includes(t.message.labels.scope)).reverse(), cursor: "9", older: null }))`)
+  return { vb: [process.execPath, script], argv: () => JSON.parse(readFileSync(argvFile, "utf8")) as Array<string>, dir }
+}
+
+describe("rules", () => {
+  test("Board.rules reads org and the project's rules, leaves out retired ones, oldest first", async () => {
+    const vb = fakeVb()
+    try {
+      const board = Board.cli({ vb: vb.vb, profile: "implementer-test" })
+      const rules = await Effect.runPromise(Board.use((b) => b.rules("fleet2")).pipe(Effect.provide(board)))
+      expect(vb.argv()).toEqual(["read", "hq", "--label", "msg=rule", "--label", "scope=org|fleet2", "--limit", "200", "--as", "implementer-test", "--json"])
+      expect(rules).toEqual([
+        { id: "2", scope: "org", text: "Always write tests first, then code" },
+        { id: "3", scope: "fleet2", text: "fleet2: use bun only" },
+      ])
+      const org = await Effect.runPromise(Board.use((b) => b.rules()).pipe(Effect.provide(board)))
+      expect(vb.argv()).toContain("scope=org")
+      expect(org.map((r) => r.id)).toEqual(["2"])
+    } finally {
+      rmSync(vb.dir, { recursive: true, force: true })
+    }
+  })
+
+  test("a worker's prompt has the live org and task-project rules, not another project's or a retired one", async () => {
+    const vb = fakeVb()
+    const { board, held } = fakeBoard({ channels: [] })
+    const cli = Board.of({ ...board, rules: (project) => Board.use((b) => b.rules(project)).pipe(Effect.provide(Board.cli({ vb: vb.vb, profile: "implementer-test" }))) })
+    held.add(task.id)
+    try {
+      await run(
+        Layer.succeed(Board, cli),
+        Effect.gen(function*() {
+          const exit = yield* Deferred.make<number>()
+          yield* Deferred.succeed(exit, 0)
+          const { launcher, started } = fakeLauncher(exit)
+          yield* runTask(config, role, { ...task, channel: "fleet2/sub" }).pipe(Effect.provideService(Launcher, launcher))
+          const prompt = started[0]!.at(-1)!
+          expect(prompt).toContain("# Rules from pruett\n\n- Always write tests first, then code (#2, org)\n- fleet2: use bun only (#3, fleet2)\n\n# Your role")
+          expect(prompt).not.toContain("lumen")
+          expect(prompt).not.toContain("old org rule")
+        }),
+      )
+    } finally {
+      rmSync(vb.dir, { recursive: true, force: true })
+    }
+  })
+
+  test("a failed rules read still launches, with where to read them, and logs it", async () => {
+    const asked: Array<string | undefined> = []
+    const { board, held } = fakeBoard({
+      channels: [],
+      rules: (project) => {
+        asked.push(project)
+        return Effect.fail(new BoardError({ command: "read hq rules", reason: "http_error", message: "503" }))
+      },
+    })
+    held.add(task.id)
+    const lines: Array<string> = []
+    const capture = { ...console, log: (line: string) => lines.push(line) } as unknown as Console.Console
+    await run(
+      Layer.succeed(Board, board),
+      Effect.gen(function*() {
+        const exit = yield* Deferred.make<number>()
+        yield* Deferred.succeed(exit, 0)
+        const { launcher, started } = fakeLauncher(exit)
+        yield* runTask(config, role, task).pipe(Effect.provideService(Launcher, launcher))
+        expect(started.length).toBe(1)
+        expect(started[0]!.at(-1)).toContain(
+          "# Rules from pruett\n\nThe live rules could not be read (http_error: 503). Read them before acting: vb read hq --label msg=rule\n\n# Your role",
+        )
+      }),
+      capture,
+    )
+    expect(asked).toEqual(["fleet2"])
+    expect(lines.some((l) => l.endsWith("implementer-test could not read the rules: http_error: 503"))).toBe(true)
+  })
+
+  test("each task reads the rules again: a rule posted between two tasks is in the second prompt", async () => {
+    const rules: Array<Rule> = [{ id: "2", scope: "org", text: "Tests first" }]
+    const { board, held } = fakeBoard({ channels: [], rules: () => Effect.sync(() => [...rules]) })
+    await run(
+      Layer.succeed(Board, board),
+      Effect.gen(function*() {
+        const exit = yield* Deferred.make<number>()
+        yield* Deferred.succeed(exit, 0)
+        const { launcher, started } = fakeLauncher(exit)
+        held.add("9")
+        yield* runTask(config, role, task).pipe(Effect.provideService(Launcher, launcher))
+        rules.push({ id: "6", scope: "fleet2", text: "Bun only" })
+        held.add("10")
+        yield* runTask(config, role, { ...task, id: "10" }).pipe(Effect.provideService(Launcher, launcher))
+        expect(started[0]!.at(-1)).not.toContain("Bun only")
+        expect(started[1]!.at(-1)).toContain("- Bun only (#6, fleet2)")
+      }),
+    )
+  })
+})
 
 describe("keepalive and settle", () => {
   test("renews every 5 minutes while the agent runs, and fails the task it left claimed", async () => {

@@ -30,6 +30,14 @@ export interface BoardEvent {
   readonly at: number
 }
 
+/** One of the owner's live rules: a root post in hq labeled `msg=rule scope=<org|project>`, its text the rule. */
+export interface Rule {
+  readonly id: string
+  /** `org` (every project) or a project's name. */
+  readonly scope: string
+  readonly text: string
+}
+
 export class BoardError extends Schema.TaggedError<BoardError>()("BoardError", {
   command: Schema.String,
   reason: Schema.String,
@@ -57,6 +65,8 @@ export class Board extends Context.Service<Board, {
   readonly holds: (id: string) => Effect.Effect<boolean, BoardError>
   readonly fail: (id: string, reason: string) => Effect.Effect<void, BoardError>
   readonly release: (id: string) => Effect.Effect<void, BoardError>
+  /** The owner's live rules for the org and `project` (the org only without one), oldest first; retired ones left out. */
+  readonly rules: (project?: string) => Effect.Effect<Array<Rule>, BoardError>
 }>()("@board/agent/Board") {
   /** `vb` is the argv that runs the board CLI, e.g. `[bun, --no-env-file, <repo>/scripts/vb.ts]`. */
   static readonly cli = (options: { readonly vb: ReadonlyArray<string>; readonly profile: string }) =>
@@ -92,6 +102,18 @@ const Waited = Schema.Struct({
     payload: Schema.optionalKey(Schema.Struct({ by: Schema.optionalKey(Schema.NullOr(Schema.Struct({ actor: Schema.String }))) })),
     message: Schema.Struct({ id: Schema.String, re: Schema.NullOr(Schema.String) }),
   }),
+})
+const RulePage = Schema.Struct({
+  threads: Schema.Array(Schema.Struct({
+    message: Schema.Struct({
+      id: Schema.String,
+      text: Schema.String,
+      re: Schema.NullOr(Schema.String),
+      labels: Schema.Record(Schema.String, Schema.String),
+      createdAt: Schema.String,
+      deleted: Schema.optionalKey(Schema.Boolean),
+    }),
+  })),
 })
 const Failure = Schema.Struct({ reason: Schema.String, message: Schema.String })
 
@@ -200,6 +222,18 @@ const makeCli = ({ vb, profile }: { readonly vb: ReadonlyArray<string>; readonly
       ),
     )
 
+  const rules = (project?: string) =>
+    run(["read", "hq", "--label", "msg=rule", "--label", `scope=${project === undefined ? "org" : `org|${project}`}`, "--limit", "200"]).pipe(
+      Effect.flatMap(decode(RulePage, "read hq rules")),
+      Effect.map(({ threads }) =>
+        threads
+          .map((t) => t.message)
+          .filter((m) => m.re === null && m.deleted !== true && m.labels.msg === "rule" && m.labels.status !== "retired")
+          .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || Number(a.id) - Number(b.id))
+          .map((m): Rule => ({ id: m.id, scope: m.labels.scope ?? "org", text: m.text }))
+      ),
+    )
+
   return Board.of({
     channels,
     threadByLabel,
@@ -210,5 +244,6 @@ const makeCli = ({ vb, profile }: { readonly vb: ReadonlyArray<string>; readonly
     holds,
     fail: (id, reason) => Effect.asVoid(run(["tasks", "fail", id, reason])),
     release: (id) => Effect.asVoid(run(["tasks", "release", id])),
+    rules,
   })
 }

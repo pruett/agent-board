@@ -33,8 +33,8 @@ export interface WatchConfig {
   /** The repo root: the agent's cwd and where `.agent/` logs go. */
   readonly repo: string
   readonly triggers: ReadonlyArray<Trigger>
-  /** The whole prompt for one event. */
-  readonly prompt: (event: BoardEvent) => string
+  /** The whole prompt for one event, read at its launch (the owner's live rules come from the board). */
+  readonly prompt: (event: BoardEvent) => Effect.Effect<string, never, Board>
   /** How long one round of waits lasts before they start again. */
   readonly waitSeconds: number
   readonly exe: Executables
@@ -195,7 +195,8 @@ export const runEvent = (config: WatchConfig, event: BoardEvent) =>
     const launcher = yield* Launcher
     const log = (message: string) => say(config.profile, message)
     const code = yield* Effect.scoped(Effect.gen(function*() {
-      const launch = yield* planLaunch({ role: config.role, prompt: config.prompt(event), labels: {}, exe: config.exe, repo: config.repo, profile: config.profile })
+      const prompt = yield* config.prompt(event)
+      const launch = yield* planLaunch({ role: config.role, prompt, labels: {}, exe: config.exe, repo: config.repo, profile: config.profile })
       const child = yield* launcher.start(launch.argv, {
         cwd: config.repo,
         prefix: `[${config.profile} #${event.messageId}]`,

@@ -17,6 +17,8 @@ describe("labels", () => {
       { msg: "report", goal: "fleet2", outcome: "failed" },
       { msg: "task", role: "implementer", type: "fix", risk: "high" },
       { msg: "task", role: "researcher" },
+      { msg: "rule", scope: "org" },
+      { msg: "rule", scope: "fleet2" },
     ]
     for (const message of messages) expect(read(toLabels(message))).toEqual(Option.some(message))
   })
@@ -38,6 +40,8 @@ describe("labels", () => {
       { msg: "ask", ask: "worker-7" },
       { msg: "owner" },
       { msg: "gossip" },
+      { msg: "rule" },
+      { msg: "rule", scope: "Fleet 2" },
     ]) expect(Exit.isFailure(readExit(labels))).toBe(true)
   })
 })
@@ -52,6 +56,9 @@ describe("receivers", () => {
     expect(receiver({ msg: "ask", ask: "orchestrator" }, "hq")).toEqual({ level: "owner" })
     expect(receiver({ msg: "report", goal: "fleet2", outcome: "completed" }, "hq")).toEqual({ level: "orchestrator" })
     expect(receiver({ msg: "task", role: "reviewer" }, "fleet2")).toEqual({ level: "worker", project: "fleet2", role: "reviewer" })
+    // A rule is read at launch by every agent in its scope: all of them for org, one project's otherwise.
+    expect(receiver({ msg: "rule", scope: "org" }, "hq")).toEqual({ level: "everyone" })
+    expect(receiver({ msg: "rule", scope: "fleet2" }, "hq")).toEqual({ level: "everyone", project: "fleet2" })
   })
 })
 
@@ -63,6 +70,8 @@ describe("routes", () => {
     expect(Exit.isSuccess(route({ level: "lead", project: "fleet2" }, { msg: "ask", ask: "lead-fleet2" }))).toBe(true)
     expect(Exit.isSuccess(route({ level: "lead", project: "fleet2" }, { msg: "report", goal: "fleet2", outcome: "completed" }))).toBe(true)
     expect(Exit.isSuccess(route({ level: "lead", project: "fleet2" }, { msg: "task", role: "implementer" }))).toBe(true)
+    expect(Exit.isSuccess(route({ level: "orchestrator" }, { msg: "rule", scope: "org" }))).toBe(true)
+    expect(Exit.isSuccess(route({ level: "orchestrator" }, { msg: "rule", scope: "fleet2" }))).toBe(true)
   })
 
   test("skipping a level, or speaking for another, is refused", () => {
@@ -75,5 +84,9 @@ describe("routes", () => {
     expect(Exit.isFailure(route({ level: "lead", project: "fleet2" }, { msg: "goal", goal: "other" }))).toBe(true)
     expect(Exit.isFailure(route({ level: "lead", project: "fleet2" }, { msg: "report", goal: "other", outcome: "completed" }))).toBe(true)
     expect(Exit.isFailure(route({ level: "orchestrator" }, { msg: "task", role: "implementer" }))).toBe(true)
+    // Only the orchestrator posts the owner's rules, the owner included: the owner says it, the orchestrator writes it down.
+    for (const sender of [{ level: "owner" as const }, { level: "lead" as const, project: "fleet2" }, { level: "worker" as const }]) {
+      expect(Exit.isFailure(route(sender, { msg: "rule", scope: "fleet2" }))).toBe(true)
+    }
   })
 })

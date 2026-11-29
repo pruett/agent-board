@@ -87,6 +87,13 @@ export const Message = Schema.Union([
     type: Schema.optionalKey(TaskType),
     risk: Schema.optionalKey(Risk),
   }),
+  /**
+   * A rule from the owner, standing until it is retired: a root post in hq, its text the rule in the
+   * owner's words. `scope` is `org` (every project) or one project's name. Changing it edits the post
+   * (the board keeps versions); the label `status=retired` ends it. Every agent reads the live rules
+   * for its project at launch, so a rule needs no task or wake-up.
+   */
+  Schema.Struct({ msg: Schema.tag("rule"), scope: Schema.Union([Schema.Literal("org"), Project]) }),
 ]).pipe(Schema.toTaggedUnion("msg"))
 export type Message = typeof Message.Type
 export type Kind = Message["msg"]
@@ -101,6 +108,7 @@ export const senders: { readonly [K in Kind]: ReadonlyArray<Level> } = {
   ask: ["lead", "orchestrator"],
   report: ["lead"],
   task: ["lead"],
+  rule: ["orchestrator"],
 }
 
 /** Who is writing: a level, and the project for a lead. */
@@ -138,16 +146,21 @@ export const checkRoute = Effect.fnUntraced(function*(sender: Sender, message: M
   return message
 })
 
-/** Who a message is for: a level, the project for a lead or worker, and the role for a worker. */
+/**
+ * Who a message is for: a level, the project for a lead or worker, and the role for a worker.
+ * `everyone` is every agent below the owner (orchestrator, leads, workers), narrowed by `project`
+ * when set: they read it at launch rather than being woken by it.
+ */
 export interface Receiver {
-  readonly level: Level
+  readonly level: Level | "everyone"
   readonly project?: string
   readonly role?: typeof Role.Type
 }
 
 /**
  * Who receives `message`, posted in `channel`. Work goes down, asks and reports go up, and an
- * answer goes back to whoever asked, as a reply in the asker's thread (so it is not a kind here).
+ * answer goes back to whoever asked, as a reply in the asker's thread (so it is not a kind here). A
+ * rule goes to everyone in its scope.
  */
 export const receiver = (message: Message, channel: string): Receiver =>
   Message.match(message, {
@@ -156,6 +169,7 @@ export const receiver = (message: Message, channel: string): Receiver =>
     ask: (m): Receiver => (m.ask === "orchestrator" ? { level: "owner" } : { level: "orchestrator" }),
     report: (): Receiver => ({ level: "orchestrator" }),
     task: (m): Receiver => ({ level: "worker", project: channel, role: m.role }),
+    rule: (m): Receiver => (m.scope === "org" ? { level: "everyone" } : { level: "everyone", project: m.scope }),
   })
 
 // ---------------------------------------------------------------------------------------------

@@ -10,8 +10,18 @@
 - {{owner}} talks to the orchestrator in hq. Now and then {{owner}} @mentions a lead in its project channel; that
   lead answers there and tells the orchestrator in hq.
 - Every message has a kind in its `msg` label: `owner` ({{owner}}'s post), `goal` (the orchestrator → a lead),
-  `ask` (a question one level up), `report` (a lead → the orchestrator: how a goal ended), `task` (a lead → workers).
+  `ask` (a question one level up), `report` (a lead → the orchestrator: how a goal ended), `task` (a lead → workers),
+  `rule` ({{owner}}'s standing rule, posted by the orchestrator).
   Write the labels each kind needs; an unlabeled post is read as plain text.
+
+## Rules
+
+- These files (`org/org.md`, and `org/projects/<p>/rules.md` for one project) are the base rules,
+  changed by pull request.
+- {{owner}}'s own rules live on the board: root posts in hq labeled `msg=rule scope=<org|project>`,
+  kept by the orchestrator. Every agent gets the live ones for its project at launch, under
+  "Rules from {{owner}}"; a retired one (`status=retired`) no longer applies. Where one conflicts
+  with these files, {{owner}}'s rule wins.
 
 ## Where things live
 

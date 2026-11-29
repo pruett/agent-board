@@ -6,6 +6,7 @@ import { Console, Effect, Layer, Option } from "effect"
 import { TestClock } from "effect/testing"
 import {
   Board,
+  BoardError,
   type BoardEvent,
   type Child,
   cursorFile,
@@ -18,6 +19,7 @@ import {
   leadProgram,
   leadTriggers,
   readCursors,
+  type Rule,
   step,
   type WatchConfig,
   writeCursors,
@@ -95,7 +97,7 @@ describe("self-filtering", () => {
 describe("prompts", () => {
   test("lead: the org rules, its role file, then the event", async () => {
     const config = await Effect.runPromise(leadProgram("fleet2", "pruett", options))
-    const prompt = config.prompt({ messageId: "8" } as BoardEvent)
+    const prompt = await Effect.runPromise(config.prompt({ messageId: "8" } as BoardEvent).pipe(Effect.provideService(Board, fakeBoard({}).board)))
     expect(prompt).toContain("You are lead-fleet2, the lead of project fleet2.")
     expect(prompt).toContain(`Board writes: \`bun run --cwd ${options.repo} vb <command> --as lead-fleet2\``)
     // A worker's task, a question to the orchestrator (the orchestrator's `--label ask` trigger), and a report on the goal.
@@ -108,13 +110,18 @@ describe("prompts", () => {
   })
   test("orchestrator: the org rules, its role file, then the event", async () => {
     const config = await Effect.runPromise(orchestratorProgram("pruett", options))
-    const prompt = config.prompt({ messageId: "30" } as BoardEvent)
+    const prompt = await Effect.runPromise(config.prompt({ messageId: "30" } as BoardEvent).pipe(Effect.provideService(Board, fakeBoard({}).board)))
     expect(prompt).toStartWith("# How the organization runs\n\npruett (the owner, a person) → the orchestrator")
     expect(prompt).toContain(`Board writes: \`bun run --cwd ${options.repo} vb <command> --as orchestrator\``)
     // The labels the owner's inbox reads, how a question to the owner closes, and the lead's goal trigger.
     expect(prompt).toContain('vb tasks create hq "<question> rec: <your recommendation>" --label msg=ask --label ask=orchestrator')
     expect(prompt).toContain('vb tasks cancel <id> "answered"')
     expect(prompt).toContain("--label msg=goal --label goal=<project>")
+    // The owner's rules: posted, changed and ended on the board.
+    expect(prompt).toContain('vb post hq "<rule in the owner\'s words>" --label msg=rule --label scope=<scope>')
+    expect(prompt).toContain('vb edit <id> "<new text>"')
+    expect(prompt).toContain("vb label <id> status=retired")
+    expect(prompt).toContain("vb read hq --label msg=rule")
     expect(prompt).toEndWith("The event: vb read 30. One turn, then exit.")
     expect(prompt).not.toContain("{{")
     expect(config.role.model).toBe("claude-fable-5-1")
@@ -125,8 +132,9 @@ describe("prompts", () => {
  * A board in memory. Each `channel filters` key has a list of events in cursor order; a wait gets the
  * first one after its cursor, or never returns (so the race goes to another trigger). Records every wait.
  */
-const fakeBoard = (events: Record<string, Array<BoardEvent>>, cursors: Record<string, string> = {}) => {
+const fakeBoard = (events: Record<string, Array<BoardEvent>>, cursors: Record<string, string> = {}, rules: Array<Rule> = []) => {
   const waits: Array<string> = []
+  const rulesAsked: Array<string | undefined> = []
   const board = Board.of({
     channels: Effect.succeed([]),
     roleThread: (role) => Effect.succeed(role === "lead" ? "5" : "4"),
@@ -143,8 +151,14 @@ const fakeBoard = (events: Record<string, Array<BoardEvent>>, cursors: Record<st
     holds: () => Effect.succeed(false),
     fail: () => Effect.void,
     release: () => Effect.void,
+    // As the board answers `--label scope=org|<project>`: the org's rules and the project's.
+    rules: (project) =>
+      Effect.sync(() => {
+        rulesAsked.push(project)
+        return rules.filter((r) => r.scope === "org" || r.scope === project)
+      }),
   })
-  return { board, waits }
+  return { board, waits, rulesAsked }
 }
 
 /** A launcher whose child exits at once; records each prompt. */
@@ -359,5 +373,66 @@ describe("the orchestrator loop", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe("rules at each launch", () => {
+  const rules: Array<Rule> = [
+    { id: "2", scope: "org", text: "Tests first" },
+    { id: "3", scope: "fleet2", text: "Bun only" },
+    { id: "4", scope: "lumen", text: "No deploys on Friday" },
+  ]
+
+  test("a lead's prompt has the org's and its project's rules, not another project's", async () => {
+    const { board, rulesAsked } = fakeBoard({ [PROJECT]: [ev("13", "task.blocked", "implementer-test", "8")] }, {}, rules)
+    const { launcher, prompts } = fakeLauncher()
+    await run(board, launcher, Effect.gen(function*() {
+      const config = yield* leadProgram("fleet2", "pruett", options)
+      yield* step(config, yield* initialState(config.triggers))
+    }))
+    expect(rulesAsked).toEqual(["fleet2"])
+    expect(prompts[0]).toContain("# Rules from pruett\n\n- Tests first (#2, org)\n- Bun only (#3, fleet2)\n\n# Your role\n\nYou are lead-fleet2")
+    expect(prompts[0]).not.toContain("No deploys on Friday")
+  })
+
+  test("the orchestrator's prompt has the org's rules", async () => {
+    const { board, rulesAsked } = fakeBoard({ "hq --label ask": [ev("60", "task.created", "lead-fleet2", "59")] }, {}, rules)
+    const { launcher, prompts } = fakeLauncher()
+    await run(board, launcher, Effect.gen(function*() {
+      const config = yield* orchestratorProgram("pruett", options)
+      yield* step(config, yield* initialState(config.triggers))
+    }))
+    expect(rulesAsked).toEqual([undefined])
+    expect(prompts[0]).toContain("# Rules from pruett\n\n- Tests first (#2, org)\n\n# Your role")
+  })
+
+  test("rules are read per event: a rule posted between two events is in the second prompt", async () => {
+    const live: Array<Rule> = [{ id: "2", scope: "org", text: "Tests first" }]
+    const { board } = fakeBoard({
+      [PROJECT]: [ev("13", "task.blocked", "implementer-test", "8"), ev("15", "task.blocked", "implementer-test", "9")],
+    }, {}, live)
+    const { launcher, prompts } = fakeLauncher()
+    await run(board, launcher, Effect.gen(function*() {
+      const config = yield* leadProgram("fleet2", "pruett", options)
+      const state = yield* initialState(config.triggers)
+      yield* step(config, state)
+      live.push({ id: "16", scope: "fleet2", text: "Bun only" })
+      yield* step(config, state)
+    }))
+    expect(prompts[0]).not.toContain("Bun only")
+    expect(prompts[1]).toContain("- Tests first (#2, org)\n- Bun only (#16, fleet2)")
+  })
+
+  test("a failed rules read still runs the event, with where to read them", async () => {
+    const { board } = fakeBoard({ [PROJECT]: [ev("13", "task.blocked", "implementer-test", "8")] })
+    const failing = Board.of({ ...board, rules: () => Effect.fail(new BoardError({ command: "read hq rules", reason: "http_error", message: "503" })) })
+    const { launcher, prompts } = fakeLauncher()
+    await run(failing, launcher, Effect.gen(function*() {
+      const config = yield* leadProgram("fleet2", "pruett", options)
+      yield* step(config, yield* initialState(config.triggers))
+    }))
+    expect(prompts.length).toBe(1)
+    expect(prompts[0]).toContain("The live rules could not be read (http_error: 503). Read them before acting: vb read hq --label msg=rule\n\n# Your role")
+    expect(lines.some((l) => l.endsWith("lead-fleet2 could not read the rules: http_error: 503"))).toBe(true)
   })
 })

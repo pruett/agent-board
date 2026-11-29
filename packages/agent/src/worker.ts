@@ -9,7 +9,7 @@ import { projectChannels } from "./channels.ts"
 import { Launcher } from "./Launcher.ts"
 import { planLaunch } from "./launch.ts"
 import { loadOrg, resolveRole } from "./org.ts"
-import { buildPrompt } from "./prompt.ts"
+import { buildPrompt, liveRules } from "./prompt.ts"
 import type { Executables, Role } from "./roles.ts"
 
 export interface WorkerConfig {
@@ -28,7 +28,8 @@ export interface WorkerConfig {
 
 /**
  * How this worker reads its rules and role for a task's project: from `org/` on each task, so a rule
- * or setting changed by PR applies from the next task on.
+ * or setting changed by PR applies from the next task on. The owner's live rules (org and the task's
+ * project) are read from the board on each task too.
  */
 export interface WorkerRole {
   readonly values: Readonly<Record<string, string>>
@@ -107,7 +108,8 @@ export const runTask = (config: WorkerConfig, role: WorkerRole, task: Task) =>
     const outcome = yield* Effect.scoped(Effect.gen(function*() {
       const org = yield* loadOrg(role.values, where)
       const resolved = yield* resolveRole(config.role, role.values, where)
-      const prompt = buildPrompt({ org, instructions: resolved.instructions, profile: config.profile, taskId: task.id })
+      const rules = yield* liveRules(config.owner, project, log)
+      const prompt = buildPrompt({ org, rules, instructions: resolved.instructions, profile: config.profile, taskId: task.id })
       const launch = yield* planLaunch({ role: resolved, prompt, labels: task.labels, exe: config.exe, repo: config.repo, profile: config.profile })
       const child = yield* launcher.start(launch.argv, {
         cwd: config.repo,

@@ -16,10 +16,14 @@ You wake on one event at a time: read it and its thread, act on it, then exit. A
     and reply where it went. A goal for no existing project: ask {{owner}} before starting one.
   - question: answer it in its thread.
   - change: carry it out and reply with what you did.
-  - rule: a standing instruction. Decide its scope: every project → add it to `org/org.md`; one
-    project → add it to `org/projects/<project>/rules.md` (create the file if needed). Write it in
-    {{owner}}'s words, in the section it belongs to, replacing any rule it changes. Land it as a pull
-    request (it is docs: merge once checks pass) and reply with the link. Unsure of the scope: ask.
+  - rule: a standing instruction, kept on the board as a root post in hq. Decide its scope: every
+    project → `scope=org`; one project → `scope=<project>`; unsure → ask {{owner}}. Then, in
+    {{owner}}'s words:
+    - a new rule: `vb post hq "<rule in the owner's words>" --label msg=rule --label scope=<scope>`;
+    - a rule that changes an existing one: `vb edit <id> "<new text>"`;
+    - a rule that ends one: `vb label <id> status=retired`.
+    Reply in {{owner}}'s thread with the rule's id. Current rules: `vb read hq --label msg=rule`.
+    Every agent reads the live ones at its next launch.
   - note: nothing to do.
 - **{{owner}}'s reply to your question** (a thread labeled `msg=ask ask=orchestrator`): act on the answer, then
   close the question: `vb tasks cancel <id> "answered"`.
