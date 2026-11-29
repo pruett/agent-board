@@ -224,6 +224,24 @@ describe("rules", () => {
     }
   })
 
+  test("Board.rules reads every older page, and a root's own scope decides (not a reply's)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "agent-vb-pages-"))
+    const script = join(dir, "vb.ts")
+    const thread = (id: string, labels: Record<string, string>) => ({ message: { id, text: `rule ${id}`, re: null, labels, createdAt: `2026-11-29T00:00:${id.padStart(2, "0")}.000Z` } })
+    // Page 1: retired rules, and a fleet rule listed only because a reply in it says scope=fleet2.
+    const first = { threads: [thread("9", { msg: "rule", scope: "org", status: "retired" }), thread("8", { msg: "rule", scope: "fleet" })], older: "p2" }
+    // Page 2 (--before p2): the live org rule.
+    const second = { threads: [thread("1", { msg: "rule", scope: "org" })], older: null }
+    writeFileSync(script, `const args = process.argv.slice(2)
+console.log(JSON.stringify(args.includes("--before") ? ${JSON.stringify(second)} : ${JSON.stringify(first)}))`)
+    try {
+      const rules = await Effect.runPromise(Board.use((b) => b.rules("fleet2")).pipe(Effect.provide(Board.cli({ vb: [process.execPath, script], profile: "p" }))))
+      expect(rules).toEqual([{ id: "1", scope: "org", text: "rule 1" }])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test("a worker's prompt has the live org and task-project rules, not another project's or a retired one", async () => {
     const vb = fakeVb()
     const { board, held } = fakeBoard({ channels: [] })

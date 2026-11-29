@@ -88,6 +88,8 @@ const ThreadPage = Schema.Struct({
       createdAt: Schema.String,
     }),
   })),
+  /** The cursor for the next older page (`--before`); null when this is the last. */
+  older: Schema.optionalKey(Schema.NullOr(Schema.String)),
 })
 const Waited = Schema.Struct({ event: Schema.Struct({ cursor: Schema.String }) })
 
@@ -140,17 +142,29 @@ export const make = (options: { readonly run: Run; readonly owner: string; reado
       }
       // Repeated --label flags must all match, so "org or the project" takes one read each.
       const filters = project === undefined ? [[]] : [...new Set(["org", project])].map((scope) => ["--label", `scope=${scope}`])
-      const pages = yield* Effect.forEach(filters, (filter) =>
-        run(["read", "hq", "--label", "msg=rule", ...filter, "--limit", "200"]).pipe(Effect.flatMap(decodeOutput(ThreadPage, "read hq"))))
+      // Every page: retired rules pile up, and a live one may sit behind 200 of them.
+      const readAll = (filter: ReadonlyArray<string>) =>
+        Effect.gen(function*() {
+          const pages: Array<typeof ThreadPage.Type> = []
+          let before: string | null | undefined = undefined
+          do {
+            const page: typeof ThreadPage.Type = yield* run(["read", "hq", "--label", "msg=rule", ...filter, "--limit", "200", ...(before ? ["--before", before] : [])])
+              .pipe(Effect.flatMap(decodeOutput(ThreadPage, "read hq")))
+            pages.push(page)
+            before = page.older
+          } while (before)
+          return pages
+        })
+      // One thread may come back from both reads: keep each once.
+      const threads = (yield* Effect.forEach(filters, readAll)).flat().flatMap((page) => page.threads)
+      const unique = [...new Map(threads.map((thread) => [thread.message.id, thread])).values()]
       // A label on a reply also lists its thread, so the root's own labels decide.
-      return pages
-        .flatMap(({ threads }) =>
-          threads.flatMap(({ message: { id, text, labels, createdAt } }): Array<Rule> =>
-            labels.msg !== "rule" || labels.scope === undefined || labels.status === "retired" ||
-              (project !== undefined && labels.scope !== "org" && labels.scope !== project)
-              ? []
-              : [{ id, scope: labels.scope, text, at: createdAt }]
-          )
+      return unique
+        .flatMap(({ message: { id, text, labels, createdAt } }): Array<Rule> =>
+          labels.msg !== "rule" || labels.scope === undefined || labels.status === "retired" ||
+            (project !== undefined && labels.scope !== "org" && labels.scope !== project)
+            ? []
+            : [{ id, scope: labels.scope, text, at: createdAt }]
         )
         .sort((a, b) => a.at.localeCompare(b.at))
     })

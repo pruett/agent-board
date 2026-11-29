@@ -114,6 +114,8 @@ const RulePage = Schema.Struct({
       deleted: Schema.optionalKey(Schema.Boolean),
     }),
   })),
+  /** The cursor for the next older page (`--before`); null when this is the last. */
+  older: Schema.optionalKey(Schema.NullOr(Schema.String)),
 })
 const Failure = Schema.Struct({ reason: Schema.String, message: Schema.String })
 
@@ -223,16 +225,28 @@ const makeCli = ({ vb, profile }: { readonly vb: ReadonlyArray<string>; readonly
     )
 
   const rules = (project?: string) =>
-    run(["read", "hq", "--label", "msg=rule", "--label", `scope=${project === undefined ? "org" : `org|${project}`}`, "--limit", "200"]).pipe(
-      Effect.flatMap(decode(RulePage, "read hq rules")),
-      Effect.map(({ threads }) =>
-        threads
-          .map((t) => t.message)
-          .filter((m) => m.re === null && m.deleted !== true && m.labels.msg === "rule" && m.labels.status !== "retired")
-          .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || Number(a.id) - Number(b.id))
-          .map((m): Rule => ({ id: m.id, scope: m.labels.scope ?? "org", text: m.text }))
-      ),
-    )
+    Effect.gen(function*() {
+      const scopes = project === undefined ? ["org"] : ["org", project]
+      const filter = ["read", "hq", "--label", "msg=rule", "--label", `scope=${scopes.join("|")}`, "--limit", "200"]
+      // Every page: retired rules pile up, and a live one may sit behind 200 of them.
+      const messages: Array<(typeof RulePage.Type)["threads"][number]["message"]> = []
+      let before: string | null | undefined = undefined
+      do {
+        const page: typeof RulePage.Type = yield* run([...filter, ...(before ? ["--before", before] : [])]).pipe(
+          Effect.flatMap(decode(RulePage, "read hq rules")),
+        )
+        messages.push(...page.threads.map((t) => t.message))
+        before = page.older
+      } while (before)
+      // A label on a reply also lists its thread, so the root's own labels decide, scope included.
+      return messages
+        .filter((m) =>
+          m.re === null && m.deleted !== true && m.labels.msg === "rule" && m.labels.status !== "retired" &&
+          scopes.includes(m.labels.scope ?? "")
+        )
+        .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || Number(a.id) - Number(b.id))
+        .map((m): Rule => ({ id: m.id, scope: m.labels.scope!, text: m.text }))
+    })
 
   return Board.of({
     channels,

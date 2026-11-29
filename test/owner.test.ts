@@ -110,6 +110,21 @@ describe("Owner", () => {
     ])
   })
 
+  test("rules reads every older page, and lists a thread both reads return once", () => {
+    const calls: Array<ReadonlyArray<string>> = []
+    const run: Run = (args) =>
+      Effect.sync(() => {
+        calls.push(args)
+        // Every read returns rule 2 (an org rule with a fleet2-labeled reply); the first page of each also points older.
+        return args.includes("--before")
+          ? { threads: [rule("1", "org", 21)], older: null }
+          : { threads: [rule("2", "org", 22), rule("3", "org", 23, { status: "retired" })], older: "p2" }
+      })
+    const rules = Effect.runSync(make({ run, owner: "pruett", waitSeconds: 1 }).rules("fleet2"))
+    expect(rules.map((r) => r.id)).toEqual(["1", "2"])
+    expect(calls.filter((c) => c.includes("--before")).length).toBe(2)
+  })
+
   test("rules refuses a bad project name before reading", () => {
     const { calls, owner } = fakeRules(board)
     expect(Exit.isFailure(Effect.runSyncExit(owner.rules("Fleet 2")))).toBe(true)
