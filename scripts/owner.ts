@@ -3,15 +3,16 @@
  *   post "<text>" [--to <project>]   to the orchestrator in hq, or with --to, to that project's lead
  *   inbox [--follow] [--json]        what waits on you; --follow keeps printing changes
  *   answer <id> "<text>"             reply to a question, which wakes the orchestrator
- * --json prints one JSON object per line (the `Update` contract in @board/owner), for adapters:
+ *   rules [--project <p>]            the live rules: all, or the org's and one project's
+ * --json prints one JSON object per line (the `Update` and `Rule` contracts in @board/owner), for adapters:
  * a Rex pane, a Herdr popup, a notifier. Settings: `.env` (see ./env.ts), plus OWNER (default pruett).
  */
 import { join } from "node:path"
 import { Cause, Effect, Exit, Schema, Stream } from "effect"
-import { type Item, Owner, Update } from "@board/owner"
+import { type Item, Owner, Rule, Update } from "@board/owner"
 import { repoRoot } from "./env.ts"
 
-const usage = `usage: bun run owner post "<text>" [--to <project>] | inbox [--follow] [--json] | answer <id> "<text>"`
+const usage = `usage: bun run owner post "<text>" [--to <project>] | inbox [--follow] [--json] | answer <id> "<text>" | rules [--project <p>] [--json]`
 const [command = "", ...rest] = process.argv.slice(2)
 const flag = (name: string) => rest.includes(name)
 const option = (name: string) => {
@@ -21,6 +22,7 @@ const option = (name: string) => {
 const positional = rest.filter((arg, i) => !arg.startsWith("--") && !rest[i - 1]?.startsWith("--to"))
 const json = flag("--json")
 const encode = Schema.encodeSync(Update)
+const encodeRule = Schema.encodeSync(Rule)
 
 const show = (item: Item) =>
   `#${item.id}  ${item.from} asks${item.waitingOn === "orchestrator" ? " (answered, waiting on the orchestrator)" : ""}: ${item.question.split("\n")[0]}`
@@ -49,6 +51,16 @@ const program = Effect.gen(function*() {
       const items = yield* owner.inbox
       for (const item of items) print({ type: "open", item })
       if (!json && items.length === 0) console.log("nothing waits on you")
+      return
+    }
+    case "rules": {
+      const project = option("--project")
+      if (flag("--project") && project === undefined) return yield* Effect.die(usage)
+      const rules = yield* owner.rules(project)
+      for (const rule of rules) {
+        console.log(json ? JSON.stringify(encodeRule(rule)) : `#${rule.id}  [${rule.scope}]  ${rule.text.split("\n")[0]}`)
+      }
+      if (!json && rules.length === 0) console.log("no rules yet")
       return
     }
     default:

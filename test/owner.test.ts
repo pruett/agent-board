@@ -67,6 +67,55 @@ describe("Owner", () => {
     expect(calls.filter((c) => c[0] === "wait").map((c) => c[c.indexOf("--after") + 1])).toEqual(["101", "102"])
   })
 
+  const rule = (id: string, scope: string, day: number, extra: Record<string, string> = {}) => ({
+    message: { id, text: `rule ${id}`, labels: { msg: "rule", scope, ...extra }, createdAt: `2026-11-${day}T00:00:00.000Z` },
+    replies: 0,
+    last: null,
+  })
+  /** A fake `vb read`: the threads whose root has the asked scope (every thread without one). */
+  const fakeRules = (threads: Array<ReturnType<typeof rule>>) => {
+    const calls: Array<ReadonlyArray<string>> = []
+    const run: Run = (args) =>
+      Effect.sync(() => {
+        calls.push(args)
+        const scope = args.find((a) => a.startsWith("scope="))?.slice("scope=".length)
+        return { threads: threads.filter((t) => scope === undefined || t.message.labels.scope === scope), cursor: "9", older: null }
+      })
+    return { calls, owner: make({ run, owner: "pruett", waitSeconds: 1 }) }
+  }
+  const board = [
+    rule("1", "fleet2", 21),
+    rule("2", "org", 22),
+    rule("3", "lumen", 23),
+    rule("4", "org", 24, { status: "retired" }),
+    rule("5", "org", 25),
+    // Listed because a reply in it is labeled msg=rule; the root is not a rule.
+    rule("6", "org", 26, { msg: "ask" }),
+  ]
+
+  test("rules without a project: one read, every scope, retired dropped, oldest first", () => {
+    const { calls, owner } = fakeRules([...board].reverse())
+    expect(Effect.runSync(owner.rules()).map((r) => r.id)).toEqual(["1", "2", "3", "5"])
+    expect(calls).toEqual([["read", "hq", "--label", "msg=rule", "--limit", "200"]])
+  })
+
+  test("rules for a project: the org's and the project's, merged oldest first", () => {
+    const { calls, owner } = fakeRules(board)
+    const rules = Effect.runSync(owner.rules("fleet2"))
+    expect(rules.map((r) => r.id)).toEqual(["1", "2", "5"])
+    expect(rules[0]).toEqual({ id: "1", scope: "fleet2", text: "rule 1", at: "2026-11-21T00:00:00.000Z" })
+    expect(calls).toEqual([
+      ["read", "hq", "--label", "msg=rule", "--label", "scope=org", "--limit", "200"],
+      ["read", "hq", "--label", "msg=rule", "--label", "scope=fleet2", "--limit", "200"],
+    ])
+  })
+
+  test("rules refuses a bad project name before reading", () => {
+    const { calls, owner } = fakeRules(board)
+    expect(Exit.isFailure(Effect.runSyncExit(owner.rules("Fleet 2")))).toBe(true)
+    expect(calls).toEqual([])
+  })
+
   test("a board failure is an error", () => {
     const owner = make({ run: () => Effect.fail(new BoardError({ command: "tasks", reason: "unauthorized", message: "no" })), owner: "pruett", waitSeconds: 1 })
     expect(Exit.isFailure(Effect.runSyncExit(owner.inbox))).toBe(true)

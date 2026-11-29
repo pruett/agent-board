@@ -152,6 +152,7 @@ bun run owner post "how is it going?" --to fleet2     # to lead-fleet2, by @ment
 bun run owner inbox                                   # questions waiting on you (open ask=orchestrator tasks)
 bun run owner answer 857 "yes, ship it"               # a reply in its thread, which wakes the orchestrator
 bun run owner inbox --follow --json                   # one JSON line per change, for adapters
+bun run owner rules --project fleet2                  # the live rules: the org's and fleet2's (without --project, all)
 ```
 
 Clients (a Rex pane, a Herdr popup, a web page, a Slack or email notifier) are adapters over the
