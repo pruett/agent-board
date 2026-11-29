@@ -31,6 +31,17 @@ export const Update = Schema.Union([
 ]).pipe(Schema.toTaggedUnion("type"))
 export type Update = typeof Update.Type
 
+/** A live rule: a root message in hq labeled `msg=rule`, not `status=retired`. */
+export const Rule = Schema.Struct({
+  id: Schema.String,
+  /** `org` (every project) or one project's name. */
+  scope: Schema.String,
+  text: Schema.String,
+  /** When it was posted (ISO 8601). */
+  at: Schema.String,
+})
+export type Rule = typeof Rule.Type
+
 // ---------------------------------------------------------------------------------------------
 // The service
 
@@ -41,6 +52,8 @@ export class Owner extends Context.Service<Owner, {
   readonly inbox: Effect.Effect<Array<Item>, BoardError>
   /** Answer an item: a reply in its thread, which wakes the orchestrator. Returns the reply's ID. */
   readonly answer: (id: string, text: string) => Effect.Effect<string, BoardError>
+  /** The live rules, oldest first: every scope, or with `project`, the org's and that project's. */
+  readonly rules: (project?: string) => Effect.Effect<Array<Rule>, BoardError>
   /** The inbox now (each item as `open`), then each change as it happens. Never ends by itself. */
   readonly follow: Stream.Stream<Update, BoardError>
 }>()("@board/owner/Owner") {
@@ -65,6 +78,16 @@ const TaskPage = Schema.Struct({
     last: Schema.NullOr(Schema.Struct({ author: Schema.Struct({ kind: Schema.String, handle: Schema.String }) })),
   })),
   cursor: Schema.optionalKey(Schema.NullOr(Schema.String)),
+})
+const ThreadPage = Schema.Struct({
+  threads: Schema.Array(Schema.Struct({
+    message: Schema.Struct({
+      id: Schema.String,
+      text: Schema.String,
+      labels: Schema.Record(Schema.String, Schema.String),
+      createdAt: Schema.String,
+    }),
+  })),
 })
 const Waited = Schema.Struct({ event: Schema.Struct({ cursor: Schema.String }) })
 
@@ -110,6 +133,28 @@ export const make = (options: { readonly run: Run; readonly owner: string; reado
   const answer = (id: string, text: string) =>
     run(["reply", id, text]).pipe(Effect.flatMap(decodeOutput(Posted, "reply")), Effect.map(({ message }) => message.id))
 
+  const rules = (project?: string) =>
+    Effect.gen(function*() {
+      if (project !== undefined && !Schema.is(Project)(project)) {
+        return yield* new BoardError({ command: "rules", reason: "bad_project", message: `not a project name: ${project}` })
+      }
+      // Repeated --label flags must all match, so "org or the project" takes one read each.
+      const filters = project === undefined ? [[]] : [...new Set(["org", project])].map((scope) => ["--label", `scope=${scope}`])
+      const pages = yield* Effect.forEach(filters, (filter) =>
+        run(["read", "hq", "--label", "msg=rule", ...filter, "--limit", "200"]).pipe(Effect.flatMap(decodeOutput(ThreadPage, "read hq"))))
+      // A label on a reply also lists its thread, so the root's own labels decide.
+      return pages
+        .flatMap(({ threads }) =>
+          threads.flatMap(({ message: { id, text, labels, createdAt } }): Array<Rule> =>
+            labels.msg !== "rule" || labels.scope === undefined || labels.status === "retired" ||
+              (project !== undefined && labels.scope !== "org" && labels.scope !== project)
+              ? []
+              : [{ id, scope: labels.scope, text, at: createdAt }]
+          )
+        )
+        .sort((a, b) => a.at.localeCompare(b.at))
+    })
+
   /** Waits for the next event on an ask thread after `cursor`; a timeout is not an error, just a recheck. */
   const next = (cursor: string | undefined) =>
     run(["wait", "hq", ...asksFilter, ...(cursor === undefined ? [] : ["--after", cursor]), "--timeout", `${options.waitSeconds}s`]).pipe(
@@ -141,5 +186,5 @@ export const make = (options: { readonly run: Run; readonly owner: string; reado
       }),
   )
 
-  return Owner.of({ post, inbox: Effect.map(page, ({ items }) => items), answer, follow })
+  return Owner.of({ post, inbox: Effect.map(page, ({ items }) => items), answer, rules, follow })
 }
