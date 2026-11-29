@@ -15,6 +15,7 @@
         "@board/host-cloudflare": "workspace:*",
         "@board/internals": "workspace:*",
         "@board/messages": "workspace:*",
+        "@board/owner": "workspace:*",
         "@board/scheduler-alarm": "workspace:*",
         "@board/sql": "workspace:*",
         "@board/sql-do": "workspace:*",
@@ -94,6 +95,14 @@
         "effect": "4.1.5",
       },
     },
+    "packages/owner": {
+      "name": "@board/owner",
+      "dependencies": {
+        "@board/agent": "workspace:*",
+        "@board/messages": "workspace:*",
+        "effect": "4.1.5",
+      },
+    },
     "packages/sql": {
       "name": "@board/sql",
       "dependencies": {
@@ -116,6 +125,8 @@
     "@board/internals": ["@board/internals@workspace:packages/board-internals"],
 
     "@board/messages": ["@board/messages@workspace:packages/messages"],
+
+    "@board/owner": ["@board/owner@workspace:packages/owner"],
 
     "@board/scheduler-alarm": ["@board/scheduler-alarm@workspace:adapters/scheduler-alarm"],
 

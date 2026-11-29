@@ -105,13 +105,17 @@ const parseJson = (text: string): unknown => {
   }
 }
 
-const makeCli = ({ vb, profile }: { readonly vb: ReadonlyArray<string>; readonly profile: string }): Board["Service"] => {
-  /** Runs one CLI command and returns its JSON; a non-zero exit becomes a BoardError with the CLI's reason. */
-  const run = Effect.fnUntraced(function*(args: ReadonlyArray<string>) {
+/**
+ * Runs one `vb` command with `--json` (and `--as <profile>` for an agent; none: the person) and
+ * returns its JSON. A non-zero exit becomes a BoardError with the CLI's reason.
+ */
+export const vbRunner = ({ vb, profile }: { readonly vb: ReadonlyArray<string>; readonly profile?: string | undefined }) =>
+  Effect.fnUntraced(function*(args: ReadonlyArray<string>) {
     const command = args.slice(0, 3).join(" ")
     const out = yield* Effect.tryPromise({
       try: async (signal) => {
-        const proc = Bun.spawn([...vb, ...args, "--as", profile, "--json"], { stdout: "pipe", stderr: "pipe", stdin: "ignore", signal })
+        const argv = [...vb, ...args, ...(profile === undefined ? [] : ["--as", profile]), "--json"]
+        const proc = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", stdin: "ignore", signal })
         const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
         return { stdout, stderr, code }
       },
@@ -125,10 +129,15 @@ const makeCli = ({ vb, profile }: { readonly vb: ReadonlyArray<string>; readonly
     })
   })
 
-  const decode = <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S, command: string) => (json: unknown) =>
-    Schema.decodeUnknownEffect(schema)(json).pipe(
-      Effect.mapError((e) => new BoardError({ command, reason: "bad_output", message: String(e) })),
-    )
+/** Decodes a command's JSON with `schema`; output that doesn't fit is a BoardError (bad_output). */
+export const decodeOutput = <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S, command: string) => (json: unknown) =>
+  Schema.decodeUnknownEffect(schema)(json).pipe(
+    Effect.mapError((e) => new BoardError({ command, reason: "bad_output", message: String(e) })),
+  )
+
+const makeCli = ({ vb, profile }: { readonly vb: ReadonlyArray<string>; readonly profile: string }): Board["Service"] => {
+  const run = vbRunner({ vb, profile })
+  const decode = decodeOutput
 
   const channels = Effect.gen(function*() {
     const paths: Array<string> = []

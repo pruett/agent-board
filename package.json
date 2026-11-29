@@ -12,7 +12,8 @@
     "typecheck": "tsc -b",
     "vb": "bun --no-env-file scripts/vb.ts",
     "agent": "bun --no-env-file scripts/agent.ts",
-    "classify": "bun --no-env-file scripts/classify.ts"
+    "classify": "bun --no-env-file scripts/classify.ts",
+    "owner": "bun --no-env-file scripts/owner.ts"
   },
   "devDependencies": {
     "@board/internals": "workspace:*",
@@ -30,7 +31,8 @@
     "@board/blob-r2": "workspace:*",
     "@board/scheduler-alarm": "workspace:*",
     "@board/agent": "workspace:*",
-    "@board/messages": "workspace:*"
+    "@board/messages": "workspace:*",
+    "@board/owner": "workspace:*"
   },
   "dependencies": {
     "@vercel/board": "0.54.0",

@@ -1,4 +1,4 @@
-export { Board, BoardError, type BoardEvent, type Task } from "./Board.ts"
+export { Board, BoardError, type BoardEvent, decodeOutput, type Task, vbRunner } from "./Board.ts"
 export { projectChannels } from "./channels.ts"
 export { type Child, LaunchError, Launcher, type StartOptions } from "./Launcher.ts"
 export { coordinatorModel, k2Program, leadProgram, type ProgramOptions } from "./programs.ts"

@@ -142,6 +142,22 @@ missed.
 is tried again; if none has succeeded 14 minutes after the last one, the worker stops the agent,
 releases the task and logs `lease lost`, so the 15-minute claim never lapses under a running agent.
 
+## Talk to the organization as the owner
+
+Any machine with the owner's `BOARD_TOKEN` (`.env`):
+
+```sh
+bun run owner post "add dark mode to fleet2"          # to k2 in hq
+bun run owner post "how is it going?" --to fleet2     # to lead-fleet2, by @mention in its channel
+bun run owner inbox                                   # questions waiting on you (open ask=k2 tasks)
+bun run owner answer 857 "yes, ship it"               # a reply in its thread, which wakes k2
+bun run owner inbox --follow --json                   # one JSON line per change, for adapters
+```
+
+Clients (a Rex pane, a Herdr popup, a web page, a Slack or email notifier) are adapters over the
+`Owner` service in `packages/owner`; `--follow --json` prints its `Update` contract
+(`{"type":"open","item":…}` or `{"type":"closed","id":…}`).
+
 ## Develop
 
 Bun workspaces and Effect v4. `bun install` applies `patches/@vercel%2Fboard@0.54.0.patch`,

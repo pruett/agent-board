@@ -41,6 +41,7 @@ Answers come back down the same thread. Work flows down the same tree.
 | pruett's posts | A cheap classifier labels each post with its intent (goal · question · change · rule · note) and the project it is about. The classifier runs at k2's intake: every post in hq goes to k2, with the project as a hint (none means a new project, no project, or unsure). k2 runs on every post for now; code doesn't post goals itself even when the project is clear. About 5% of posts go straight to a lead, by an @mention in its project channel. Agent messages are labeled by code and never classified. Schemas: `packages/messages`. |
 | Lead ↔ lead | Only through k2. The lead asks k2 with `ask=lead-<p>`, and k2 sets a goal for the other lead. |
 | Skip-level | pruett may @mention `lead-<p>` in that project's channel. The lead answers in that thread and tells k2 in hq. |
+| Owner interface | One core, `Owner` in `packages/owner` (post, inbox, answer, follow), used by any machine with pruett's token. Clients are adapters over its `Update` stream; `bun run owner` is the first. |
 | Notifying pruett | A notification hook set per organization in code: a Herdr popup, a Rex pane, Slack, email, or more than one of them. The board stays the record. |
 | Bugs to fix | The lead doesn't wake when k2 replies to its `ask=lead-<p>` thread (`packages/agent/src/watch.ts:54-58`). k2 doesn't wake when a goal is completed or failed (`watch.ts:67`). |
 
