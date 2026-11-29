@@ -7,8 +7,10 @@ import { Clock, Console, DateTime, Duration, Effect, Option } from "effect"
 import { Board, BoardError, type Task } from "./Board.ts"
 import { projectChannels } from "./channels.ts"
 import { Launcher } from "./Launcher.ts"
+import { planLaunch } from "./launch.ts"
+import { loadOrg, resolveRole } from "./org.ts"
 import { buildPrompt } from "./prompt.ts"
-import { agentFor, type Executables, launchArgv, type Role } from "./roles.ts"
+import type { Executables, Role } from "./roles.ts"
 
 export interface WorkerConfig {
   readonly role: Role
@@ -20,13 +22,22 @@ export interface WorkerConfig {
   /** AGENT_CHANNELS: a comma list that replaces the board's project channels. */
   readonly channels: string | undefined
   readonly exe: Executables
+  /** The person the organization answers to: fills `{{owner}}` in the org files. */
+  readonly owner: string
 }
 
-/** The hq threads every prompt points at. */
-export interface RoleThreads {
-  readonly rulesId: string
-  readonly roleId: string
+/**
+ * How this worker reads its rules and role for a task's project: from `org/` on each task, so a rule
+ * or setting changed by PR applies from the next task on.
+ */
+export interface WorkerRole {
+  readonly values: Readonly<Record<string, string>>
+  /** Override the `org/` folder (tests). */
+  readonly dir?: string
 }
+
+/** A task's project: its channel's first part. */
+const projectOf = (channel: string) => channel.split("/")[0]!
 
 export const renewEvery = Duration.minutes(5)
 /** How long one renew may take before it counts as failed. */
@@ -49,13 +60,13 @@ const claimLost: Outcome = { _tag: "ClaimLost" }
 const leaseLost: Outcome = { _tag: "LeaseLost" }
 
 /** Runs a fresh agent on a task this profile holds, and settles it as failed if the agent exits still holding it. */
-export const runTask = (config: WorkerConfig, threads: RoleThreads, task: Task) =>
+export const runTask = (config: WorkerConfig, role: WorkerRole, task: Task) =>
   Effect.gen(function*() {
     const board = yield* Board
     const launcher = yield* Launcher
     const log = (message: string) => say(config.profile, message)
-    const agent = agentFor(config.role, task.labels)
-    const prompt = buildPrompt({ profile: config.profile, role: config.role, repo: config.repo, taskId: task.id, ...threads })
+    const project = projectOf(task.channel)
+    const where = { project, ...(role.dir === undefined ? {} : { dir: role.dir }) }
 
     /**
      * Renews every 5 minutes. A failed renew (an error or no answer in 30 s) is tried again at the next
@@ -94,17 +105,26 @@ export const runTask = (config: WorkerConfig, threads: RoleThreads, task: Task) 
     })
 
     const outcome = yield* Effect.scoped(Effect.gen(function*() {
-      const child = yield* launcher.start(launchArgv(agent, prompt, config.exe), {
+      const org = yield* loadOrg(role.values, where)
+      const resolved = yield* resolveRole(config.role, role.values, where)
+      const prompt = buildPrompt({ org, instructions: resolved.instructions, profile: config.profile, taskId: task.id })
+      const launch = yield* planLaunch({ role: resolved, prompt, labels: task.labels, exe: config.exe, repo: config.repo, profile: config.profile })
+      const child = yield* launcher.start(launch.argv, {
         cwd: config.repo,
         prefix: `[${config.profile} #${task.id}]`,
         logFile: join(config.repo, ".agent", config.profile, `${task.id}.log`),
+        env: launch.env,
       })
-      yield* log(`started #${task.id} pid ${child.pid} (${agent.kind} ${agent.model})`)
+      if (launch.missingSkills.length > 0) yield* log(`skills not on this machine, left out: ${launch.missingSkills.join(", ")}`)
+      yield* log(`started #${task.id} pid ${child.pid} (${launch.agent.kind} ${launch.agent.model})`)
       const exited = child.exited.pipe(Effect.map((code): Outcome => ({ _tag: "Exited", code })))
       return yield* Effect.raceFirst(exited, keepalive)
     }).pipe(
       Effect.catchTag("LaunchError", (e) =>
         log(`could not start ${e.argv0} for #${task.id}: ${e.message}`).pipe(Effect.as<Outcome>({ _tag: "Exited", code: 127 }))
+      ),
+      Effect.catchTag("OrgError", (e) =>
+        log(`could not start #${task.id}: ${e.file}: ${e.message}`).pipe(Effect.as<Outcome>({ _tag: "Exited", code: 127 }))
       ),
     ))
 
@@ -136,7 +156,7 @@ export const runTask = (config: WorkerConfig, threads: RoleThreads, task: Task) 
   )
 
 /** Looks in each project channel in turn, one claim with a wait per channel, and runs each task it gets. */
-export const round = (config: WorkerConfig, threads: RoleThreads) =>
+export const round = (config: WorkerConfig, role: WorkerRole) =>
   Effect.gen(function*() {
     const board = yield* Board
     const paths = config.channels === undefined ? yield* board.channels : []
@@ -149,7 +169,7 @@ export const round = (config: WorkerConfig, threads: RoleThreads) =>
       const claimed = yield* board.claimReady(channel, config.role, `${config.waitSeconds}s`)
       if (Option.isSome(claimed)) {
         yield* say(config.profile, `claimed #${claimed.value.id} in ${claimed.value.channel}`)
-        yield* runTask(config, threads, claimed.value)
+        yield* runTask(config, role, claimed.value)
       }
     }
   })
@@ -157,10 +177,12 @@ export const round = (config: WorkerConfig, threads: RoleThreads) =>
 /** Forever: rounds over the project channels. A board error is logged and the loop goes on after a wait. */
 export const work = (config: WorkerConfig) =>
   Effect.gen(function*() {
-    const board = yield* Board
-    const threads: RoleThreads = { rulesId: yield* board.roleThread("worker"), roleId: yield* board.roleThread(config.role) }
-    yield* say(config.profile, `waiting for ${config.role} tasks (rules #${threads.rulesId}, role #${threads.roleId})`)
-    return yield* round(config, threads).pipe(
+    const role: WorkerRole = { values: { owner: config.owner, profile: config.profile, repo: config.repo } }
+    // Check the org-wide files once at start, so a broken one shows now rather than on the first task.
+    const resolved = yield* resolveRole(config.role, role.values)
+    yield* loadOrg(role.values)
+    yield* say(config.profile, `waiting for ${config.role} tasks (${resolved.agent} ${resolved.model}, skills: ${resolved.skills.join(", ") || "none"})`)
+    return yield* round(config, role).pipe(
       Effect.catch((e) =>
         say(config.profile, `error: ${e._tag} ${"reason" in e ? e.reason : ""} ${e.message}`).pipe(
           Effect.andThen(Effect.sleep(Duration.seconds(config.waitSeconds))),

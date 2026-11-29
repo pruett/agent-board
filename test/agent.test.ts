@@ -16,28 +16,34 @@ import {
   round,
   runTask,
   type Task,
+  loadOrg,
+  resolveRole,
   type WorkerConfig,
+  type WorkerRole,
 } from "@board/agent"
 
 const config: WorkerConfig = {
   role: "implementer",
   profile: "implementer-test",
-  repo: "/repo",
+  repo: mkdtempSync(join(tmpdir(), "agent-repo-")),
   waitSeconds: 60,
   channels: undefined,
   exe: { claude: "claude", codex: "codex" },
+  owner: "pruett",
 }
-const threads = { rulesId: "422", roleId: "425" }
+const values = { owner: "pruett", profile: "implementer-test", repo: config.repo }
+const load = (r: string) => Effect.runPromise(resolveRole(r, values))
+const role: WorkerRole = { values }
 
 describe("agent choice", () => {
-  test("each role has its agent", () => {
-    expect(agentFor("implementer", {})).toEqual({ kind: "claude", model: "claude-opus-5-5" })
-    expect(agentFor("researcher", {})).toEqual({ kind: "claude", model: "claude-haiku-5-5" })
-    expect(agentFor("reviewer", {})).toEqual({ kind: "codex", model: "gpt-6.1-sol" })
+  test("each role's agent comes from its role file", async () => {
+    expect(agentFor(await load("implementer"), {})).toEqual({ kind: "claude", model: "claude-opus-5-5" })
+    expect(agentFor(await load("researcher"), {})).toEqual({ kind: "claude", model: "claude-haiku-5-5" })
+    expect(agentFor(await load("reviewer"), {})).toEqual({ kind: "codex", model: "gpt-6.1-sol" })
   })
-  test("a researcher on a design task gets the stronger model", () => {
-    expect(agentFor("researcher", { type: "design" })).toEqual({ kind: "claude", model: "claude-fable-5-1" })
-    expect(agentFor("implementer", { type: "design" }).model).toBe("claude-opus-5-5")
+  test("a researcher on a design task gets the stronger model", async () => {
+    expect(agentFor(await load("researcher"), { type: "design" })).toEqual({ kind: "claude", model: "claude-fable-5-1" })
+    expect(agentFor(await load("implementer"), { type: "design" }).model).toBe("claude-opus-5-5")
   })
   test("argv keeps the prompt as one item", () => {
     const prompt = "say $HOME `x` \"q\""
@@ -51,13 +57,13 @@ describe("agent choice", () => {
 })
 
 describe("prompt", () => {
-  test("names the profile, the task, and the threads to read", () => {
-    expect(buildPrompt({ profile: "implementer-mac", role: "implementer", repo: "/r", taskId: "7", rulesId: "422", roleId: "425" })).toBe(
-      "You are implementer-mac, a implementer. Board writes: bun run --cwd /r vb <command> --as implementer-mac. " +
-        "You already hold task #7 (claimed for you; renew it with vb tasks renew 7 --as implementer-mac before each 15 min lease ends). " +
-        "Read #422 (the rules every worker follows), #425 (your role), then vb read 7 and its whole thread. " +
-        "Follow the brief. Finish with vb tasks complete or vb tasks fail, then exit.",
-    )
+  test("the org rules, the role file, then the task", async () => {
+    const prompt = buildPrompt({ org: await Effect.runPromise(loadOrg(values)), instructions: (await load("implementer")).instructions, profile: "implementer-test", taskId: "7" })
+    expect(prompt).toStartWith("# How the organization runs")
+    expect(prompt).toContain("## Workers")
+    expect(prompt).toContain("# Your role\n\nYou are implementer-test, an implementer.")
+    expect(prompt).toEndWith("You already hold task #7 (claimed for you as implementer-test). Read it and its whole thread: vb read 7. Finish with vb tasks complete or vb tasks fail, then exit.")
+    expect(prompt).not.toContain("{{")
   })
 })
 
@@ -151,7 +157,7 @@ describe("keepalive and settle", () => {
       Effect.gen(function*() {
         const exit = yield* Deferred.make<number>()
         const { launcher, started } = fakeLauncher(exit)
-        const fiber = yield* runTask(config, threads, task).pipe(Effect.provideService(Launcher, launcher), Effect.forkChild)
+        const fiber = yield* runTask(config, role, task).pipe(Effect.provideService(Launcher, launcher), Effect.forkChild)
         yield* TestClock.adjust("4 minutes")
         expect(calls.filter((c) => c.startsWith("renew"))).toEqual([])
         yield* TestClock.adjust("1 minute")
@@ -174,7 +180,7 @@ describe("keepalive and settle", () => {
       Effect.gen(function*() {
         const exit = yield* Deferred.make<number>()
         const { launcher } = fakeLauncher(exit)
-        const fiber = yield* runTask(config, threads, task).pipe(Effect.provideService(Launcher, launcher), Effect.forkChild)
+        const fiber = yield* runTask(config, role, task).pipe(Effect.provideService(Launcher, launcher), Effect.forkChild)
         yield* Effect.yieldNow
         held.delete(task.id)
         yield* Deferred.succeed(exit, 0)
@@ -193,7 +199,7 @@ describe("keepalive and settle", () => {
       Effect.gen(function*() {
         const exit = yield* Deferred.make<number>()
         const fake = fakeLauncher(exit)
-        const fiber = yield* runTask(config, threads, task).pipe(Effect.provideService(Launcher, fake.launcher), Effect.forkChild)
+        const fiber = yield* runTask(config, role, task).pipe(Effect.provideService(Launcher, fake.launcher), Effect.forkChild)
         yield* TestClock.adjust("5 minutes")
         yield* Fiber.join(fiber)
         killed = fake.killed()
@@ -212,7 +218,7 @@ describe("keepalive and settle", () => {
       Effect.gen(function*() {
         const exit = yield* Deferred.make<number>()
         const fake = fakeLauncher(exit)
-        const fiber = yield* runTask(config, threads, task).pipe(Effect.provideService(Launcher, fake.launcher), Effect.forkChild)
+        const fiber = yield* runTask(config, role, task).pipe(Effect.provideService(Launcher, fake.launcher), Effect.forkChild)
         // Tries at 5:00 and 10:30 (each times out 30 s later), then at 14:00, the last chance.
         yield* TestClock.adjust("14 minutes")
         expect(calls).toEqual(["renew 9", "renew 9", "renew 9"])
@@ -239,7 +245,7 @@ describe("keepalive and settle", () => {
       Effect.gen(function*() {
         const exit = yield* Deferred.make<number>()
         const fake = fakeLauncher(exit)
-        const fiber = yield* runTask(config, threads, task).pipe(Effect.provideService(Launcher, fake.launcher), Effect.forkChild)
+        const fiber = yield* runTask(config, role, task).pipe(Effect.provideService(Launcher, fake.launcher), Effect.forkChild)
         yield* TestClock.adjust("23 minutes")
         expect(fake.killed()).toBe(false)
         expect(calls.length).toBe(4)
@@ -260,7 +266,7 @@ describe("keepalive and settle", () => {
       Effect.gen(function*() {
         const exit = yield* Deferred.make<number>()
         const fake = fakeLauncher(exit)
-        const fiber = yield* runTask(config, threads, task).pipe(Effect.provideService(Launcher, fake.launcher), Effect.forkChild)
+        const fiber = yield* runTask(config, role, task).pipe(Effect.provideService(Launcher, fake.launcher), Effect.forkChild)
         yield* TestClock.adjust("14 minutes")
         yield* Fiber.join(fiber)
       }),
@@ -277,7 +283,7 @@ describe("keepalive and settle", () => {
       Effect.gen(function*() {
         const exit = yield* Deferred.make<number>()
         const fake = fakeLauncher(exit)
-        const fiber = yield* runTask(config, threads, task).pipe(Effect.provideService(Launcher, fake.launcher), Effect.forkChild)
+        const fiber = yield* runTask(config, role, task).pipe(Effect.provideService(Launcher, fake.launcher), Effect.forkChild)
         yield* Effect.yieldNow
         yield* Fiber.interrupt(fiber)
         killed = fake.killed()
@@ -298,7 +304,7 @@ describe("channel rotation", () => {
         const exit = yield* Deferred.make<number>()
         yield* Deferred.succeed(exit, 1)
         const { launcher, started } = fakeLauncher(exit)
-        yield* round(config, threads).pipe(Effect.provideService(Launcher, launcher))
+        yield* round(config, role).pipe(Effect.provideService(Launcher, launcher))
         expect(started.length).toBe(1)
       }),
     )
@@ -314,7 +320,7 @@ describe("channel rotation", () => {
     const { board, calls } = fakeBoard({ channels: ["alpha"] })
     await run(
       Layer.succeed(Board, board),
-      round({ ...config, channels: "fleet2,zeta/" }, threads).pipe(Effect.provideService(Launcher, fakeLauncher(Deferred.makeUnsafe()).launcher)),
+      round({ ...config, channels: "fleet2,zeta/" }, role).pipe(Effect.provideService(Launcher, fakeLauncher(Deferred.makeUnsafe()).launcher)),
     )
     expect(calls).toEqual(["claim fleet2 implementer 60s", "claim zeta/ implementer 60s"])
   })

@@ -105,9 +105,9 @@ Run them from the repo root, each in its own terminal.
 
 **.env:** `BOARD_TOKEN` (and `BOARD_URL` for a board other than the deployed one), as for `vb`
 above. Optional: `AGENT_MACHINE` (a worker's profile is `<role>-<machine>`, default the hostname),
-`AGENT_WAIT` (seconds per wait: 60 for workers, 600 for leads and k2), `AGENT_CHANNELS` (a comma
+`AGENT_WAIT` (seconds per wait: 60 for workers, 600 for leads and the orchestrator), `AGENT_CHANNELS` (a comma
 list of channels workers look in, default every top-level channel but hq), `AGENT_OWNER` (whose hq
-messages wake k2, default `pruett`), `AGENT_CLAUDE` / `AGENT_CODEX` (the executables). `claude`
+messages wake the orchestrator, default `pruett`), `AGENT_CLAUDE` / `AGENT_CODEX` (the executables). `claude`
 and `codex` must be installed and signed in.
 
 | Command | Profile | Wakes on | Then |
@@ -116,22 +116,22 @@ and `codex` must be installed and signed in.
 | `bun run agent reviewer` | `reviewer-<machine>` | a ready `role=reviewer` task | the same, with Codex |
 | `bun run agent researcher` | `researcher-<machine>` | a ready `role=researcher` task | the same, with Claude (Haiku; Fable for `type=design`) |
 | `bun run agent lead fleet2` | `lead-fleet2` | a task in `fleet2` completed, blocked or failed; a task in hq labeled `goal=fleet2` | one Claude (Fable) turn: answers and unblocks, lands or re-plans, or claims the goal and plans it as tasks |
-| `bun run agent k2` | `k2` | a task in hq labeled `ask=…` (a lead's question), or a message from the owner in hq | one Claude (Fable) turn: answers the lead and unblocks, or acts on the message |
+| `bun run agent orchestrator` | `orchestrator` | a task in hq labeled `ask=…` (a lead's question), or a message from the owner in hq | one Claude (Fable) turn: answers the lead and unblocks, or acts on the message |
 
-**How many:** exactly one lead per project and one k2, across all machines: two would both answer
+**How many:** exactly one lead per project and one orchestrator, across all machines: two would both answer
 every event. Workers: as many as the machine can carry, at most one per role per machine (a second
 needs its own `AGENT_MACHINE`, e.g. `AGENT_MACHINE=mac-2`, so its claims are its own).
 
 **Logs:** one line per event on stdout (claimed, woke, started, exited, skipped). Each agent's
 output is also on stdout, prefixed with its profile and message ID, and saved to
 `.agent/<profile>/<task id>.log` (workers) or `.agent/<profile>/<event cursor>-<message id>.log`
-(leads, k2).
+(leads, the orchestrator).
 
 **Stop one:** Ctrl-C, or `kill <pid>` (SIGTERM). It stops the running agent and every process the
 agent started (SIGTERM to its process group, SIGKILL 10 s later), a worker releases the task it
 held, and the program exits 0.
 
-**Restart:** a lead or k2 saves how far it has read on each trigger, and the last 100 events it ran
+**Restart:** a lead or the orchestrator saves how far it has read on each trigger, and the last 100 events it ran
 on each channel, to `.agent/<profile>/cursors.json` after each event it runs or skips, and at start.
 Started again, it goes on from there: events that landed while it was stopped each get their run,
 oldest first, and an event two triggers match runs once. An event whose run was cut off by the stop
@@ -147,10 +147,10 @@ releases the task and logs `lease lost`, so the 15-minute claim never lapses und
 Any machine with the owner's `BOARD_TOKEN` (`.env`):
 
 ```sh
-bun run owner post "add dark mode to fleet2"          # to k2 in hq
+bun run owner post "add dark mode to fleet2"          # to the orchestrator in hq
 bun run owner post "how is it going?" --to fleet2     # to lead-fleet2, by @mention in its channel
-bun run owner inbox                                   # questions waiting on you (open ask=k2 tasks)
-bun run owner answer 857 "yes, ship it"               # a reply in its thread, which wakes k2
+bun run owner inbox                                   # questions waiting on you (open ask=orchestrator tasks)
+bun run owner answer 857 "yes, ship it"               # a reply in its thread, which wakes the orchestrator
 bun run owner inbox --follow --json                   # one JSON line per change, for adapters
 ```
 

@@ -1,6 +1,6 @@
 # Fleet v2 decisions
 
-Everything pruett decided for running agents on the Cloudflare board, in one place. All decided 2026-11-25.
+Everything pruett decided for running agents on the Cloudflare board, in one place. Decided from 2026-11-25. On 2026-11-29 the chief of staff, k2, was renamed **orchestrator** (role, profile, `ask=orchestrator`) to match the other roles.
 Source: Claude artifact "Fleet v2 Decisions" (https://claude.ai/artifact/17WcphMLcpcYbjcbRtusGs), copied 2026-11-27.
 **This file is now the decision log**; keep it current instead of the artifact.
 
@@ -16,20 +16,20 @@ Source: Claude artifact "Fleet v2 Decisions" (https://claude.ai/artifact/17WcphM
 
 ```
 pruett (human)
-  └─ k2 (chief of staff)
+  └─ orchestrator
        ├─ lead-a ── workers, as many as needed
        └─ lead-b ── workers, as many as needed
 
 Questions go up exactly one level, never skipping:
-  worker → its lead     reply in the task thread, then tasks block
-  lead   → k2           a task in hq, label ask=lead-<project>
-  k2     → pruett       a task in hq, label ask=k2, mentions @pruett
+  worker       → its lead      reply in the task thread, then tasks block
+  lead         → orchestrator  a task in hq, label ask=lead-<project>
+  orchestrator → pruett        a task in hq, label ask=orchestrator (pruett's inbox)
 Answers come back down the same thread. Work flows down the same tree.
 ```
 
 | Level | Holds, and where it lives |
 |---|---|
-| k2 | How the organization runs across projects. Answers leads in pruett's place. Asks pruett only when uncertain and the call is high severity, or the answer isn't written down. Lives in `hq` + the org thread. |
+| The orchestrator | How the organization runs across projects. Answers leads in pruett's place. Asks pruett only when uncertain and the call is high severity, or the answer isn't written down. Lives in `hq` + the org thread. |
 | Project lead | One project's domain. Plans tasks, answers its workers. Never talks to pruett. Lives in its project channel + that channel's context thread. |
 | Worker | Replaceable. Knows only its role definition and one task. Asks only its lead. |
 
@@ -37,20 +37,20 @@ Answers come back down the same thread. Work flows down the same tree.
 
 | Path | Rule |
 |---|---|
-| Results up | A lead reports a finished or failed goal to k2. k2 combines the reports and acts on, or answers, anything it can on its own. It goes to pruett only when it can't answer or act. |
-| pruett's posts | A cheap classifier labels each post with its intent (goal · question · change · rule · note) and the project it is about. The classifier runs at k2's intake: every post in hq goes to k2, with the project as a hint (none means a new project, no project, or unsure). k2 runs on every post for now; code doesn't post goals itself even when the project is clear. About 5% of posts go straight to a lead, by an @mention in its project channel. Agent messages are labeled by code and never classified. Schemas: `packages/messages`. |
-| Lead ↔ lead | Only through k2. The lead asks k2 with `ask=lead-<p>`, and k2 sets a goal for the other lead. |
-| Skip-level | pruett may @mention `lead-<p>` in that project's channel. The lead answers in that thread and tells k2 in hq. |
+| Results up | A lead reports a finished or failed goal to the orchestrator. The orchestrator combines the reports and acts on, or answers, anything it can on its own. It goes to pruett only when it can't answer or act. |
+| pruett's posts | A cheap classifier labels each post with its intent (goal · question · change · rule · note) and the project it is about. The classifier runs at the orchestrator's intake: every post in hq goes to the orchestrator, with the project as a hint (none means a new project, no project, or unsure). The orchestrator runs on every post for now; code doesn't post goals itself even when the project is clear. About 5% of posts go straight to a lead, by an @mention in its project channel. Agent messages are labeled by code and never classified. Schemas: `packages/messages`. |
+| Lead ↔ lead | Only through the orchestrator. The lead asks the orchestrator with `ask=lead-<p>`, and the orchestrator sets a goal for the other lead. |
+| Skip-level | pruett may @mention `lead-<p>` in that project's channel. The lead answers in that thread and tells the orchestrator in hq. |
 | Owner interface | One core, `Owner` in `packages/owner` (post, inbox, answer, follow), used by any machine with pruett's token. Clients are adapters over its `Update` stream; `bun run owner` is the first. |
 | Notifying pruett | A notification hook set per organization in code: a Herdr popup, a Rex pane, Slack, email, or more than one of them. The board stays the record. |
-| Bugs to fix | The lead doesn't wake when k2 replies to its `ask=lead-<p>` thread (`packages/agent/src/watch.ts:54-58`). k2 doesn't wake when a goal is completed or failed (`watch.ts:67`). |
+| Bugs to fix | The lead doesn't wake when the orchestrator replies to its `ask=lead-<p>` thread (`packages/agent/src/watch.ts:54-58`). The orchestrator doesn't wake when a goal is completed or failed (`watch.ts:67`). |
 
 ## Orchestration
 
 | | |
 |---|---|
 | Machines pull | Each machine runs `bun run agent <role>` programs. Each waits on the board for its role's trigger, starts a fresh agent, waits for it to end, and waits again. Leads only create tasks; nothing pushes work onto a machine. |
-| Fresh agent per event | Workers: one per task. k2 and leads: one run per board event (a question, a result, a goal), reading their context from the board. Nothing is lost when an agent crashes. |
+| Fresh agent per event | Workers: one per task. The orchestrator and leads: one run per board event (a question, a result, a goal), reading their context from the board. Nothing is lost when an agent crashes. |
 | Workers serve any project | A worker takes the oldest ready task for its role in any project channel. |
 | Machines set capacity | A machine runs as many `agent` programs as it can hold. More machines, more workers. |
 | No stepping on each other | Board claims: `tasks claim --ready <channels> --label role=X` hands each ready task to one agent, held by a lease. No extra locks. |
@@ -59,8 +59,8 @@ Answers come back down the same thread. Work flows down the same tree.
 | Role | Wakes on | Waits with |
 |---|---|---|
 | worker | the oldest ready task for its role | `tasks claim --ready … --label role=X --wait` |
-| lead-&lt;project&gt; | a task in its channel completed, blocked or failed; a goal from k2 | `wait <project> --label board.task=completed\|blocked\|failed` |
-| k2 | a lead's question; a message from pruett | `wait hq` |
+| lead-&lt;project&gt; | a task in its channel completed, blocked or failed; a goal from the orchestrator | `wait <project> --label board.task=completed\|blocked\|failed` |
+| The orchestrator | a lead's question; a message from pruett | `wait hq` |
 
 Built: `bun run agent` is on main (README, "Run agents on a machine").
 
@@ -68,9 +68,10 @@ Built: `bun run agent` is on main (README, "Run agents on a machine").
 
 | | |
 |---|---|
-| Channels | `hq` for k2, plus exactly one channel per project (e.g. `fleet2`). No sub-channels. Old `fleet2/plan`, `fleet2/work`, `fleet2/asks`, `fleet2/decisions`, `hq/asks`, `hq/decisions` are retired (wave 1 history). |
-| Role files (2026-11-29) | Org rules and one file per role live in the repo, under `org/` (`org.md`, `roles/<role>.md`), and are changed by PR. k2 reads them; the lead and workers still read the board threads below until they move. |
-| Context on the board | Threads in `hq`: org (`kind=org`, #421), task labels (`kind=taxonomy`, #434), roles (`kind=role role=…`, #422–#426). Each project's context is a thread in its channel (`kind=project`; fleet2 #431). All still marked `status=draft`. |
+| Channels | `hq` for the orchestrator, plus exactly one channel per project (e.g. `fleet2`). No sub-channels. Old `fleet2/plan`, `fleet2/work`, `fleet2/asks`, `fleet2/decisions`, `hq/asks`, `hq/decisions` are retired (wave 1 history). |
+| Role files (2026-11-29) | Org rules, the worker rules and task labels, and one file per role (the orchestrator, lead, researcher, implementer, reviewer) live in the repo under `org/`, changed by PR. Each agent's prompt is built from them at launch; a role's model and agent are in its frontmatter. |
+| Role settings (2026-11-29) | Each setting resolves project role file → role file → `org/defaults.yaml` → built-in. Roles can set skills (only those load), context files, metadata (instructions, env, labels), denied tools and effort. Rules: `org/org.md` for every project, `org/projects/<p>/rules.md` for one; the owner's `intent=rule` posts reach them through the orchestrator, as PRs. |
+| Context on the board | Only each project's context: a thread in its channel labeled `kind=project`, which its lead starts and keeps current. The old board's org, role and label threads (#421–#434) are replaced by `org/`. |
 | Watching | `bun run vb inspect --port 4800`, then `http://127.0.0.1:4800/c/hq`. |
 
 ## Task labels, v1
@@ -111,9 +112,9 @@ Built: `bun run agent` is on main (README, "Run agents on a machine").
 
 | | |
 |---|---|
-| Approve the drafts (pruett) | Org #421, roles #422–#426, labels #434, fleet2 context #431. Then they lose `status=draft`. |
+| Review the role files (pruett) | `org/org.md` and `org/roles/*.md` were written from the decision log, not from the old board's drafts (#421–#434). Edit them by PR. |
 | Deploy (pruett) | The deployed board still runs pre-wave-1 code. Set `OPS_TOKEN` first (or restore turns off) and `BOARD_TOKENS` (one entry per agent: `bun adapters/auth-token/src/mint.ts <name>`). |
 | Cloud VM (pruett) | `exe-dev-main` is up, but the old Mac's session couldn't reach it (tailnet SSH timed out; exe.dev didn't know that Mac's key). |
 | Untested | Codex as a worker (its sandbox had no network on the old Mac). Machines that set `XDG_CONFIG_HOME` share one claim store. |
-| Switch to the real loop | lead-fleet2 ran as a hand-started session; replace it with `bun run agent lead fleet2` and `bun run agent k2`. |
+| Switch to the real loop | lead-fleet2 ran as a hand-started session; replace it with `bun run agent lead fleet2` and `bun run agent orchestrator`. |
 | Build next | The R2 backup prototype (3 proofs listed in the design); then the board name in the URL. |

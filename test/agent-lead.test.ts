@@ -11,12 +11,11 @@ import {
   cursorFile,
   decide,
   initialState,
-  k2Program,
-  k2Prompt,
-  k2Triggers,
+  orchestratorProgram,
+  orchestratorPrompt,
+  orchestratorTriggers,
   Launcher,
   leadProgram,
-  leadPrompt,
   leadTriggers,
   readCursors,
   step,
@@ -46,7 +45,7 @@ const byPerson = (cursor: string, type: string, messageId: string, re: string | 
 })
 
 const [project, goal] = leadTriggers("fleet2")
-const [ask, owner] = k2Triggers("pruett")
+const [ask, owner] = orchestratorTriggers("pruett")
 
 describe("trigger selection", () => {
   test("a lead waits on its channel's settled tasks and on hq goals for it", () => {
@@ -63,7 +62,7 @@ describe("trigger selection", () => {
     expect(goal!.accepts(byPerson("1", "message.posted", "19"))).toBe(false)
     expect(goal!.accepts(byPerson("3", "message.posted", "20", "19"))).toBe(true)
   })
-  test("k2 answers a lead's question and anything the owner posts in hq", () => {
+  test("the orchestrator answers a lead's question and anything the owner posts in hq", () => {
     expect(ask).toMatchObject({ channel: "hq", filters: ["--label", "ask"] })
     expect(owner).toMatchObject({ channel: "hq", filters: ["--by", "pruett"] })
     expect(ask!.accepts(ev("2", "task.created", "lead-fleet2", "30"))).toBe(true)
@@ -82,38 +81,43 @@ describe("self-filtering", () => {
     expect(decide(project!, ev("1", "task.completed", "lead-fleet2", "8"), "lead-fleet2", none)).toBe("own")
     expect(decide(project!, ev("2", "task.blocked", "implementer-mac", "8"), "lead-fleet2", none)).toBe("run")
     expect(decide(project!, ev("3", "task.blocked", "lead-fleet22", "8"), "lead-fleet2", none)).toBe("run")
-    expect(decide(ask!, ev("4", "message.posted", "k2", "31", "30"), "k2", none)).toBe("own")
-    expect(decide(ask!, ev("4", "task.blocked", "lead-fleet2", "30"), "k2", { ...none, handled: new Set(["4"]) })).toBe("seen")
+    expect(decide(ask!, ev("4", "message.posted", "orchestrator", "31", "30"), "orchestrator", none)).toBe("own")
+    expect(decide(ask!, ev("4", "task.blocked", "lead-fleet2", "30"), "orchestrator", { ...none, handled: new Set(["4"]) })).toBe("seen")
   })
   test("distinct cursors on one thread each run, even after a run on that thread started", () => {
     const state = { handled: new Set(["5"]) }
-    expect(decide(ask!, ev("5", "task.blocked", "lead-fleet2", "30", null, 900), "k2", state)).toBe("seen")
-    expect(decide(ask!, ev("6", "task.blocked", "lead-fleet2", "30", null, 900), "k2", state)).toBe("run")
-    expect(decide(ask!, ev("7", "message.posted", "lead-fleet2", "32", "30", 900), "k2", state)).toBe("run")
+    expect(decide(ask!, ev("5", "task.blocked", "lead-fleet2", "30", null, 900), "orchestrator", state)).toBe("seen")
+    expect(decide(ask!, ev("6", "task.blocked", "lead-fleet2", "30", null, 900), "orchestrator", state)).toBe("run")
+    expect(decide(ask!, ev("7", "message.posted", "lead-fleet2", "32", "30", 900), "orchestrator", state)).toBe("run")
   })
 })
 
 describe("prompts", () => {
-  test("lead", () => {
-    expect(leadPrompt({ project: "fleet2", repo: "/r", orgId: "1", roleId: "2", contextId: "3", eventId: "8" })).toBe(
-      "You are lead-fleet2, the project lead. Board writes: bun run --cwd /r vb <command> --as lead-fleet2. " +
-        "Read #1 (how the organization runs), #2 (your role), #3 (your project's context: keep it current), then the event: vb read 8. " +
-        "Take ONE turn: blocked -> answer in the thread and vb tasks unblock; completed or failed -> read the result, land or re-plan per the context thread; " +
-        "a goal -> claim it and reply with your plan as tasks in fleet2. Then exit.",
-    )
+  test("lead: the org rules, its role file, then the event", async () => {
+    const config = await Effect.runPromise(leadProgram("fleet2", "pruett", options))
+    const prompt = config.prompt({ messageId: "8" } as BoardEvent)
+    expect(prompt).toContain("You are lead-fleet2, the lead of project fleet2.")
+    expect(prompt).toContain(`Board writes: \`bun run --cwd ${options.repo} vb <command> --as lead-fleet2\``)
+    // A worker's task, a question to the orchestrator (the orchestrator's `--label ask` trigger), and a report on the goal.
+    expect(prompt).toContain("--label msg=task --label role=<researcher|implementer|reviewer>")
+    expect(prompt).toContain("--label msg=ask --label ask=lead-fleet2")
+    expect(prompt).toContain("--label msg=report --label goal=fleet2 --label outcome=<completed|failed>")
+    expect(prompt).toEndWith("The event: vb read 8. One turn, then exit.")
+    expect(prompt).not.toContain("{{")
+    expect(config.role.model).toBe("claude-fable-5-1")
   })
-  test("k2: the org rules, its role file, then the event", async () => {
-    const config = await Effect.runPromise(k2Program("pruett", options).pipe(Effect.provide(Layer.succeed(Board, {} as Board["Service"]))))
+  test("orchestrator: the org rules, its role file, then the event", async () => {
+    const config = await Effect.runPromise(orchestratorProgram("pruett", options))
     const prompt = config.prompt({ messageId: "30" } as BoardEvent)
-    expect(prompt).toStartWith("# How the organization runs\n\npruett (the owner, a person) → k2")
-    expect(prompt).toContain("Board writes: `bun run --cwd /repo vb <command> --as k2`")
+    expect(prompt).toStartWith("# How the organization runs\n\npruett (the owner, a person) → the orchestrator")
+    expect(prompt).toContain(`Board writes: \`bun run --cwd ${options.repo} vb <command> --as orchestrator\``)
     // The labels the owner's inbox reads, how a question to the owner closes, and the lead's goal trigger.
-    expect(prompt).toContain('vb tasks create hq "<question> rec: <your recommendation>" --label msg=ask --label ask=k2')
+    expect(prompt).toContain('vb tasks create hq "<question> rec: <your recommendation>" --label msg=ask --label ask=orchestrator')
     expect(prompt).toContain('vb tasks cancel <id> "answered"')
     expect(prompt).toContain("--label msg=goal --label goal=<project>")
     expect(prompt).toEndWith("The event: vb read 30. One turn, then exit.")
     expect(prompt).not.toContain("{{")
-    expect(config.model).toBe("claude-fable-5-1")
+    expect(config.role.model).toBe("claude-fable-5-1")
   })
 })
 
@@ -165,7 +169,7 @@ const run = <A, E>(board: Board["Service"], launcher: Launcher["Service"], body:
     Effect.provideService(Console.Console, capture),
   ))
 }
-const options = { repo: "/repo", waitSeconds: 600, exe: { claude: "claude", codex: "codex" } }
+const options = { repo: mkdtempSync(join(tmpdir(), "agent-repo-")), waitSeconds: 600, exe: { claude: "claude", codex: "codex" } }
 const PROJECT = "fleet2 --label board.task=completed|blocked|failed"
 const GOAL = "hq --label goal=fleet2"
 
@@ -181,7 +185,7 @@ describe("lead loop", () => {
     const { launcher, prompts } = fakeLauncher()
     try {
       await run(board, launcher, Effect.gen(function*() {
-        const config = yield* leadProgram("fleet2", options)
+        const config = yield* leadProgram("fleet2", "pruett", options)
         const first = yield* initialState(config.triggers, file)
         expect(readCursors(file)).toEqual({ fleet2: "7", "hq goal=fleet2": "5" })
         yield* step(config, first) // 13: a run
@@ -210,7 +214,7 @@ describe("lead loop", () => {
     }, { fleet2: "7", hq: "5" })
     const { launcher, prompts } = fakeLauncher()
     await run(board, launcher, Effect.gen(function*() {
-      const config: WatchConfig = yield* leadProgram("fleet2", options)
+      const config: WatchConfig = yield* leadProgram("fleet2", "pruett", options)
       const state = yield* initialState(config.triggers)
       yield* step(config, state)
       yield* step(config, state)
@@ -219,7 +223,6 @@ describe("lead loop", () => {
     }))
     expect(waits).toEqual([`${PROJECT} after 7`, `${GOAL} after 5`, `${PROJECT} after 13`, `${GOAL} after 5`])
     expect(prompts.map((p) => p.match(/vb read (\d+)\./)?.[1])).toEqual(["8", "9"])
-    expect(prompts[0]).toContain("Read #2 (how the organization runs), #5 (your role), #7 (your project's context")
   })
 
   test("skips its own completes and logs it, then wakes on the next worker event", async () => {
@@ -228,7 +231,7 @@ describe("lead loop", () => {
     })
     const { launcher, prompts } = fakeLauncher()
     await run(board, launcher, Effect.gen(function*() {
-      const config = yield* leadProgram("fleet2", options)
+      const config = yield* leadProgram("fleet2", "pruett", options)
       const state = yield* initialState(config.triggers)
       yield* step(config, state)
       yield* step(config, state)
@@ -250,7 +253,7 @@ describe("lead loop", () => {
     })
     const { launcher, prompts } = fakeLauncher()
     await run(board, launcher, Effect.gen(function*() {
-      const config = yield* leadProgram("fleet2", options)
+      const config = yield* leadProgram("fleet2", "pruett", options)
       const state = yield* initialState(config.triggers)
       yield* step(config, state)
       yield* step(config, state)
@@ -261,7 +264,7 @@ describe("lead loop", () => {
   })
 })
 
-describe("k2 loop", () => {
+describe("the orchestrator loop", () => {
   test("an event one trigger ignores still runs through the other", async () => {
     // A lead's ask: `--by pruett` sees it first (same token) and ignores it; the ask trigger must still run it.
     const created = ev("70", "task.created", "lead-fleet2", "69", null, 1)
@@ -269,7 +272,7 @@ describe("k2 loop", () => {
     const { board } = fakeBoard(events)
     const { launcher, prompts } = fakeLauncher()
     await run(board, launcher, Effect.gen(function*() {
-      const config = yield* k2Program("pruett", options)
+      const config = yield* orchestratorProgram("pruett", options)
       const state = yield* initialState(config.triggers)
       yield* step(config, state)
       events["hq --label ask"]!.push(created)
@@ -289,7 +292,7 @@ describe("k2 loop", () => {
     })
     const { launcher, prompts } = fakeLauncher()
     await run(board, launcher, Effect.gen(function*() {
-      const config = yield* k2Program("pruett", options)
+      const config = yield* orchestratorProgram("pruett", options)
       const state = yield* initialState(config.triggers)
       for (let i = 0; i < 3; i++) yield* step(config, state)
     }))
@@ -302,7 +305,7 @@ describe("k2 loop", () => {
     const { board, waits } = fakeBoard({ "hq --label ask": [reply], "hq --by pruett": [reply] }, { hq: "45" })
     const { launcher, prompts } = fakeLauncher()
     await run(board, launcher, Effect.gen(function*() {
-      const config = yield* k2Program("pruett", options)
+      const config = yield* orchestratorProgram("pruett", options)
       const state = yield* initialState(config.triggers)
       yield* step(config, state)
       yield* step(config, state)
@@ -310,20 +313,20 @@ describe("k2 loop", () => {
       expect(state.cursors.get("hq by pruett")).toBe("50")
     }))
     expect(prompts.length).toBe(1)
-    expect(prompts[0]).toContain("You are k2, chief of staff.")
+    expect(prompts[0]).toContain("You are the orchestrator.")
     expect(waits).toEqual(["hq --label ask after 45", "hq --by pruett after 45", "hq --label ask after 50", "hq --by pruett after 45"])
   })
 
   test("an owner reply both triggers match runs once, even across a restart", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "agent-k2-restart-"))
-    const file = cursorFile(dir, "k2")
+    const dir = mkdtempSync(join(tmpdir(), "agent-orchestrator-restart-"))
+    const file = cursorFile(dir, "orchestrator")
     // The owner answers a lead's ask in its thread: `--label ask` and `--by pruett` both print it.
     const reply = byPerson("50", "message.posted", "51", "30")
     const { board } = fakeBoard({ "hq --label ask": [reply], "hq --by pruett": [reply] }, { hq: "40" })
     const { launcher, prompts } = fakeLauncher()
     try {
       await run(board, launcher, Effect.gen(function*() {
-        const config = yield* k2Program("pruett", options)
+        const config = yield* orchestratorProgram("pruett", options)
         const first = yield* initialState(config.triggers, file)
         yield* step(config, first) // one trigger runs it; the other is still at 40
         expect(Object.values(readCursors(file)).sort()).toEqual(["40", "50"])
@@ -340,12 +343,12 @@ describe("k2 loop", () => {
   })
 
   test("an old-format cursors.json still restores its cursors, with nothing handled", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "agent-k2-old-"))
-    const file = cursorFile(dir, "k2")
+    const dir = mkdtempSync(join(tmpdir(), "agent-orchestrator-old-"))
+    const file = cursorFile(dir, "orchestrator")
     const { board } = fakeBoard({}, { hq: "40" })
     try {
       await run(board, fakeLauncher().launcher, Effect.gen(function*() {
-        const config = yield* k2Program("pruett", options)
+        const config = yield* orchestratorProgram("pruett", options)
         writeCursors(file, new Map()) // makes the directory
         writeFileSync(file, JSON.stringify({ "hq ask": "45" }))
         const state = yield* initialState(config.triggers, file)

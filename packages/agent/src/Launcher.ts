@@ -15,6 +15,8 @@ export interface StartOptions {
   readonly prefix: string
   /** Gets the child's whole output. */
   readonly logFile: string
+  /** Added to this process's environment for the child. */
+  readonly env?: Readonly<Record<string, string>>
 }
 
 export class LaunchError extends Schema.TaggedError<LaunchError>()("LaunchError", {
@@ -43,14 +45,14 @@ const signalGroup = (pid: number, signal: NodeJS.Signals | 0) => {
   }
 }
 
-const start = (argv: ReadonlyArray<string>, { cwd, prefix, logFile }: StartOptions) =>
+const start = (argv: ReadonlyArray<string>, { cwd, prefix, logFile, env }: StartOptions) =>
   Effect.acquireRelease(
     Effect.try({
       try: () => {
         mkdirSync(dirname(logFile), { recursive: true })
         const log = Bun.file(logFile).writer()
         // Its own process group, so stopping it reaches every process it started.
-        const proc = Bun.spawn([...argv], { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true })
+        const proc = Bun.spawn([...argv], { cwd, env: { ...process.env, ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true })
         const tee = async (stream: ReadableStream<Uint8Array>, stop: Promise<unknown>) => {
           const reader = stream.getReader()
           void stop.then(() => reader.cancel().catch(() => undefined))

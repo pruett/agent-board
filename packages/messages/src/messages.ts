@@ -12,14 +12,14 @@ import { Effect, Option, Schema } from "effect"
 // Levels and names
 
 /** The levels of the organization, top first. Questions go up one level; work goes down. */
-export const Level = Schema.Literals(["owner", "k2", "lead", "worker"])
+export const Level = Schema.Literals(["owner", "orchestrator", "lead", "worker"])
 export type Level = typeof Level.Type
 
 /** A project's name: its channel, and the `<p>` in `lead-<p>`. */
 export const Project = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]*$/))
 
-/** Who is asking: k2, or a project's lead. */
-export const Asker = Schema.Union([Schema.Literal("k2"), Schema.TemplateLiteral(["lead-", Project])])
+/** Who is asking: the orchestrator, or a project's lead. */
+export const Asker = Schema.Union([Schema.Literal("orchestrator"), Schema.TemplateLiteral(["lead-", Project])])
 
 // ---------------------------------------------------------------------------------------------
 // Task labels (the hq taxonomy thread, v1)
@@ -69,16 +69,16 @@ export const classifierQuestions = {
  */
 export const Message = Schema.Union([
   /**
-   * The owner's post, once classified at k2's intake. In hq it goes to k2; `project` is the project
-   * the classifier found it is about, a hint k2 acts on (absent: a new project, none, or unsure).
+   * The owner's post, once classified at the orchestrator's intake. In hq it goes to the orchestrator; `project` is the project
+   * the classifier found it is about, a hint the orchestrator acts on (absent: a new project, none, or unsure).
    * In a project channel, @mentioning its lead, it goes to that lead.
    */
   Schema.Struct({ msg: Schema.tag("owner"), intent: Intent, project: Schema.optionalKey(Project) }),
-  /** k2 hands a project's lead a goal: a task in hq. */
+  /** the orchestrator hands a project's lead a goal: a task in hq. */
   Schema.Struct({ msg: Schema.tag("goal"), goal: Project }),
   /** A question one level up: a task in hq, blocked until answered in its thread. */
   Schema.Struct({ msg: Schema.tag("ask"), ask: Asker }),
-  /** A lead tells k2 how a goal ended: a reply in the goal's thread. */
+  /** A lead tells the orchestrator how a goal ended: a reply in the goal's thread. */
   Schema.Struct({ msg: Schema.tag("report"), goal: Project, outcome: Schema.Literals(["completed", "failed"]) }),
   /** A lead hands work to a worker: a task in the project channel, claimed by role. */
   Schema.Struct({
@@ -97,8 +97,8 @@ export type Kind = Message["msg"]
 /** Which levels may send each kind. */
 export const senders: { readonly [K in Kind]: ReadonlyArray<Level> } = {
   owner: ["owner"],
-  goal: ["k2"],
-  ask: ["lead", "k2"],
+  goal: ["orchestrator"],
+  ask: ["lead", "orchestrator"],
   report: ["lead"],
   task: ["lead"],
 }
@@ -126,7 +126,7 @@ export const checkRoute = Effect.fnUntraced(function*(sender: Sender, message: M
     return yield* refuse(`${sender.level} may not send ${message.msg}; senders: ${senders[message.msg].join(", ")}`)
   }
   if (message.msg === "ask") {
-    const expected = sender.level === "k2" ? "k2" : `lead-${sender.project}`
+    const expected = sender.level === "orchestrator" ? "orchestrator" : `lead-${sender.project}`
     if (message.ask !== expected) return yield* refuse(`ask=${message.ask} must name its sender (${expected})`)
   }
   if ((message.msg === "report" || message.msg === "task") && sender.project === undefined) {
@@ -151,10 +151,10 @@ export interface Receiver {
  */
 export const receiver = (message: Message, channel: string): Receiver =>
   Message.match(message, {
-    owner: (): Receiver => (channel === "hq" ? { level: "k2" } : { level: "lead", project: channel }),
+    owner: (): Receiver => (channel === "hq" ? { level: "orchestrator" } : { level: "lead", project: channel }),
     goal: (m): Receiver => ({ level: "lead", project: m.goal }),
-    ask: (m): Receiver => (m.ask === "k2" ? { level: "owner" } : { level: "k2" }),
-    report: (): Receiver => ({ level: "k2" }),
+    ask: (m): Receiver => (m.ask === "orchestrator" ? { level: "owner" } : { level: "orchestrator" }),
+    report: (): Receiver => ({ level: "orchestrator" }),
     task: (m): Receiver => ({ level: "worker", project: channel, role: m.role }),
   })
 

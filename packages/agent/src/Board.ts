@@ -17,9 +17,9 @@ export interface BoardEvent {
   readonly cursor: string
   /** e.g. message.posted, task.created, task.blocked, task.completed, task.failed */
   readonly type: string
-  /** The actor who caused the event (not necessarily who wrote the message): its ID, e.g. `token:user:pruett+k2`. */
+  /** The actor who caused the event (not necessarily who wrote the message): its ID, e.g. `token:user:pruett+orchestrator`. */
   readonly actor: string
-  /** Whether that actor is a person or one of a person's agent profiles, and its handle (`pruett`, `pruett/k2`). */
+  /** Whether that actor is a person or one of a person's agent profiles, and its handle (`pruett`, `pruett/orchestrator`). */
   readonly actorKind: string
   readonly actorHandle: string
   /** The message it is about: the post itself, or a task's root. */
@@ -39,8 +39,6 @@ export class BoardError extends Schema.TaggedError<BoardError>()("BoardError", {
 export class Board extends Context.Service<Board, {
   /** Every channel path on the board. */
   readonly channels: Effect.Effect<Array<string>, BoardError>
-  /** The hq thread labeled kind=role role=<role>. */
-  readonly roleThread: (role: string) => Effect.Effect<string, BoardError>
   /** The newest thread in a channel with all these labels (`k=v`). */
   readonly threadByLabel: (channel: string, labels: ReadonlyArray<string>) => Effect.Effect<string, BoardError>
   /** The channel's cursor now; undefined for an empty channel. */
@@ -163,8 +161,6 @@ const makeCli = ({ vb, profile }: { readonly vb: ReadonlyArray<string>; readonly
       }),
     )
 
-  const roleThread = (role: string) => threadByLabel("hq", ["kind=role", `role=${role}`])
-
   const cursor = (channel: string) =>
     run(["read", channel, "--limit", "1"]).pipe(
       Effect.flatMap(decode(Threads, `read ${channel}`)),
@@ -206,7 +202,6 @@ const makeCli = ({ vb, profile }: { readonly vb: ReadonlyArray<string>; readonly
 
   return Board.of({
     channels,
-    roleThread,
     threadByLabel,
     cursor,
     wait,

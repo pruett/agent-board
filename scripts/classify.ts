@@ -1,6 +1,6 @@
 /**
  * `bun run classify "<post>" [--project <name>=<what it is>]…`: classifies one owner post with Jev
- * and prints the request sent, Jev's answers and the labels k2 would read. For trying the questions
+ * and prints the request sent, Jev's answers and the labels the orchestrator would read. For trying the questions
  * on real posts. Needs TYPESAFE_API_KEY (environment or `.env`).
  */
 import { Cause, Effect, Exit } from "effect"

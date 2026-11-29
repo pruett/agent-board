@@ -13,7 +13,7 @@ describe("labels", () => {
       { msg: "owner", intent: "change", project: "fleet2" },
       { msg: "goal", goal: "fleet2" },
       { msg: "ask", ask: "lead-fleet2" },
-      { msg: "ask", ask: "k2" },
+      { msg: "ask", ask: "orchestrator" },
       { msg: "report", goal: "fleet2", outcome: "failed" },
       { msg: "task", role: "implementer", type: "fix", risk: "high" },
       { msg: "task", role: "researcher" },
@@ -44,13 +44,13 @@ describe("labels", () => {
 
 describe("receivers", () => {
   test("each kind reaches the level it is for", () => {
-    expect(receiver({ msg: "owner", intent: "goal" }, "hq")).toEqual({ level: "k2" })
-    expect(receiver({ msg: "owner", intent: "goal", project: "fleet2" }, "hq")).toEqual({ level: "k2" })
+    expect(receiver({ msg: "owner", intent: "goal" }, "hq")).toEqual({ level: "orchestrator" })
+    expect(receiver({ msg: "owner", intent: "goal", project: "fleet2" }, "hq")).toEqual({ level: "orchestrator" })
     expect(receiver({ msg: "owner", intent: "question" }, "fleet2")).toEqual({ level: "lead", project: "fleet2" })
     expect(receiver({ msg: "goal", goal: "fleet2" }, "hq")).toEqual({ level: "lead", project: "fleet2" })
-    expect(receiver({ msg: "ask", ask: "lead-fleet2" }, "hq")).toEqual({ level: "k2" })
-    expect(receiver({ msg: "ask", ask: "k2" }, "hq")).toEqual({ level: "owner" })
-    expect(receiver({ msg: "report", goal: "fleet2", outcome: "completed" }, "hq")).toEqual({ level: "k2" })
+    expect(receiver({ msg: "ask", ask: "lead-fleet2" }, "hq")).toEqual({ level: "orchestrator" })
+    expect(receiver({ msg: "ask", ask: "orchestrator" }, "hq")).toEqual({ level: "owner" })
+    expect(receiver({ msg: "report", goal: "fleet2", outcome: "completed" }, "hq")).toEqual({ level: "orchestrator" })
     expect(receiver({ msg: "task", role: "reviewer" }, "fleet2")).toEqual({ level: "worker", project: "fleet2", role: "reviewer" })
   })
 })
@@ -58,8 +58,8 @@ describe("receivers", () => {
 describe("routes", () => {
   test("each level sends what it may", () => {
     expect(Exit.isSuccess(route({ level: "owner" }, { msg: "owner", intent: "question" }))).toBe(true)
-    expect(Exit.isSuccess(route({ level: "k2" }, { msg: "goal", goal: "fleet2" }))).toBe(true)
-    expect(Exit.isSuccess(route({ level: "k2" }, { msg: "ask", ask: "k2" }))).toBe(true)
+    expect(Exit.isSuccess(route({ level: "orchestrator" }, { msg: "goal", goal: "fleet2" }))).toBe(true)
+    expect(Exit.isSuccess(route({ level: "orchestrator" }, { msg: "ask", ask: "orchestrator" }))).toBe(true)
     expect(Exit.isSuccess(route({ level: "lead", project: "fleet2" }, { msg: "ask", ask: "lead-fleet2" }))).toBe(true)
     expect(Exit.isSuccess(route({ level: "lead", project: "fleet2" }, { msg: "report", goal: "fleet2", outcome: "completed" }))).toBe(true)
     expect(Exit.isSuccess(route({ level: "lead", project: "fleet2" }, { msg: "task", role: "implementer" }))).toBe(true)
@@ -67,13 +67,13 @@ describe("routes", () => {
 
   test("skipping a level, or speaking for another, is refused", () => {
     // A worker asks only its lead, in the task thread: it never writes an hq ask.
-    expect(Exit.isFailure(route({ level: "worker" }, { msg: "ask", ask: "k2" }))).toBe(true)
-    // A lead asks k2, never the owner, and only as itself.
-    expect(Exit.isFailure(route({ level: "lead", project: "fleet2" }, { msg: "ask", ask: "k2" }))).toBe(true)
+    expect(Exit.isFailure(route({ level: "worker" }, { msg: "ask", ask: "orchestrator" }))).toBe(true)
+    // A lead asks the orchestrator, never the owner, and only as itself.
+    expect(Exit.isFailure(route({ level: "lead", project: "fleet2" }, { msg: "ask", ask: "orchestrator" }))).toBe(true)
     expect(Exit.isFailure(route({ level: "lead", project: "fleet2" }, { msg: "ask", ask: "lead-other" }))).toBe(true)
-    // Only k2 sets goals; a lead reports only on its own.
+    // Only the orchestrator sets goals; a lead reports only on its own.
     expect(Exit.isFailure(route({ level: "lead", project: "fleet2" }, { msg: "goal", goal: "other" }))).toBe(true)
     expect(Exit.isFailure(route({ level: "lead", project: "fleet2" }, { msg: "report", goal: "other", outcome: "completed" }))).toBe(true)
-    expect(Exit.isFailure(route({ level: "k2" }, { msg: "task", role: "implementer" }))).toBe(true)
+    expect(Exit.isFailure(route({ level: "orchestrator" }, { msg: "task", role: "implementer" }))).toBe(true)
   })
 })

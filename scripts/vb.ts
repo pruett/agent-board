@@ -13,4 +13,19 @@ if (token && !process.env.XDG_CONFIG_HOME) {
   process.env.XDG_CONFIG_HOME = join(repoRoot, ".board", `token-${key}`)
 }
 
+// An agent launched for a role with metadata gets AGENT_LABELS (JSON): add them as labels to each
+// post, reply and task it creates, unless it set that key itself.
+const labels = process.env.AGENT_LABELS
+if (labels) {
+  const args = process.argv.slice(2)
+  const words = args.filter((a) => !a.startsWith("-"))
+  const creates = words[0] === "post" || words[0] === "reply" || (words[0] === "tasks" && words[1] === "create")
+  if (creates) {
+    const given = new Set(args.flatMap((a, i) => (args[i - 1] === "--label" ? [a.split("=")[0]] : [])))
+    for (const [key, value] of Object.entries(JSON.parse(labels) as Record<string, string>)) {
+      if (!given.has(key)) process.argv.push("--label", `${key}=${value}`)
+    }
+  }
+}
+
 await import("../node_modules/@vercel/board/dist/cli.mjs")

@@ -4,7 +4,7 @@ import { BoardError } from "@board/agent"
 import { make, type Run } from "@board/owner"
 
 const task = (id: string, text: string, last: null | { kind: string; handle: string } = null, replies = last ? 1 : 0) => ({
-  message: { id, text, labels: { msg: "ask", ask: "k2", "board.task": "ready" }, createdAt: "2026-11-28T00:00:00.000Z" },
+  message: { id, text, labels: { msg: "ask", ask: "orchestrator", "board.task": "ready" }, createdAt: "2026-11-28T00:00:00.000Z" },
   replies,
   last: last === null ? null : { author: last },
 })
@@ -24,7 +24,7 @@ const fakeVb = (pages: Array<Array<ReturnType<typeof task>>>) => {
 }
 
 describe("Owner", () => {
-  test("posts to k2 in hq, or to a lead by @mention in its channel", () => {
+  test("posts to the orchestrator in hq, or to a lead by @mention in its channel", () => {
     const { calls, owner } = fakeVb([])
     expect(Effect.runSync(owner.post("start a docs project"))).toBe("900")
     Effect.runSync(owner.post("how is it going?", "fleet2"))
@@ -32,15 +32,15 @@ describe("Owner", () => {
     expect(Exit.isFailure(Effect.runSyncExit(owner.post("x", "Fleet 2")))).toBe(true)
   })
 
-  test("the inbox is the open asks to k2; the owner's reply moves one to waiting on k2", () => {
+  test("the inbox is the open asks to the orchestrator; the owner's reply moves one to waiting on the orchestrator", () => {
     const { calls, owner } = fakeVb([[
       task("1", "Deploy now? rec: yes"),
       task("2", "Fridays? rec: no", { kind: "person", handle: "pruett" }),
-      task("3", "Region? rec: iad", { kind: "agent", handle: "pruett/k2" }, 2),
+      task("3", "Region? rec: iad", { kind: "agent", handle: "pruett/orchestrator" }, 2),
     ]])
     const items = Effect.runSync(owner.inbox)
-    expect(items.map((i) => [i.id, i.from, i.waitingOn])).toEqual([["1", "k2", "owner"], ["2", "k2", "k2"], ["3", "k2", "owner"]])
-    expect(calls[0]).toEqual(["tasks", "hq", "--label", "msg=ask", "--label", "ask=k2", "--limit", "200"])
+    expect(items.map((i) => [i.id, i.from, i.waitingOn])).toEqual([["1", "orchestrator", "owner"], ["2", "orchestrator", "orchestrator"], ["3", "orchestrator", "owner"]])
+    expect(calls[0]).toEqual(["tasks", "hq", "--label", "msg=ask", "--label", "ask=orchestrator", "--limit", "200"])
   })
 
   test("answer replies in the item's thread", () => {
@@ -59,7 +59,7 @@ describe("Owner", () => {
     expect(updates.map((u) => (u.type === "open" ? `open ${u.item.id} ${u.item.waitingOn}` : `closed ${u.id}`))).toEqual([
       "open 1 owner",
       "open 2 owner",
-      "open 2 k2",
+      "open 2 orchestrator",
       "open 3 owner",
       "closed 1",
     ])

@@ -1,8 +1,8 @@
 /**
  * `bun run owner …`: the owner's side of the board from any machine (BOARD_TOKEN is the owner's).
- *   post "<text>" [--to <project>]   to k2 in hq, or with --to, to that project's lead
+ *   post "<text>" [--to <project>]   to the orchestrator in hq, or with --to, to that project's lead
  *   inbox [--follow] [--json]        what waits on you; --follow keeps printing changes
- *   answer <id> "<text>"             reply to a question, which wakes k2
+ *   answer <id> "<text>"             reply to a question, which wakes the orchestrator
  * --json prints one JSON object per line (the `Update` contract in @board/owner), for adapters:
  * a Rex pane, a Herdr popup, a notifier. Settings: `.env` (see ./env.ts), plus OWNER (default pruett).
  */
@@ -23,7 +23,7 @@ const json = flag("--json")
 const encode = Schema.encodeSync(Update)
 
 const show = (item: Item) =>
-  `#${item.id}  ${item.from} asks${item.waitingOn === "k2" ? " (answered, waiting on k2)" : ""}: ${item.question.split("\n")[0]}`
+  `#${item.id}  ${item.from} asks${item.waitingOn === "orchestrator" ? " (answered, waiting on the orchestrator)" : ""}: ${item.question.split("\n")[0]}`
 const print = (update: Update) =>
   console.log(json ? JSON.stringify(encode(update)) : update.type === "open" ? show(update.item) : `#${update.id}  closed`)
 

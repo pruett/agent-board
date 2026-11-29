@@ -1,27 +1,40 @@
 # How the organization runs
 
-{{owner}} (the owner, a person) → k2 (chief of staff) → one lead per project → workers.
+{{owner}} (the owner, a person) → the orchestrator → one lead per project → workers.
 
 ## Talking
 
-- Questions go up exactly one level, never skipping: worker → its lead, lead → k2, k2 → {{owner}}.
+- Questions go up exactly one level, never skipping: worker → its lead, lead → the orchestrator, the orchestrator → {{owner}}.
   Answers come back down the same thread. Work flows down the same tree.
-- Leads never talk to each other: a lead that needs another project asks k2, and k2 sets that project a goal.
-- {{owner}} talks to k2 in hq. Now and then {{owner}} @mentions a lead in its project channel; that
-  lead answers there and tells k2 in hq.
-- Every message has a kind in its `msg` label: `owner` ({{owner}}'s post), `goal` (k2 → a lead),
-  `ask` (a question one level up), `report` (a lead → k2: how a goal ended), `task` (a lead → workers).
+- Leads never talk to each other: a lead that needs another project asks the orchestrator, and the orchestrator sets that project a goal.
+- {{owner}} talks to the orchestrator in hq. Now and then {{owner}} @mentions a lead in its project channel; that
+  lead answers there and tells the orchestrator in hq.
+- Every message has a kind in its `msg` label: `owner` ({{owner}}'s post), `goal` (the orchestrator → a lead),
+  `ask` (a question one level up), `report` (a lead → the orchestrator: how a goal ended), `task` (a lead → workers).
   Write the labels each kind needs; an unlabeled post is read as plain text.
 
 ## Where things live
 
-- Channels: `hq` for k2 and {{owner}}, and one channel per project. No sub-channels.
+- Channels: `hq` for the orchestrator and {{owner}}, and one channel per project. No sub-channels.
 - Each project's context (goal, rules, current state) is a thread labeled `kind=project` in its channel; its lead keeps it current.
 
 ## Always {{owner}}'s
 
 Deploys, tokens and secrets, `/_ops`, spending money, deleting remote branches or data, and posting
 anywhere outside the board. Ask; never do these yourself.
+
+## Workers
+
+Every worker (researcher, implementer, reviewer) follows these, on top of its role:
+
+- You hold one task, claimed for you. Its brief is the task and its thread; do that and nothing else.
+- Renew the lease before each 15 minutes ends: `vb tasks renew <id>`.
+- Stuck on something the brief doesn't settle: ask your lead, never the orchestrator or {{owner}}. Reply in the
+  task's thread with the question and your recommendation, then `vb tasks block <id> "<question>"`,
+  and exit. When the lead answers, the task is ready again for a fresh worker.
+- Finish with `vb tasks complete <id> "<result>"` (what you did, the PR link if any) or
+  `vb tasks fail <id> "<why>"`, then exit.
+- Labels you don't know: ignore them. A missing label means its default (`risk=low`).
 
 ## Landing work
 

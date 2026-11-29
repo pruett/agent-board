@@ -1,5 +1,5 @@
 /**
- * The owner's side of the board, for any client: post to k2 (or a lead), see what waits on the
+ * The owner's side of the board, for any client: post to the orchestrator (or a lead), see what waits on the
  * owner, and answer it. Clients (a terminal, a Rex pane, a Herdr popup, a web page, Slack) are thin
  * adapters over this service; `Update` is the one contract they all read.
  */
@@ -10,17 +10,17 @@ import { Asker, Project } from "@board/messages"
 // ---------------------------------------------------------------------------------------------
 // The contract clients read
 
-/** One question waiting on the owner: an open `ask=k2` task in hq. */
+/** One question waiting on the owner: an open `ask=orchestrator` task in hq. */
 export const Item = Schema.Struct({
   id: Schema.String,
-  /** Who asks (always k2 today: leads ask k2, never the owner). */
+  /** Who asks (always the orchestrator today: leads ask the orchestrator, never the owner). */
   from: Asker,
   question: Schema.String,
   /** When it was asked (ISO 8601). */
   at: Schema.String,
   replies: Schema.Number,
-  /** owner: no answer from the owner yet. k2: the owner replied last; k2 has yet to close it. */
-  waitingOn: Schema.Literals(["owner", "k2"]),
+  /** owner: no answer from the owner yet. The orchestrator: the owner replied last; the orchestrator has yet to close it. */
+  waitingOn: Schema.Literals(["owner", "orchestrator"]),
 })
 export type Item = typeof Item.Type
 
@@ -35,11 +35,11 @@ export type Update = typeof Update.Type
 // The service
 
 export class Owner extends Context.Service<Owner, {
-  /** Post as the owner: to k2 in hq, or with `project`, to that project's lead (an @mention in its channel). Returns the message ID. */
+  /** Post as the owner: to the orchestrator in hq, or with `project`, to that project's lead (an @mention in its channel). Returns the message ID. */
   readonly post: (text: string, project?: string) => Effect.Effect<string, BoardError>
   /** What waits on the owner now, oldest first. */
   readonly inbox: Effect.Effect<Array<Item>, BoardError>
-  /** Answer an item: a reply in its thread, which wakes k2. Returns the reply's ID. */
+  /** Answer an item: a reply in its thread, which wakes the orchestrator. Returns the reply's ID. */
   readonly answer: (id: string, text: string) => Effect.Effect<string, BoardError>
   /** The inbox now (each item as `open`), then each change as it happens. Never ends by itself. */
   readonly follow: Stream.Stream<Update, BoardError>
@@ -68,7 +68,7 @@ const TaskPage = Schema.Struct({
 })
 const Waited = Schema.Struct({ event: Schema.Struct({ cursor: Schema.String }) })
 
-const asksFilter = ["--label", "msg=ask", "--label", "ask=k2"]
+const asksFilter = ["--label", "msg=ask", "--label", "ask=orchestrator"]
 const decodeAsker = Schema.decodeUnknownOption(Asker)
 
 /** A key that changes whenever a client should redraw the item. */
@@ -100,7 +100,7 @@ export const make = (options: { readonly run: Run; readonly owner: string; reado
             question: message.text,
             at: message.createdAt,
             replies,
-            waitingOn: last?.author.kind === "person" && last.author.handle === owner ? "k2" : "owner",
+            waitingOn: last?.author.kind === "person" && last.author.handle === owner ? "orchestrator" : "owner",
           }],
         })
       ),

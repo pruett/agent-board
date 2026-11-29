@@ -1,7 +1,7 @@
 /**
  * Classifies the owner's posts with TypeSafe's Jev: one request asks what the owner wants (intent)
  * and which project the post is about. Jev makes the judgments; `decide` turns its answers into the
- * labels k2 reads (`msg=owner intent=… [project=…]`).
+ * labels the orchestrator reads (`msg=owner intent=… [project=…]`).
  */
 import { Config, Context, Effect, flow, Layer, Schedule, Schema } from "effect"
 import {
@@ -17,12 +17,12 @@ import { classifierQuestions, Intent, intentCriteria, type Message } from "./mes
 export const model = "jev-1.14.0"
 export const apiUrl = "https://api.typesafe.ai"
 
-/** Above `yes` the post is about a project; below it, k2 decides (no project, new, or unsure). */
+/** Above `yes` the post is about a project; below it, the orchestrator decides (no project, new, or unsure). */
 export const thresholds = { yes: 0.7 } as const
 
 /** What the organization is, for the model: facts it can't know from one post. */
 const organization =
-  "The owner runs a group of AI agents. The owner posts in hq, where k2, the chief of staff, reads every post. " +
+  "The owner runs a group of AI agents. The owner posts in hq, where the orchestrator reads every post. " +
   "Each project has a lead who plans its work."
 
 /** One owner post to classify, and the projects it might be about (name → what the project is). */
@@ -121,7 +121,7 @@ export class Classifier extends Context.Service<Classifier, {
           HttpClientRequest.bodyJsonUnsafe(request(post)),
           client.execute,
           Effect.flatMap(HttpClientResponse.schemaBodyJson(Response)),
-          // A failed call is an error, never an answer: k2 then reads the post unclassified.
+          // A failed call is an error, never an answer: the orchestrator then reads the post unclassified.
           Effect.mapError((cause) => new ClassifierError({ message: `Jev request failed: ${String(cause)}`, cause })),
         )
         return { message: decide(response.answers), answers: response.answers }

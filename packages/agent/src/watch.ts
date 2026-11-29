@@ -11,7 +11,9 @@ import { dirname, join } from "node:path"
 import { Duration, Effect, Option } from "effect"
 import { Board, type BoardEvent } from "./Board.ts"
 import { Launcher } from "./Launcher.ts"
-import { type Executables, launchArgv } from "./roles.ts"
+import { planLaunch } from "./launch.ts"
+import type { ResolvedRole } from "./org.ts"
+import type { Executables } from "./roles.ts"
 import { say } from "./worker.ts"
 
 /** One thing a program waits for: a `vb wait` on a channel with filters, and which of its events start a run. */
@@ -26,7 +28,8 @@ export interface Trigger {
 
 export interface WatchConfig {
   readonly profile: string
-  readonly model: string
+  /** The role's resolved settings: model, skills, metadata. */
+  readonly role: ResolvedRole
   /** The repo root: the agent's cwd and where `.agent/` logs go. */
   readonly repo: string
   readonly triggers: ReadonlyArray<Trigger>
@@ -58,8 +61,8 @@ export const leadTriggers = (project: string): Array<Trigger> => [
   },
 ]
 
-/** k2's triggers: a lead's question in hq (a task labeled ask=…, or a reply on one), and anything the owner posts in hq. */
-export const k2Triggers = (owner: string): Array<Trigger> => [
+/** the orchestrator's triggers: a lead's question in hq (a task labeled ask=…, or a reply on one), and anything the owner posts in hq. */
+export const orchestratorTriggers = (owner: string): Array<Trigger> => [
   {
     name: "hq ask",
     channel: "hq",
@@ -192,15 +195,19 @@ export const runEvent = (config: WatchConfig, event: BoardEvent) =>
     const launcher = yield* Launcher
     const log = (message: string) => say(config.profile, message)
     const code = yield* Effect.scoped(Effect.gen(function*() {
-      const child = yield* launcher.start(launchArgv({ kind: "claude", model: config.model }, config.prompt(event), config.exe), {
+      const launch = yield* planLaunch({ role: config.role, prompt: config.prompt(event), labels: {}, exe: config.exe, repo: config.repo, profile: config.profile })
+      const child = yield* launcher.start(launch.argv, {
         cwd: config.repo,
         prefix: `[${config.profile} #${event.messageId}]`,
         logFile: join(config.repo, ".agent", config.profile, `${event.cursor}-${event.messageId}.log`),
+        env: launch.env,
       })
-      yield* log(`started on #${event.messageId} pid ${child.pid} (claude ${config.model})`)
+      if (launch.missingSkills.length > 0) yield* log(`skills not on this machine, left out: ${launch.missingSkills.join(", ")}`)
+      yield* log(`started on #${event.messageId} pid ${child.pid} (${launch.agent.kind} ${launch.agent.model})`)
       return yield* child.exited
     })).pipe(
       Effect.catchTag("LaunchError", (e) => log(`could not start ${e.argv0}: ${e.message}`).pipe(Effect.as(127))),
+      Effect.catchTag("OrgError", (e) => log(`could not start: ${e.file}: ${e.message}`).pipe(Effect.as(127))),
     )
     yield* log(`exited #${event.messageId} code ${code}`)
   })

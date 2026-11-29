@@ -25,7 +25,7 @@ describe("decide", () => {
   test("the project is labeled only when Jev says the post is about one", () => {
     const about = (noul: number): Answers => ({ intent: intent("goal"), aboutProject: { type: "noul", noul }, project: project("fleet2") })
     expect(decide(about(0.95))).toEqual({ msg: "owner", intent: "goal", project: "fleet2" })
-    // Unsure or no: k2 decides.
+    // Unsure or no: the orchestrator decides.
     expect(decide(about(0.5))).toEqual({ msg: "owner", intent: "goal" })
     expect(decide(about(0.1))).toEqual({ msg: "owner", intent: "goal" })
     expect(decide({ intent: intent("note") })).toEqual({ msg: "owner", intent: "note" })
