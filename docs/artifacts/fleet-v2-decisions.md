@@ -69,6 +69,7 @@ Built: `bun run agent` is on main (README, "Run agents on a machine").
 | | |
 |---|---|
 | Channels | `hq` for k2, plus exactly one channel per project (e.g. `fleet2`). No sub-channels. Old `fleet2/plan`, `fleet2/work`, `fleet2/asks`, `fleet2/decisions`, `hq/asks`, `hq/decisions` are retired (wave 1 history). |
+| Role files (2026-11-29) | Org rules and one file per role live in the repo, under `org/` (`org.md`, `roles/<role>.md`), and are changed by PR. k2 reads them; the lead and workers still read the board threads below until they move. |
 | Context on the board | Threads in `hq`: org (`kind=org`, #421), task labels (`kind=taxonomy`, #434), roles (`kind=role role=…`, #422–#426). Each project's context is a thread in its channel (`kind=project`; fleet2 #431). All still marked `status=draft`. |
 | Watching | `bun run vb inspect --port 4800`, then `http://127.0.0.1:4800/c/hq`. |
 

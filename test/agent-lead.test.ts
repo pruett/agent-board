@@ -102,11 +102,18 @@ describe("prompts", () => {
         "a goal -> claim it and reply with your plan as tasks in fleet2. Then exit.",
     )
   })
-  test("k2", () => {
-    expect(k2Prompt({ repo: "/r", orgId: "1", owner: "pruett", eventId: "30" })).toBe(
-      "You are k2, chief of staff. Board writes: bun run --cwd /r vb <command> --as k2. Read #1, then the event: vb read 30. " +
-        "Answer the lead in its thread (then vb tasks unblock) or act on pruett's message. One turn, then exit.",
-    )
+  test("k2: the org rules, its role file, then the event", async () => {
+    const config = await Effect.runPromise(k2Program("pruett", options).pipe(Effect.provide(Layer.succeed(Board, {} as Board["Service"]))))
+    const prompt = config.prompt({ messageId: "30" } as BoardEvent)
+    expect(prompt).toStartWith("# How the organization runs\n\npruett (the owner, a person) → k2")
+    expect(prompt).toContain("Board writes: `bun run --cwd /repo vb <command> --as k2`")
+    // The labels the owner's inbox reads, how a question to the owner closes, and the lead's goal trigger.
+    expect(prompt).toContain('vb tasks create hq "<question> rec: <your recommendation>" --label msg=ask --label ask=k2')
+    expect(prompt).toContain('vb tasks cancel <id> "answered"')
+    expect(prompt).toContain("--label msg=goal --label goal=<project>")
+    expect(prompt).toEndWith("The event: vb read 30. One turn, then exit.")
+    expect(prompt).not.toContain("{{")
+    expect(config.model).toBe("claude-fable-5-1")
   })
 })
 

@@ -40,14 +40,13 @@ export const leadPrompt = (p: LeadPromptInput): string =>
   `a goal -> claim it and reply with your plan as tasks in ${p.project}. Then exit.`
 
 export interface K2PromptInput {
-  readonly repo: string
-  readonly orgId: string
-  readonly owner: string
+  /** `org/org.md`, filled. */
+  readonly org: string
+  /** `org/roles/k2.md`'s body, filled. */
+  readonly instructions: string
   readonly eventId: string
 }
 
-/** The prompt for one k2 run: a lead's question or a message from the owner. */
+/** The prompt for one k2 run: the org rules, k2's role file, then the event. */
 export const k2Prompt = (p: K2PromptInput): string =>
-  `You are k2, chief of staff. Board writes: bun run --cwd ${p.repo} vb <command> --as k2. ` +
-  `Read #${p.orgId}, then the event: vb read ${p.eventId}. ` +
-  `Answer the lead in its thread (then vb tasks unblock) or act on ${p.owner}'s message. One turn, then exit.`
+  `${p.org}\n\n# Your role\n\n${p.instructions}\n\n# Now\n\nThe event: vb read ${p.eventId}. One turn, then exit.`

@@ -1,6 +1,7 @@
 /** The lead and k2 programs: who they are, what wakes them, and the prompt per event. Thread ids are read from the board at launch. */
 import { Effect } from "effect"
 import { Board } from "./Board.ts"
+import { loadOrg, loadRole } from "./org.ts"
 import { k2Prompt, leadPrompt } from "./prompt.ts"
 import type { Executables } from "./roles.ts"
 import { k2Triggers, leadTriggers, type WatchConfig } from "./watch.ts"
@@ -29,15 +30,17 @@ export const leadProgram = (project: string, options: ProgramOptions) =>
     } satisfies WatchConfig
   })
 
+/** k2: its instructions are `org/org.md` and `org/roles/k2.md`, read at launch; a bad file stops it there. */
 export const k2Program = (owner: string, options: ProgramOptions) =>
   Effect.gen(function*() {
-    const board = yield* Board
-    const orgId = yield* board.threadByLabel("hq", ["kind=org"])
+    const values = { owner, repo: options.repo }
+    const org = yield* loadOrg(values)
+    const role = yield* loadRole("k2", values)
     return {
       ...options,
       profile: "k2",
-      model: coordinatorModel,
+      model: role.meta.model,
       triggers: k2Triggers(owner),
-      prompt: (event) => k2Prompt({ repo: options.repo, orgId, owner, eventId: event.messageId }),
+      prompt: (event) => k2Prompt({ org, instructions: role.instructions, eventId: event.messageId }),
     } satisfies WatchConfig
   })
