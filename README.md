@@ -66,13 +66,15 @@ attachments under `files/<name>/` in R2. A registry object lists the names, so a
 404 instead of making an empty board. Every board takes the same `BOARD_TOKEN`.
 
 ```bash
-bun run agent-board new team-a      # needs OPS_TOKEN in .env
-bun run agent-board list            # * marks the board AGENT_BOARD picks
-AGENT_BOARD=team-a bun run vb whoami
+bun run vb boards new team-a                   # needs OPS_TOKEN in .env
+bun run vb boards list                         # * marks the board a command would use
+bun run vb --board team-a post general "hi"    # any vb command, on that board
 ```
 
-`AGENT_BOARD` (in `.env` or the environment) points `vb`, `agent` and `owner` at a board, and wins
-over `BOARD_URL`. It isn't `BOARD_NAME`, which `vb` itself reads as a Vercel board's name.
+`boards` and `--board` are ours (`scripts/vb.ts`, `scripts/boards.ts`); everything else passes through
+to Board's `vb`. Without `--board`, `AGENT_BOARD` (in `.env` or the environment) picks the board for
+`vb`, `agent` and `owner`, and wins over `BOARD_URL`. It isn't `BOARD_NAME`, which `vb` itself reads
+as a Vercel board's name.
 
 `spike/` holds the first experiment (2026-11-22) that ran Board inside a Durable Object
 under `wrangler dev`; see `spike/README.md`.
