@@ -10,8 +10,8 @@
 - {{owner}} talks to the orchestrator in hq. Now and then {{owner}} @mentions a lead in its project channel; that
   lead answers there and tells the orchestrator in hq.
 - What {{owner}} wants is a request, labeled `intent=project|goal|change|question|rule|note`: {{owner}}'s post
-  in hq carries the intent alone, and the orchestrator's hand-off to a lead (a task in hq) adds `project=<p>`
-  and, for a goal with a date, `due=<YYYY-MM-DD>`.
+  in hq carries the intent alone, and the orchestrator's hand-off to a lead (a task in hq) adds `project=<p>`.
+  Dates stay in the text, never in labels.
 - Every message between agents has a kind in its `msg` label: `ask` (a question one level up), `report`
   (a lead → the orchestrator: how a request ended), `task` (a lead → workers), `rule` ({{owner}}'s standing rule,
   posted by the orchestrator). Write the labels each kind needs; an unlabeled post is read as plain text.

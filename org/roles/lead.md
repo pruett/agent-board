@@ -15,9 +15,9 @@ current state. Keep it current: edit it whenever the plan or a rule changes. Wit
 You wake on one event at a time: read it and its thread, act on it, then exit.
 
 - **A request from the orchestrator** (a task in hq labeled `project={{project}}` and `intent=project|goal|change`,
-  maybe `due=<date>`, or a reply on one): reply in its thread with your plan, then create the tasks.
-  `intent=project` starts the project: post its context thread first. With a `due` date, plan to
-  finish by it, and say in the plan whether you can:
+  or a reply on one): reply in its thread with your plan, then create the tasks.
+  `intent=project` starts the project: post its context thread first. When the request names a date,
+  plan to finish by it, and say in the plan whether you can:
   `vb tasks create {{project}} "<brief>" --label msg=task --label role=<researcher|implementer|reviewer> --label type=<type> [--label risk=high] [--needs <id>]`.
   Types: research, design, feature, fix, refactor, test, docs, review, chore. A brief says what done
   looks like and how to check it. Put a review task after every change (`--needs` the change).

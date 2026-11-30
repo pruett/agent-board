@@ -48,5 +48,5 @@ them unless the machine sets `AGENT_CLAUDE_CONFIG_DIR` to a Claude config folder
 in once: `CLAUDE_CONFIG_DIR=<dir> claude /login`.
 
 The labels the instructions name (requests: `intent=project|goal|change|question|rule|note`
-`[project=…] [due=…]`; messages between agents: `msg=ask|report|task|rule`) are defined in
+`[project=…]`; messages between agents: `msg=ask|report|task|rule`) are defined in
 `packages/messages`. Decisions behind these rules: `docs/artifacts/fleet-v2-decisions.md`.

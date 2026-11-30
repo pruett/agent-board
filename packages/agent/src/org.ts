@@ -18,7 +18,7 @@ import { Effect, Schema } from "effect"
 export const orgDir = join(import.meta.dir, "..", "..", "..", "org")
 
 /** Label keys the message kinds use (see @board/messages): metadata may not take them over. */
-const reservedLabels = new Set(["msg", "intent", "project", "due", "goal", "ask", "outcome", "role", "type", "risk", "kind"])
+const reservedLabels = new Set(["msg", "intent", "project", "goal", "ask", "outcome", "role", "type", "risk", "kind"])
 
 const MetaKey = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]*$/))
 const RepoPath = Schema.String.check(Schema.isPattern(/^(?!\/)(?!.*\.\.)[\w./-]+$/))

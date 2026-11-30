@@ -8,36 +8,32 @@
 <header>
   <h1>Intent Labels for the hq Channel</h1>
   <doc-changes changed="12"></doc-changes>
-  <details class="thread"><summary>Why · 3 requests</summary>
+  <details class="thread"><summary>Why · 5 requests</summary>
     <doc-quote via="prompt" from="pruett">We should absolutely add a new project label to the enum because a goal should signify, I think, something different. Perhaps a goal could be "merge by a certain date" or something to that effect.</doc-quote>
     <doc-quote via="prompt" from="pruett">It should really be intent and maybe that's it. Maybe intent: capturing a goal, a question, a change, a rule, a note, or a new project. I think that is the appropriate enum for an orchestrator within HQ.</doc-quote>
     <doc-quote via="prompt" from="pruett">yes, write the plan as a page first and implement and commit and push</doc-quote>
+    <doc-quote via="prompt" from="pruett">remove the concept of due or dates in general from tags</doc-quote>
+    <doc-quote via="prompt" from="pruett">orchestrator sest he intent</doc-quote>
   </details>
 </header>
 <main>
 <doc-plan>
 
   <doc-claim>
-    <p>A post from the owner in hq gets one kind label: <code>intent</code>.</p>
+    <p>The orchestrator labels each owner post in hq with one <code>intent</code>.</p>
     <doc-schema id="intent" lang="ts" diff title="Intent · packages/messages/src/messages.ts">
 <script type="text/plain">
 -export const Intent = Schema.Literals(["goal", "question", "change", "rule", "note"])
 +export const Intent = Schema.Literals(["project", "goal", "change", "question", "rule", "note"])
 
 -// owner post: msg=owner intent=… [project=…]
-+// owner post: intent=… [project=…] [due=…]   (no msg label)
++// owner post: intent=… [project=…]   (no msg label; dates stay in the text)
 +export const Request = Schema.Struct({
 +  intent: Intent,
 +  project: Schema.optionalKey(Project),
-+  due: Schema.optionalKey(Due),
 +})
 </script>
     </doc-schema>
-    <doc-ask id="setter">
-      <p>Who sets <code>intent</code> on the post of the owner?</p>
-      <label><input type="radio" name="setter" value="orchestrator" checked> The orchestrator <small>it reads the post, as today</small></label>
-      <label><input type="radio" name="setter" value="jev"> Jev, before the orchestrator <small>needs TYPESAFE_API_KEY and a budget</small></label>
-    </doc-ask>
     <doc-claim>
       <p><code>project</code> starts a new project. <code>goal</code> is an outcome in a project.</p>
       <doc-code title="intentCriteria · sketch" lang="ts">
@@ -59,8 +55,8 @@ note:     "The owner shares information or a reaction and asks for nothing.",
 <script type="text/plain">
 vb tasks create hq "<the request> From pruett's post hq #3." \
   --label intent=project --label project=sup-5296
-vb tasks create hq "<the outcome> From pruett's post hq #9." \
-  --label intent=goal --label project=sup-5296 --label due=2026-12-04
+vb tasks create hq "<the outcome, by Dec 4> From pruett's post hq #9." \
+  --label intent=goal --label project=sup-5296
 </script>
     </doc-code>
     <doc-claim>
@@ -82,21 +78,6 @@ vb reply <request id> "<what changed, links>" \
 </script>
       </doc-code>
     </doc-claim>
-  </doc-claim>
-
-  <doc-claim>
-    <p>A goal can carry a date in a <code>due</code> label.</p>
-    <doc-schema id="due" lang="ts" title="Due · sketch">
-<script type="text/plain">
-/** When a goal must be done: a calendar date, read in the owner's time zone. */
-export const Due = Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/))
-</script>
-    </doc-schema>
-    <doc-ask id="dueformat">
-      <p>What can <code>due</code> hold?</p>
-      <label><input type="radio" name="dueformat" value="date" checked> A date: 2026-12-04 <small>times stay in the text</small></label>
-      <label><input type="radio" name="dueformat" value="datetime"> A date and a time: 2026-12-04T12:00-05:00</label>
-    </doc-ask>
   </doc-claim>
 
   <doc-claim>
@@ -135,6 +116,7 @@ export const fromLabels = (labels) =>
       <li>Messages already on <code>dec-2026</code> keep <code>msg=goal goal=sup-5296</code>. Nothing migrates them.</li>
       <li><code>bun run owner</code> reads only <code>ask</code> labels, and they do not change.</li>
       <li>The orchestrator still does not wake on a report. That bug stays open.</li>
+      <li>Dates do not go in labels. A date stays in the text of the request.</li>
     </ul>
   </doc-claim>
 

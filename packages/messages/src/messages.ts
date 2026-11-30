@@ -2,7 +2,7 @@
  * Every kind of message in the organization, as Effect schemas over board labels.
  *
  * Two families, each its own labels; the text is the body:
- * - A request: what the owner wants, labeled `intent=… [project=…] [due=…]`. The owner writes plain
+ * - A request: what the owner wants, labeled `intent=… [project=…]`. The owner writes plain
  *   text in hq and the orchestrator (or a classifier) labels it; the orchestrator hands a request to a
  *   lead as a task in hq with the same labels and `project` set, so the lead wakes on `project=<p>`.
  * - A message between agents: its kind in `msg` (`ask`, `report`, `task`, `rule`), its other labels the
@@ -46,18 +46,14 @@ export const intentCriteria = {
 export const Intent = Schema.Literals(["project", "goal", "question", "change", "rule", "note"])
 export type Intent = typeof Intent.Type
 
-/** When a goal must be done: a calendar date (YYYY-MM-DD), read in the owner's time zone. A time of day stays in the text. */
-export const Due = Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/))
-
 /**
- * What the owner wants, labeled `intent=… [project=…] [due=…]`, with no `msg` label. The owner's post
+ * What the owner wants, labeled `intent=… [project=…]`, with no `msg` label. Dates stay in the text. The owner's post
  * in hq carries it once labeled; the orchestrator's hand-off to a lead (a task in hq) carries it with
  * `project` set. `project` names the project (absent on the owner's post: new, none, or unsure).
  */
 export const Request = Schema.Struct({
   intent: Intent,
   project: Schema.optionalKey(Project),
-  due: Schema.optionalKey(Due),
 })
 export type Request = typeof Request.Type
 

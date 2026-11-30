@@ -11,7 +11,7 @@ describe("labels", () => {
     const messages: Array<Labeled> = [
       { intent: "goal" },
       { intent: "project", project: "sup-5296" },
-      { intent: "goal", project: "fleet2", due: "2026-12-04" },
+      { intent: "goal", project: "fleet2" },
       { intent: "change", project: "fleet2" },
       { msg: "ask", ask: "lead-fleet2" },
       { msg: "ask", ask: "orchestrator" },
@@ -45,7 +45,6 @@ describe("labels", () => {
       { msg: "owner", intent: "goal" },
       { intent: "gossip" },
       { intent: "goal", project: "Fleet 2" },
-      { intent: "goal", due: "Dec 4" },
       { msg: "report", goal: "fleet2", outcome: "completed" },
       { msg: "ask", ask: "worker-7" },
       { msg: "gossip" },
@@ -61,7 +60,7 @@ describe("receivers", () => {
     expect(receiver({ intent: "project" }, "hq", "owner")).toEqual({ level: "orchestrator" })
     expect(receiver({ intent: "goal", project: "fleet2" }, "hq", "owner")).toEqual({ level: "orchestrator" })
     expect(receiver({ intent: "question" }, "fleet2", "owner")).toEqual({ level: "lead", project: "fleet2" })
-    expect(receiver({ intent: "goal", project: "fleet2", due: "2026-12-04" }, "hq", "orchestrator")).toEqual({ level: "lead", project: "fleet2" })
+    expect(receiver({ intent: "goal", project: "fleet2" }, "hq", "orchestrator")).toEqual({ level: "lead", project: "fleet2" })
     expect(receiver({ msg: "ask", ask: "lead-fleet2" }, "hq", "lead")).toEqual({ level: "orchestrator" })
     expect(receiver({ msg: "ask", ask: "orchestrator" }, "hq", "orchestrator")).toEqual({ level: "owner" })
     expect(receiver({ msg: "report", project: "fleet2", outcome: "completed" }, "hq", "lead")).toEqual({ level: "orchestrator" })
