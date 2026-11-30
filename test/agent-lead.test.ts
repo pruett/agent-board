@@ -52,7 +52,7 @@ const [ask, owner] = orchestratorTriggers("pruett")
 describe("trigger selection", () => {
   test("a lead waits on its channel's settled tasks and on hq goals for it", () => {
     expect(project).toMatchObject({ channel: "fleet2", filters: ["--label", "board.task=completed|blocked|failed"] })
-    expect(goal).toMatchObject({ channel: "hq", filters: ["--label", "goal=fleet2"] })
+    expect(goal).toMatchObject({ channel: "hq", filters: ["--label", "project=fleet2"] })
   })
   test("the project trigger answers task events, not replies in a settled task's thread", () => {
     for (const type of ["task.completed", "task.blocked", "task.failed"]) expect(project!.accepts(ev("1", type, "w", "8"))).toBe(true)
@@ -103,7 +103,7 @@ describe("prompts", () => {
     // A worker's task, a question to the orchestrator (the orchestrator's `--label ask` trigger), and a report on the goal.
     expect(prompt).toContain("--label msg=task --label role=<researcher|implementer|reviewer>")
     expect(prompt).toContain("--label msg=ask --label ask=lead-fleet2")
-    expect(prompt).toContain("--label msg=report --label goal=fleet2 --label outcome=<completed|failed>")
+    expect(prompt).toContain("--label msg=report --label project=fleet2 --label outcome=<completed|failed>")
     expect(prompt).toEndWith("The event: vb read 8. One turn, then exit.")
     expect(prompt).not.toContain("{{")
     expect(config.role.model).toBe("claude-fable-5-1")
@@ -116,7 +116,7 @@ describe("prompts", () => {
     // The labels the owner's inbox reads, how a question to the owner closes, and the lead's goal trigger.
     expect(prompt).toContain('vb tasks create hq "<question> rec: <your recommendation>" --label msg=ask --label ask=orchestrator')
     expect(prompt).toContain('vb tasks cancel <id> "answered"')
-    expect(prompt).toContain("--label msg=goal --label goal=<project>")
+    expect(prompt).toContain("--label intent=<intent> --label project=<project>")
     // The owner's rules: posted, changed and ended on the board.
     expect(prompt).toContain('vb post hq "<rule in the owner\'s words>" --label msg=rule --label scope=<scope>')
     expect(prompt).toContain('vb edit <id> "<new text>"')
@@ -185,7 +185,7 @@ const run = <A, E>(board: Board["Service"], launcher: Launcher["Service"], body:
 }
 const options = { repo: mkdtempSync(join(tmpdir(), "agent-repo-")), waitSeconds: 600, exe: { claude: "claude", codex: "codex" } }
 const PROJECT = "fleet2 --label board.task=completed|blocked|failed"
-const GOAL = "hq --label goal=fleet2"
+const GOAL = "hq --label project=fleet2"
 
 describe("lead loop", () => {
   test("cursors.json round-trip: saved at start and after each event, and a restart resumes from it", async () => {
@@ -201,11 +201,11 @@ describe("lead loop", () => {
       await run(board, launcher, Effect.gen(function*() {
         const config = yield* leadProgram("fleet2", "pruett", options)
         const first = yield* initialState(config.triggers, file)
-        expect(readCursors(file)).toEqual({ fleet2: "7", "hq goal=fleet2": "5" })
+        expect(readCursors(file)).toEqual({ fleet2: "7", "hq project=fleet2": "5" })
         yield* step(config, first) // 13: a run
-        expect(readCursors(file)).toEqual({ fleet2: "13", "hq goal=fleet2": "5" })
+        expect(readCursors(file)).toEqual({ fleet2: "13", "hq project=fleet2": "5" })
         yield* step(config, first) // 14: its own, skipped
-        expect(readCursors(file)).toEqual({ fleet2: "14", "hq goal=fleet2": "5" })
+        expect(readCursors(file)).toEqual({ fleet2: "14", "hq project=fleet2": "5" })
         // Stopped here; 15 lands and the channel moves on before the restart.
         now.fleet2 = "15"
         const restarted = yield* initialState(config.triggers, file)
@@ -214,8 +214,8 @@ describe("lead loop", () => {
       }))
       expect(prompts.map((p) => p.match(/vb read (\d+)\./)?.[1])).toEqual(["8", "9"])
       expect(waits.at(-2)).toBe(`${PROJECT} after 14`)
-      expect(readCursors(file)).toEqual({ fleet2: "15", "hq goal=fleet2": "5" })
-      writeCursors(file, new Map([["fleet2", "20"], ["hq goal=fleet2", undefined]]))
+      expect(readCursors(file)).toEqual({ fleet2: "15", "hq project=fleet2": "5" })
+      writeCursors(file, new Map([["fleet2", "20"], ["hq project=fleet2", undefined]]))
       expect(readCursors(file)).toEqual({ fleet2: "20" })
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -233,7 +233,7 @@ describe("lead loop", () => {
       yield* step(config, state)
       yield* step(config, state)
       expect(state.cursors.get("fleet2")).toBe("15")
-      expect(state.cursors.get("hq goal=fleet2")).toBe("5")
+      expect(state.cursors.get("hq project=fleet2")).toBe("5")
     }))
     expect(waits).toEqual([`${PROJECT} after 7`, `${GOAL} after 5`, `${PROJECT} after 13`, `${GOAL} after 5`])
     expect(prompts.map((p) => p.match(/vb read (\d+)\./)?.[1])).toEqual(["8", "9"])

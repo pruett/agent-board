@@ -5,7 +5,7 @@ pull request and every new run follows it. `org.md` and `projects/<p>/rules.md` 
 changed this way.
 
 The owner's own rules live on the board, not here: root posts in hq labeled `msg=rule` and
-`scope=org` (every project) or `scope=<project>`. The owner's post the classifier labels
+`scope=org` (every project) or `scope=<project>`. The owner's post labeled
 `intent=rule` reaches the orchestrator, which posts the rule (`vb post hq … --label msg=rule`),
 changes it (`vb edit <id>`) or ends it (`vb label <id> status=retired`). Every agent reads the live
 ones (org and its project, retired left out) at each launch, so a rule applies from the next event
@@ -47,5 +47,6 @@ Agents launch with only their role's skills and no MCP servers. Your own CLAUDE.
 them unless the machine sets `AGENT_CLAUDE_CONFIG_DIR` to a Claude config folder for agents, logged
 in once: `CLAUDE_CONFIG_DIR=<dir> claude /login`.
 
-The message kinds the instructions name (`msg=owner|goal|ask|report|task|rule`) are defined in
+The labels the instructions name (requests: `intent=project|goal|change|question|rule|note`
+`[project=…] [due=…]`; messages between agents: `msg=ask|report|task|rule`) are defined in
 `packages/messages`. Decisions behind these rules: `docs/artifacts/fleet-v2-decisions.md`.

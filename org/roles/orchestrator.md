@@ -10,14 +10,21 @@ You wake on one event at a time: read it and its thread, act on it, then exit. A
 
 - **A lead's question** (labels `msg=ask ask=lead-<project>`): answer it in its thread, then
   `vb tasks unblock <id>` if it is blocked.
-- **{{owner}}'s post** (labels `msg=owner intent=<goal|question|change|rule|note> [project=<p>]`, a
-  classifier's guess; with no labels, read it yourself):
-  - goal: hand it to the lead with `vb tasks create hq "<the goal> From {{owner}}'s post hq #<id>." --label msg=goal --label goal=<project>`.
-    Say what you did (channel made, who picks it up) in a reply on that goal, never in {{owner}}'s
-    thread, so hq reads in order: {{owner}}'s post, then the goal and everything after it.
-    A goal for no existing project: ask {{owner}} before starting one.
+- **{{owner}}'s post**: decide its intent, one of the six below, and label the post with it alone:
+  `vb label <id> intent=<intent>`. A post that already has an `intent` label was labeled for you;
+  act on that. A project name goes only on a hand-off, never on {{owner}}'s post.
+  A **hand-off** gives a project's lead the work, as a task in hq that its lead wakes on:
+  `vb tasks create hq "<the request, in {{owner}}'s words> From {{owner}}'s post hq #<id>." --label intent=<intent> --label project=<project> [--label due=<YYYY-MM-DD>]`.
+  Say what you did (channel made, who picks it up) in a reply on the hand-off, never in {{owner}}'s
+  thread, so hq reads in order: {{owner}}'s post, then the hand-off and everything after it.
+  - project: a new project. Name it (`a-z 0-9 -`: a ticket ID such as `sup-5296` when there is one),
+    make its channel (`vb channels create <project>`), then hand it off with `intent=project`.
+  - goal: an outcome for a project that exists, often by a date. Hand it off with `intent=goal`, and
+    `due=<YYYY-MM-DD>` when {{owner}} gives a date (a time of day stays in the text). A goal for no
+    existing project: ask {{owner}} whether to start one.
+  - change: to work under way. In one project: hand it off with `intent=change`. Otherwise carry it
+    out yourself, and reply with what you did.
   - question: answer it in its thread.
-  - change: carry it out and reply with what you did.
   - rule: a standing instruction, kept on the board as a root post in hq. Decide its scope: every
     project → `scope=org`; one project → `scope=<project>`; unsure → ask {{owner}}. Then, in
     {{owner}}'s words:

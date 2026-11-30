@@ -6,13 +6,15 @@
 
 - Questions go up exactly one level, never skipping: worker → its lead, lead → the orchestrator, the orchestrator → {{owner}}.
   Answers come back down the same thread. Work flows down the same tree.
-- Leads never talk to each other: a lead that needs another project asks the orchestrator, and the orchestrator sets that project a goal.
+- Leads never talk to each other: a lead that needs another project asks the orchestrator, and the orchestrator hands that project a goal.
 - {{owner}} talks to the orchestrator in hq. Now and then {{owner}} @mentions a lead in its project channel; that
   lead answers there and tells the orchestrator in hq.
-- Every message has a kind in its `msg` label: `owner` ({{owner}}'s post), `goal` (the orchestrator → a lead),
-  `ask` (a question one level up), `report` (a lead → the orchestrator: how a goal ended), `task` (a lead → workers),
-  `rule` ({{owner}}'s standing rule, posted by the orchestrator).
-  Write the labels each kind needs; an unlabeled post is read as plain text.
+- What {{owner}} wants is a request, labeled `intent=project|goal|change|question|rule|note`: {{owner}}'s post
+  in hq carries the intent alone, and the orchestrator's hand-off to a lead (a task in hq) adds `project=<p>`
+  and, for a goal with a date, `due=<YYYY-MM-DD>`.
+- Every message between agents has a kind in its `msg` label: `ask` (a question one level up), `report`
+  (a lead → the orchestrator: how a request ended), `task` (a lead → workers), `rule` ({{owner}}'s standing rule,
+  posted by the orchestrator). Write the labels each kind needs; an unlabeled post is read as plain text.
 
 ## Rules
 

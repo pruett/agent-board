@@ -24,11 +24,11 @@ describe("request", () => {
 describe("decide", () => {
   test("the project is labeled only when Jev says the post is about one", () => {
     const about = (noul: number): Answers => ({ intent: intent("goal"), aboutProject: { type: "noul", noul }, project: project("fleet2") })
-    expect(decide(about(0.95))).toEqual({ msg: "owner", intent: "goal", project: "fleet2" })
+    expect(decide(about(0.95))).toEqual({ intent: "goal", project: "fleet2" })
     // Unsure or no: the orchestrator decides.
-    expect(decide(about(0.5))).toEqual({ msg: "owner", intent: "goal" })
-    expect(decide(about(0.1))).toEqual({ msg: "owner", intent: "goal" })
-    expect(decide({ intent: intent("note") })).toEqual({ msg: "owner", intent: "note" })
+    expect(decide(about(0.5))).toEqual({ intent: "goal" })
+    expect(decide(about(0.1))).toEqual({ intent: "goal" })
+    expect(decide({ intent: intent("note") })).toEqual({ intent: "note" })
   })
 })
 
@@ -65,7 +65,7 @@ describe("Classifier", () => {
       })
     )
     const exit = await classify("pause the lumen redesign")
-    expect(Exit.isSuccess(exit) && exit.value.message).toEqual({ msg: "owner", intent: "change", project: "lumen" })
+    expect(Exit.isSuccess(exit) && exit.value.message).toEqual({ intent: "change", project: "lumen" })
     expect(seen).toHaveLength(1)
     expect(seen[0]!.url).toBe("https://api.typesafe.ai/v1/systemone")
     expect(seen[0]!.auth).toBe("Bearer test-key")

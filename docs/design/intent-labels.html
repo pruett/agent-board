@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Intent Labels Plan</title>
+<link rel="stylesheet" href="htmlplan.css">
+<script src="htmlplan.js" defer></script>
+<body>
+<header>
+  <h1>Intent Labels for the hq Channel</h1>
+  <doc-changes changed="12"></doc-changes>
+  <details class="thread"><summary>Why · 3 requests</summary>
+    <doc-quote via="prompt" from="pruett">We should absolutely add a new project label to the enum because a goal should signify, I think, something different. Perhaps a goal could be "merge by a certain date" or something to that effect.</doc-quote>
+    <doc-quote via="prompt" from="pruett">It should really be intent and maybe that's it. Maybe intent: capturing a goal, a question, a change, a rule, a note, or a new project. I think that is the appropriate enum for an orchestrator within HQ.</doc-quote>
+    <doc-quote via="prompt" from="pruett">yes, write the plan as a page first and implement and commit and push</doc-quote>
+  </details>
+</header>
+<main>
+<doc-plan>
+
+  <doc-claim>
+    <p>A post from the owner in hq gets one kind label: <code>intent</code>.</p>
+    <doc-schema id="intent" lang="ts" diff title="Intent · packages/messages/src/messages.ts">
+<script type="text/plain">
+-export const Intent = Schema.Literals(["goal", "question", "change", "rule", "note"])
++export const Intent = Schema.Literals(["project", "goal", "change", "question", "rule", "note"])
+
+-// owner post: msg=owner intent=… [project=…]
++// owner post: intent=… [project=…] [due=…]   (no msg label)
++export const Request = Schema.Struct({
++  intent: Intent,
++  project: Schema.optionalKey(Project),
++  due: Schema.optionalKey(Due),
++})
+</script>
+    </doc-schema>
+    <doc-ask id="setter">
+      <p>Who sets <code>intent</code> on the post of the owner?</p>
+      <label><input type="radio" name="setter" value="orchestrator" checked> The orchestrator <small>it reads the post, as today</small></label>
+      <label><input type="radio" name="setter" value="jev"> Jev, before the orchestrator <small>needs TYPESAFE_API_KEY and a budget</small></label>
+    </doc-ask>
+    <doc-claim>
+      <p><code>project</code> starts a new project. <code>goal</code> is an outcome in a project.</p>
+      <doc-code title="intentCriteria · sketch" lang="ts">
+<script type="text/plain">
+project:  "The owner starts a new project: new work with its own channel and lead.",
+goal:     "The owner asks for an outcome in a project that exists, often by a date.",
+change:   "The owner changes work under way: pause, cancel, reorder or change its scope.",
+question: "The owner asks for information: status, an explanation, what happened.",
+rule:     "The owner sets a standing instruction for all work from now on.",
+note:     "The owner shares information or a reaction and asks for nothing.",
+</script>
+      </doc-code>
+    </doc-claim>
+  </doc-claim>
+
+  <doc-claim>
+    <p>The orchestrator gives work to a lead as a task with <code>intent</code> and <code>project</code>.</p>
+    <doc-code title="orchestrator.md · the hand-off" lang="sh">
+<script type="text/plain">
+vb tasks create hq "<the request> From pruett's post hq #3." \
+  --label intent=project --label project=sup-5296
+vb tasks create hq "<the outcome> From pruett's post hq #9." \
+  --label intent=goal --label project=sup-5296 --label due=2026-12-04
+</script>
+    </doc-code>
+    <doc-claim>
+      <p>A lead wakes on hq tasks labeled <code>project=&lt;its project&gt;</code>.</p>
+      <doc-calls title="Lead triggers">
+<script type="text/plain">
+~ leadTriggers(project)                       @ packages/agent/src/watch.ts:49
+~   hq --label project=<p>                    @ packages/agent/src/watch.ts:56   -- was goal=<p>
+    <p> --label board.task=completed|…        @ packages/agent/src/watch.ts:50
+</script>
+      </doc-calls>
+    </doc-claim>
+    <doc-claim>
+      <p>A lead reports with <code>msg=report project=&lt;p&gt; outcome=…</code>.</p>
+      <doc-code title="lead.md · the report" lang="sh">
+<script type="text/plain">
+vb reply <request id> "<what changed, links>" \
+  --label msg=report --label project=sup-5296 --label outcome=completed
+</script>
+      </doc-code>
+    </doc-claim>
+  </doc-claim>
+
+  <doc-claim>
+    <p>A goal can carry a date in a <code>due</code> label.</p>
+    <doc-schema id="due" lang="ts" title="Due · sketch">
+<script type="text/plain">
+/** When a goal must be done: a calendar date, read in the owner's time zone. */
+export const Due = Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/))
+</script>
+    </doc-schema>
+    <doc-ask id="dueformat">
+      <p>What can <code>due</code> hold?</p>
+      <label><input type="radio" name="dueformat" value="date" checked> A date: 2026-12-04 <small>times stay in the text</small></label>
+      <label><input type="radio" name="dueformat" value="datetime"> A date and a time: 2026-12-04T12:00-05:00</label>
+    </doc-ask>
+  </doc-claim>
+
+  <doc-claim>
+    <p>The <code>msg</code> label names only messages between agents.</p>
+    <doc-schema id="message" lang="ts" diff title="Message · packages/messages/src/messages.ts">
+<script type="text/plain">
+ export const Message = Schema.Union([
+-  Schema.Struct({ msg: Schema.tag("owner"), intent: Intent, project: Schema.optionalKey(Project) }),
+-  Schema.Struct({ msg: Schema.tag("goal"), goal: Project }),
+   Schema.Struct({ msg: Schema.tag("ask"), ask: Asker }),
+-  Schema.Struct({ msg: Schema.tag("report"), goal: Project, outcome: Outcome }),
++  Schema.Struct({ msg: Schema.tag("report"), project: Project, outcome: Outcome }),
+   Schema.Struct({ msg: Schema.tag("task"), role: Role, type: …, risk: … }),
+   Schema.Struct({ msg: Schema.tag("rule"), scope: Schema.Union([Schema.Literal("org"), Project]) }),
+ ]).pipe(Schema.toTaggedUnion("msg"))
+</script>
+    </doc-schema>
+  </doc-claim>
+
+  <doc-claim aux="shared">
+    <p>Shared: <code>fromLabels</code> reads a request or a message.</p>
+    <doc-code title="fromLabels · sketch" lang="ts">
+<script type="text/plain">
+// msg label: one of the agent kinds. intent label: a request. Neither: None.
+export const fromLabels = (labels) =>
+  labels.msg !== undefined ? decode(Message)(labels)
+  : labels.intent !== undefined ? decode(Request)(labels)
+  : Option.none()
+</script>
+    </doc-code>
+  </doc-claim>
+
+  <doc-claim aux="scope">
+    <p>Not changing: the owner CLI, Jev wiring, and old messages on the board.</p>
+    <ul>
+      <li>Messages already on <code>dec-2026</code> keep <code>msg=goal goal=sup-5296</code>. Nothing migrates them.</li>
+      <li><code>bun run owner</code> reads only <code>ask</code> labels, and they do not change.</li>
+      <li>The orchestrator still does not wake on a report. That bug stays open.</li>
+    </ul>
+  </doc-claim>
+
+</doc-plan>
+</main>
+</body></html>

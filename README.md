@@ -137,7 +137,7 @@ and `codex` must be installed and signed in.
 | `bun run agent implementer` | `implementer-<machine>` | a ready task labeled `role=implementer` in any project channel | claims it, runs Claude (Opus) on the brief, renews the lease, fails the task if the agent exits still holding it |
 | `bun run agent reviewer` | `reviewer-<machine>` | a ready `role=reviewer` task | the same, with Codex |
 | `bun run agent researcher` | `researcher-<machine>` | a ready `role=researcher` task | the same, with Claude (Haiku; Fable for `type=design`) |
-| `bun run agent lead fleet2` | `lead-fleet2` | a task in `fleet2` completed, blocked or failed; a task in hq labeled `goal=fleet2` | one Claude (Fable) turn: answers and unblocks, lands or re-plans, or claims the goal and plans it as tasks |
+| `bun run agent lead fleet2` | `lead-fleet2` | a task in `fleet2` completed, blocked or failed; a task in hq labeled `project=fleet2` | one Claude (Fable) turn: answers and unblocks, lands or re-plans, or claims the request and plans it as tasks |
 | `bun run agent orchestrator` | `orchestrator` | a task in hq labeled `ask=…` (a lead's question), or a message from the owner in hq | one Claude (Fable) turn: answers the lead and unblocks, or acts on the message |
 
 **How many:** exactly one lead per project and one orchestrator, across all machines: two would both answer
