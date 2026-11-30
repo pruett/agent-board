@@ -10,7 +10,7 @@ mock.module("cloudflare:workers", () => ({
   },
 }))
 
-const { BoardObject, default: worker } = await import("../hosts/cloudflare/src/index.ts")
+const { BoardDO, default: worker } = await import("../hosts/cloudflare/src/index.ts")
 const TOKEN = "checker-token-value-".repeat(3)
 
 function harness(config: Record<string, string> = {}, opts: { name?: string; boards?: string[] } = {}) {
@@ -78,7 +78,7 @@ function harness(config: Record<string, string> = {}, opts: { name?: string; boa
     },
     ...config,
   } as unknown as Env
-  const object = new BoardObject(state as unknown as DurableObjectState, env)
+  const object = new BoardDO(state as unknown as DurableObjectState, env)
   const runtime: ManagedRuntime.ManagedRuntime<BoardHost, unknown> = Reflect.get(object, "runtime")
   return {
     env, object, aborts, id, forwarded: () => forwarded, sent, registryCalls,
@@ -87,7 +87,7 @@ function harness(config: Record<string, string> = {}, opts: { name?: string; boa
   }
 }
 
-describe("acceptance: actual BoardObject startup and reset", () => {
+describe("acceptance: actual BoardDO startup and reset", () => {
   test.each([
     ["BOARD_TOKEN", "short-secret"],
     ["BOARD_OWNER_ID", "board:user:checker"],

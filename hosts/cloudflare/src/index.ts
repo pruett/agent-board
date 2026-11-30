@@ -11,7 +11,7 @@ import { BoardHost, hostLayer, startupError } from "./host.ts"
 import { opsAuthorized } from "./ops.ts"
 
 export interface Env {
-  BOARD: DurableObjectNamespace<BoardObject>
+  BOARD: DurableObjectNamespace<BoardDO>
   /** The one object that lists the boards' names. */
   BOARDS: DurableObjectNamespace<BoardRegistry>
   /** Attachments, under `files/`. */
@@ -31,7 +31,7 @@ export interface Env {
 /** The registry object's name. */
 const REGISTRY = "registry"
 
-export class BoardObject extends DurableObject<Env> {
+export class BoardDO extends DurableObject<Env> {
   private readonly runtime: ManagedRuntime.ManagedRuntime<BoardHost, unknown>
   /** Set once the runtime is built; `down` instead while it cannot serve. */
   private ready = false

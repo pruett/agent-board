@@ -13,7 +13,7 @@ flowchart LR
     W2["check token<br/>401 if wrong"]
     W3["BOARD.idFromName('board')<br/>.fetch(request)"]
   end
-  subgraph DO["Durable Object: BoardObject (one)"]
+  subgraph DO["Durable Object: BoardDO (one)"]
     D1{"/_ops/?"}
     D2["ops HttpRouter: bookmark, restore"]
     D3["team.fetch = Board's dispatch"]
