@@ -123,4 +123,4 @@ From there a post goes to [the log and tables](02-message-write.md).
 | `blob-r2` | attachments in R2 | `adapters/blob-r2/src/index.ts:26-67` |
 | `scheduler-alarm` | delayed jobs as rows + one alarm | `adapters/scheduler-alarm/src/index.ts:65-165` |
 | `auth-token` | one shared token = one person | `adapters/auth-token/src/index.ts:32-72` |
-| `packages/board-internals` | Board's unexported `a2`, `sqlTables`, … (via our patch) | `packages/board-internals/src/index.ts:47-61`, `patches/@vercel%2Fboard@0.54.0.patch:7-11` |
+| `packages/board-internals` | Board's unexported `a2`, `sqlTables`, … (via our patch) | `packages/board-internals/src/index.ts:47-61`, `patches/@vercel%2Fboard@0.57.0.patch:7-12` |

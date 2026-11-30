@@ -1,8 +1,8 @@
 /**
  * The one module that reaches into Board's unexported backend parts.
  *
- * `@vercel/board@0.54.0` builds its local backend from `a2({ store, scheduler, blob })`
- * but does not export it. `patches/@vercel%2Fboard@0.54.0.patch` adds a `./internals`
+ * `@vercel/board@0.57.0` builds its local backend from `a2({ store, scheduler, blob })`
+ * but does not export it. `patches/@vercel%2Fboard@0.57.0.patch` adds a `./internals`
  * entry; this module types it. When Board exports these, delete the patch and this
  * package, and import from Board directly. Types are copied from Board's source at
  * 0.54.0 (src/store/sql.ts, src/server/blob.ts, src/store/types.ts) and from the

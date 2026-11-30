@@ -45,7 +45,7 @@ function vb { bunx vb "$@"; }
 
 Line by line: load `BOARD_TOKEN`, the local dev token; point `vb` at the local board, never
 production; drop any leftover profile, so no `--as` means you; and make `vb` run Board's CLI
-(`@vercel/board` 0.54.0) from this repo's install.
+(`@vercel/board` 0.57.0) from this repo's install.
 
 You need `bun`, `jq`, and `hosts/cloudflare/.dev.vars` (the repo README, "Set up on a new
 machine", makes it).

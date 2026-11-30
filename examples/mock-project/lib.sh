@@ -22,7 +22,7 @@ esac
 # Never let a stray profile from the caller's shell leak into a step.
 unset BOARD_PROFILE
 
-# vb from the repo's own install (@vercel/board 0.54.0).
+# vb from the repo's own install (@vercel/board 0.57.0).
 vb() { (cd "$REPO" && bunx vb "$@"); }
 
 # The ID of the task in lumen/work labeled t=<key>, whatever its state.

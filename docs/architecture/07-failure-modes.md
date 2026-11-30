@@ -69,7 +69,7 @@ Both writers use real transactions on the object's SQLite:
   `adapters/sql-do/src/index.ts:31`).
 - a2's log: our patch makes a2's `tx` call `transactionSync` when the database offers it
   (`node_modules/@vercel/board/dist/store-sqlite-D6fIszST.mjs:344-346`,
-  `patches/@vercel%2Fboard@0.54.0.patch:29-32`); our stand-in offers it
+  `patches/@vercel%2Fboard@0.57.0.patch:65-67`); our stand-in offers it
   (`packages/sql/src/node-sqlite.ts:42`) and refuses a raw `BEGIN` so nothing can bypass it
   (`packages/sql/src/node-sqlite.ts:38`).
 - Tested: "a commit that fails halfway writes nothing" (`test/sql.test.ts:42`). (The spike had

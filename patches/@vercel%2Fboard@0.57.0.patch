@@ -1,19 +1,20 @@
 diff --git a/dist/internals.mjs b/dist/internals.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..0eae2b3c6ffad38230ea2f455b3fbf5b15f92156
+index 0000000000000000000000000000000000000000..a7ea42bd41a3f6fa62a835c6631643427d7c6bec
 --- /dev/null
 +++ b/dist/internals.mjs
-@@ -0,0 +1,5 @@
-+// Added by pruett/board's patch: Board's backend parts, which 0.54.0 does not export.
-+export { a2, localScheduler, fsBlob, memoryBlob, deliverSchedulerAppend, deliverSchedulerClear } from "./local-RoMUU6QX.mjs";
-+export { r as sqlTables, n as ddl, t as TABLES_CONSUMER } from "./sql-D0MqINA6.mjs";
-+export { t as a2SqliteStore } from "./store-sqlite-D6fIszST.mjs";
-+export { t as sqliteDb } from "./sqlite-db-DjbTlUwN.mjs";
-diff --git a/dist/local-RoMUU6QX.mjs b/dist/local-RoMUU6QX.mjs
-index 5861f8b73f88efc70196a115d4a248ee359b724d..333b8b854ca42262d3865bc2e2ecb73066380783 100644
---- a/dist/local-RoMUU6QX.mjs
-+++ b/dist/local-RoMUU6QX.mjs
-@@ -7664,9 +7664,12 @@ function createTasks(options) {
+@@ -0,0 +1,6 @@
++// Added by pruett/board's patch: Board's backend parts, which 0.57.0 does not export.
++export { n as a2, t as localScheduler, r as fsBlob, i as memoryBlob } from "./local-Bt1-jA9A.mjs";
++export { r as deliverSchedulerAppend, i as deliverSchedulerClear } from "./server-DX7mM6nm-Cq1xPyqJ.mjs";
++export { r as sqlTables, n as ddl, t as TABLES_CONSUMER } from "./sql-CvBbb5Ui.mjs";
++export { t as a2SqliteStore } from "./store-sqlite-DUdQnX_6.mjs";
++export { t as sqliteDb } from "./sqlite-db-DSVlzQjv.mjs";
+diff --git a/dist/local-Bt1-jA9A.mjs b/dist/local-Bt1-jA9A.mjs
+index c7720489df9a2a9d879a360ccc2539a2f30f8d53..e1d7b80bcd4e83c9d8f182741c31d9de722f6132 100644
+--- a/dist/local-Bt1-jA9A.mjs
++++ b/dist/local-Bt1-jA9A.mjs
+@@ -3922,9 +3922,12 @@ function createTasks(options) {
  		throw new HttpError(403, "task_not_owned", `#${root.id} is someone else's task: its owner as itself, the profile that made it, or manage in ${root.channel}, changes it`);
  	}
  	/** Refuses a write whose claim is over: released, settled, held, taken over, or past its lease. It never says who holds the task now. */
@@ -27,7 +28,7 @@ index 5861f8b73f88efc70196a115d4a248ee359b724d..333b8b854ca42262d3865bc2e2ecb730
  	}
  	/**
  	* Whether `identity` is who a task is assigned to: its owner's principal, writing as that actor.
-@@ -8213,7 +8216,7 @@ function createTasks(options) {
+@@ -4471,7 +4474,7 @@ function createTasks(options) {
  			await taskOf(identity.principal.access, id);
  			const made = { until: "" };
  			const root = await changeTask(identity, id, (found) => {
@@ -36,7 +37,7 @@ index 5861f8b73f88efc70196a115d4a248ee359b724d..333b8b854ca42262d3865bc2e2ecb730
  				made.until = new Date(Date.now() + leaseOf(lease)).toISOString();
  				return [{
  					type: "task.renewed",
-@@ -8236,7 +8239,7 @@ function createTasks(options) {
+@@ -4494,7 +4497,7 @@ function createTasks(options) {
  		async settle(identity, id, proof, how) {
  			await taskOf(identity.principal.access, id);
  			return { task: await shown(identity, await changeTask(identity, id, async (found, position) => {
@@ -45,7 +46,7 @@ index 5861f8b73f88efc70196a115d4a248ee359b724d..333b8b854ca42262d3865bc2e2ecb730
  				const about = {
  					id,
  					thread: found.thread,
-@@ -8272,7 +8275,7 @@ function createTasks(options) {
+@@ -4530,7 +4533,7 @@ function createTasks(options) {
  			if (!input.proof) owns(identity, task);
  			const { proof } = input;
  			return { task: await shown(identity, await changeTask(identity, id, (found) => {
@@ -54,17 +55,11 @@ index 5861f8b73f88efc70196a115d4a248ee359b724d..333b8b854ca42262d3865bc2e2ecb730
  				else {
  					const state = stateNow(found.task, Date.now());
  					if (state === "claimed") throw conflict("task_claimed", `#${id} is claimed until ${found.task.claim.until}: only its claim holds it`);
-@@ -10636,4 +10639,4 @@ function local(options = {}) {
- 	};
- }
- //#endregion
--export { local as t };
-+export { local as t, a2, localScheduler, fsBlob, memoryBlob, deliverSchedulerAppend, deliverSchedulerClear };
-diff --git a/dist/store-sqlite-D6fIszST.mjs b/dist/store-sqlite-D6fIszST.mjs
-index 63e208f549440addd2e0ff273b577350757cad6b..ebd7bb73425a1ffb370692518e44686f847aa58e 100644
---- a/dist/store-sqlite-D6fIszST.mjs
-+++ b/dist/store-sqlite-D6fIszST.mjs
-@@ -342,6 +342,8 @@ function sqlite(options = {}) {
+diff --git a/dist/store-sqlite-DUdQnX_6.mjs b/dist/store-sqlite-DUdQnX_6.mjs
+index abb9be141f9aeb648c9a6ae3a765edd55753a068..15a5fc345973415d23f4d10c4702edc6237465f7 100644
+--- a/dist/store-sqlite-DUdQnX_6.mjs
++++ b/dist/store-sqlite-DUdQnX_6.mjs
+@@ -343,6 +343,8 @@ function sqlite(options = {}) {
  		if (!cursor || toNumber(cursor.head) !== cause.index || Number(cursor.attempt_count) !== cause.attempt || cursor.failed_at !== null) throw supersededAttemptError(sessionId, cause);
  	};
  	const tx = (fn) => {
@@ -74,10 +69,10 @@ index 63e208f549440addd2e0ff273b577350757cad6b..ebd7bb73425a1ffb370692518e44686f
  		try {
  			const result = fn();
 diff --git a/package.json b/package.json
-index 0ccfe051f45a8c7e54fe25685510c8b5a653210b..6cb6ef37531199364daf75414bacb48a6541fb99 100644
+index 4f5686ae55cbdfbfde44648e6df38fedda2a6164..c31342f015ad69acbebdee5ded19b9b7edac4b5f 100644
 --- a/package.json
 +++ b/package.json
-@@ -79,7 +79,11 @@
+@@ -92,7 +92,11 @@
        "types": "./dist/sync-linear.d.mts",
        "default": "./dist/sync-linear.mjs"
      },

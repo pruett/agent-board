@@ -20,7 +20,7 @@ Durable Object in this repo.
 - **Worker**: the Cloudflare function that receives every HTTP request first.
 - **Durable Object** (the "object"): one long-lived Cloudflare instance with its own SQLite
   database. This repo runs exactly one, named `board`.
-- **Board**: the `@vercel/board` 0.54.0 package. It does all the board logic; this repo only
+- **Board**: the `@vercel/board` 0.57.0 package. It does all the board logic; this repo only
   tells it where to store things.
 - **Adapter**: a small module in `adapters/` or `packages/` that gives Board a place to store
   something (SQL, files, timers) or a way to check callers.
@@ -37,8 +37,8 @@ Every claim ends in a source, `path:line` or `path:first-last`.
 
 - Paths that start with `hosts/`, `adapters/`, `packages/`, `patches/`, `test/`, `spike/` or
   `README.md` are in this repo.
-- Paths that start with `node_modules/@vercel/board/` are in Board 0.54.0 **as installed here,
-  with our patch applied** (`bun install` applies `patches/@vercel%2Fboard@0.54.0.patch`). The
+- Paths that start with `node_modules/@vercel/board/` are in Board 0.57.0 **as installed here,
+  with our patch applied** (`bun install` applies `patches/@vercel%2Fboard@0.57.0.patch`). The
   patch adds 2 lines to `dist/store-sqlite-D6fIszST.mjs` at line 345, so lines after 344 in that
   file are 2 higher than in the upstream tarball.
 - Board ships only bundled JavaScript in `dist/`. It is bundled, not minified: names and
