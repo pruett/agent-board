@@ -22,6 +22,24 @@ The old Mac's Claude Code memory doesn't travel; these are its points that aren'
 - **Watching.** Run work through the board (hq + project channels) so pruett can watch it; `bun run vb inspect --port 4800` opens a local viewer.
 - **Answer style** (pruett's global CLAUDE.md, also on the new machine if the dotfiles are): short answers, name file:line and commands, plain words, a small diagram or page for anything with more than 3 moving parts.
 
+## State on 2026-11-30 (handoff to another machine)
+
+Built 2026-11-28 → 30, all on main (`bun test` 155 pass, typecheck clean):
+
+- **Message kinds** (`packages/messages`): `msg=owner|goal|ask|report|task|rule` as Effect schemas over board labels, who may send each (`checkRoute`), who receives it (`receiver`).
+- **Classifier** (`packages/messages/src/classifier.ts`, `bun run classify`): Jev labels the owner's posts with one of 5 intents (goal, question, change, rule, note) and the project. Not wired into the orchestrator's intake yet; needs `TYPESAFE_API_KEY` (not set anywhere yet) and a test budget from pruett.
+- **Owner CLI** (`packages/owner`, `bun run owner post|inbox|answer|rules`): any machine with pruett's `BOARD_TOKEN` posts to the orchestrator, sees questions waiting on pruett (`ask=orchestrator`), answers, lists rules. Clients (Rex, Herdr, Slack) are meant to be adapters over `inbox --follow --json`.
+- **Roles in the repo** (`org/`, see `org/README.md`): k2 is now **orchestrator**. One file per role (orchestrator, lead, researcher, implementer, reviewer); settings resolve project → role → `org/defaults.yaml` → built-in (model, skills, context, metadata, denied tools, effort).
+- **Rules on the board**: pruett's rules are hq messages `msg=rule scope=org|<project>`; every agent launch reads the live ones into its prompt. The orchestrator posts, edits (`vb edit`) and retires (`status=retired`) them.
+
+Open, in the order I'd take them:
+
+1. **fresh-board isn't on main.** PR #12 (`BOARD_NAME = "board-2026-11-28"`) was closed unmerged; the commit is on branch `fresh-board` (re-pushed). main still says `"board"`, so a deploy from main would point the Worker back at the old board. pruett to decide: cherry-pick onto main, or keep the old name.
+2. **Two waking bugs** (`packages/agent/src/watch.ts`): a lead doesn't wake when the orchestrator answers its `ask=lead-<p>` question, nor on pruett's @mention; the orchestrator doesn't wake on a lead's `msg=report`.
+3. **Wire the classifier** into the orchestrator's intake, so pruett's hq posts arrive labeled.
+4. **Leads' and workers' tokens**: agents still share pruett's token (`BOARD_TOKENS` merged, not deployed).
+5. Agents still see pruett's own CLAUDE.md unless the machine sets `AGENT_CLAUDE_CONFIG_DIR` (a Claude login just for agents; `org/README.md`).
+
 ## State on 2026-11-27
 
 - main has PRs #1–#11 (ops token, agent tokens, gaps report, R2 design, `bun run agent`, review fixes). `bun test` 116 pass, typecheck clean.
