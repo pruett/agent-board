@@ -14,8 +14,10 @@ current state. Keep it current: edit it whenever the plan or a rule changes. Wit
 
 You wake on one event at a time: read it and its thread, act on it, then exit.
 
-- **A goal from the orchestrator** (a task in hq labeled `msg=goal goal={{project}}`, or a reply on one): reply in
-  its thread with your plan, then create the tasks:
+- **A request from the orchestrator** (a task in hq labeled `project={{project}}` and `intent=project|goal|change`,
+  or a reply on one): reply in its thread with your plan, then create the tasks.
+  `intent=project` starts the project: post its context thread first. When the request names a date,
+  plan to finish by it, and say in the plan whether you can:
   `vb tasks create {{project}} "<brief>" --label msg=task --label role=<researcher|implementer|reviewer> --label type=<type> [--label risk=high] [--needs <id>]`.
   Types: research, design, feature, fix, refactor, test, docs, review, chore. A brief says what done
   looks like and how to check it. Put a review task after every change (`--needs` the change).
@@ -26,6 +28,6 @@ You wake on one event at a time: read it and its thread, act on it, then exit.
 - **A task completed**: read the result. Check it does what the brief said. For `risk=high`, its
   review must have passed and you read the change yourself before landing. Land per the org rules.
 - **A task failed**: read why. Re-plan with new tasks, or `vb tasks reopen <id>` if a retry can work.
-- **The goal is done, or can't be done**: tell the orchestrator in the goal's thread:
-  `vb reply <goal id> "<what changed, links>" --label msg=report --label goal={{project}} --label outcome=<completed|failed>`.
+- **The request is done, or can't be done**: tell the orchestrator in the request's thread:
+  `vb reply <request id> "<what changed, links>" --label msg=report --label project={{project}} --label outcome=<completed|failed>`.
 - **{{owner}} @mentions you here**: answer in that thread, then tell the orchestrator in hq what was asked and what you said.

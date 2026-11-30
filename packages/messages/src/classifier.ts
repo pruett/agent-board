@@ -1,7 +1,7 @@
 /**
  * Classifies the owner's posts with TypeSafe's Jev: one request asks what the owner wants (intent)
  * and which project the post is about. Jev makes the judgments; `decide` turns its answers into the
- * labels the orchestrator reads (`msg=owner intent=… [project=…]`).
+ * labels the orchestrator reads (`intent=… [project=…]`).
  */
 import { Config, Context, Effect, flow, Layer, Schedule, Schema } from "effect"
 import {
@@ -11,7 +11,7 @@ import {
   HttpClientRequest,
   HttpClientResponse,
 } from "effect/http"
-import { classifierQuestions, Intent, intentCriteria, type Message } from "./messages.ts"
+import { classifierQuestions, Intent, intentCriteria, type Request } from "./messages.ts"
 
 /** Pinned, so a new Jev release changes answers only when we choose it. */
 export const model = "jev-1.14.0"
@@ -77,7 +77,7 @@ const Response = Schema.Struct({ model: Schema.String, answers: Answers })
 
 /** The owner message to label, and Jev's answers for the record. */
 export interface Classified {
-  readonly message: Extract<Message, { msg: "owner" }>
+  readonly message: Request
   readonly answers: Answers
 }
 
@@ -85,8 +85,8 @@ export interface Classified {
 export const decide = (answers: Answers): Classified["message"] => {
   const about = answers.aboutProject?.noul ?? 0
   return about > thresholds.yes && answers.project !== undefined
-    ? { msg: "owner", intent: answers.intent.choice, project: answers.project.choice }
-    : { msg: "owner", intent: answers.intent.choice }
+    ? { intent: answers.intent.choice, project: answers.project.choice }
+    : { intent: answers.intent.choice }
 }
 
 export class ClassifierError extends Schema.TaggedError<ClassifierError>()("ClassifierError", {

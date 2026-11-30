@@ -45,7 +45,7 @@ export const isOwn = (event: BoardEvent, profile: string) => event.actor.endsWit
 
 const taskEvents = (types: ReadonlyArray<string>) => (event: BoardEvent) => types.includes(event.type)
 
-/** A lead's triggers: a task in its channel completed, blocked or failed; a goal for it in hq (and replies on it). */
+/** A lead's triggers: a task in its channel completed, blocked or failed; a request for it in hq, labeled `project=<p>` (and replies on it). */
 export const leadTriggers = (project: string): Array<Trigger> => [
   {
     name: project,
@@ -54,9 +54,9 @@ export const leadTriggers = (project: string): Array<Trigger> => [
     accepts: taskEvents(["task.completed", "task.blocked", "task.failed"]),
   },
   {
-    name: `hq goal=${project}`,
+    name: `hq project=${project}`,
     channel: "hq",
-    filters: ["--label", `goal=${project}`],
+    filters: ["--label", `project=${project}`],
     accepts: (e) => e.type === "task.created" || (e.type === "message.posted" && e.re !== null),
   },
 ]
