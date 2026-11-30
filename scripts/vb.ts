@@ -5,19 +5,15 @@
  *   boards new|list       make and list boards (./boards.ts); Board's `vb` has no `boards`
  */
 import { join } from "node:path"
+import { takeBoardFlag } from "./board-flag.ts"
 import { boards, boardsUsage } from "./boards.ts"
 import { repoRoot, useBoard } from "./env.ts"
 
 // --board <name> or --board=<name>, anywhere: ours, so Board's CLI never sees it.
-for (let i = 2; i < process.argv.length; i++) {
-  const arg = process.argv[i]!
-  if (arg !== "--board" && !arg.startsWith("--board=")) continue
-  const name = arg === "--board" ? process.argv[i + 1] : arg.slice("--board=".length)
-  if (!name) { console.error("--board needs a name: " + boardsUsage); process.exit(1) }
-  useBoard(name)
-  process.argv.splice(i, arg === "--board" ? 2 : 1)
-  i--
-}
+const flag = takeBoardFlag(process.argv)
+if ("error" in flag) { console.error(flag.error + ": " + boardsUsage); process.exit(1) }
+if (flag.board) useBoard(flag.board)
+process.argv = flag.argv
 
 if (process.argv[2] === "boards") {
   await boards(process.argv.slice(3))
