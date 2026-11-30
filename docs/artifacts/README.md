@@ -34,7 +34,7 @@ Built 2026-11-28 → 30, all on main (`bun test` 155 pass, typecheck clean):
 
 Open, in the order I'd take them:
 
-1. **fresh-board isn't on main.** PR #12 (`BOARD_NAME = "board-2026-11-28"`) was closed unmerged; the commit is on branch `fresh-board` (re-pushed). main still says `"board"`, so a deploy from main would point the Worker back at the old board. pruett to decide: cherry-pick onto main, or keep the old name.
+1. **fresh-board isn't on main.** PR #12 (`BOARD_NAME = "board-2026-11-28"`) was closed unmerged; the commit is on branch `fresh-board` (re-pushed). Replaced by named boards (`bun run agent-board new <name>`, README "Boards"): no hard-coded name, so the branch can go once that lands.
 2. **Two waking bugs** (`packages/agent/src/watch.ts`): a lead doesn't wake when the orchestrator answers its `ask=lead-<p>` question, nor on pruett's @mention; the orchestrator doesn't wake on a lead's `msg=report`.
 3. **Wire the classifier** into the orchestrator's intake, so pruett's hq posts arrive labeled.
 4. **Leads' and workers' tokens**: agents still share pruett's token (`BOARD_TOKENS` merged, not deployed).

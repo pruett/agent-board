@@ -35,8 +35,8 @@ attachments and schedules survive a restart, a failed commit, and a restore.
 
 ## Operate
 
-The deployed board: `BOARD_URL=https://board.pruett.workers.dev/api/board`, with the
-`BOARD_TOKEN` Worker secret. `vb` and the SDK use both.
+The deployed default board: `BOARD_URL=https://board.pruett.workers.dev/api/board`, with the
+`BOARD_TOKEN` Worker secret. `vb` and the SDK use both. Other boards: see [Boards](#boards).
 
 `/_ops/*` takes only a separate `OPS_TOKEN` Worker secret (at least 32 characters,
 `wrangler secret put OPS_TOKEN`), sent as `Authorization: Bearer <OPS_TOKEN>`. The board token
@@ -49,10 +49,30 @@ naming the variable.
 | `GET /_ops/bookmark` | the object's current storage bookmark |
 | `POST /_ops/restore {"bookmark": "…"}` | restores the object's SQLite to that bookmark, then restarts it |
 | `POST /_ops/restore {"at": "<ISO time>"}` | the same, at a time in the last 30 days (Cloudflare's clock) |
+| `GET /_ops/boards` | every board: name, when it was made, its URL |
+| `POST /_ops/boards {"name": "…"}` | makes a board (201), or 409 if the name is taken |
+
+A named board's own `/_ops/bookmark` and `/_ops/restore` are under `/b/<name>/_ops/`.
 
 A restore rolls back messages, tasks, claims and schedules. It does not touch R2, so
 attachments posted after the restore point stay in the bucket, unreferenced.
 After `wrangler deploy`, the object can answer with the previous version for a minute or more.
+
+### Boards
+
+One Worker serves many boards, each its own Durable Object found by name (`hosts/cloudflare/src/boards.ts`).
+The first board, `board`, stays at `/api/board`; every other one is at `/b/<name>/api/board`, with its
+attachments under `files/<name>/` in R2. A registry object lists the names, so an unknown name answers
+404 instead of making an empty board. Every board takes the same `BOARD_TOKEN`.
+
+```bash
+bun run agent-board new team-a      # needs OPS_TOKEN in .env
+bun run agent-board list            # * marks the board AGENT_BOARD picks
+AGENT_BOARD=team-a bun run vb whoami
+```
+
+`AGENT_BOARD` (in `.env` or the environment) points `vb`, `agent` and `owner` at a board, and wins
+over `BOARD_URL`. It isn't `BOARD_NAME`, which `vb` itself reads as a Vercel board's name.
 
 `spike/` holds the first experiment (2026-11-22) that ran Board inside a Durable Object
 under `wrangler dev`; see `spike/README.md`.
