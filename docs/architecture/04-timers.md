@@ -24,7 +24,7 @@ flowchart TB
   S1 & S2 & S3 -->|"a2 scheduler.schedule: kind append, clear or drain"| I
   I --> DB
   I --> A --> AL
-  AL -->|"Cloudflare calls BoardObject.alarm()"| R
+  AL -->|"Cloudflare calls BoardDO.alarm()"| R
   R -->|"drain: server.drain(session)<br/>append/clear: deliverScheduler*"| OK & BAD
   OK --> DB
   BAD --> DB

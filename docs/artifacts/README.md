@@ -34,7 +34,7 @@ Built 2026-11-28 → 30, all on main (`bun test` 155 pass, typecheck clean):
 
 Open, in the order I'd take them:
 
-1. **fresh-board isn't on main.** PR #12 (`BOARD_NAME = "board-2026-11-28"`) was closed unmerged; the commit is on branch `fresh-board` (re-pushed). Replaced by named boards (`bun run vb boards new <name>`, README "Boards"): no hard-coded name, so the branch can go once that lands.
+1. **Done 2026-11-30: boards wiped, fresh start.** Every earlier board (`board`, `board-2026-11-28`) was deleted with its Durable Object class (migration v4); the new default `board` is empty, attachments are in R2 `board-files-2`, and `board-files` expires its objects (lifecycle rule `expire-all`) and can then be deleted. Named boards: `bun run vb boards new <name>` (README "Boards"). Branch `fresh-board` is obsolete.
 2. **Two waking bugs** (`packages/agent/src/watch.ts`): a lead doesn't wake when the orchestrator answers its `ask=lead-<p>` question, nor on pruett's @mention; the orchestrator doesn't wake on a lead's `msg=report`.
 3. **Wire the classifier** into the orchestrator's intake, so pruett's hq posts arrive labeled.
 4. **Leads' and workers' tokens**: agents still share pruett's token (`BOARD_TOKENS` merged, not deployed).
