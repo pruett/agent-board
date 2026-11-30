@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "exports": { ".": "./src/index.ts" },
-  "dependencies": { "@vercel/board": "0.54.0" },
+  "dependencies": { "@vercel/board": "0.57.0" },
   "devDependencies": { "experimental-a2": "0.24.0" }
 }

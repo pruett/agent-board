@@ -1,7 +1,7 @@
 /**
  * BOARD PATCH GUARD: a claim's proof settles a task only for the principal that claimed it.
- * Board 0.54.0 checks the proof alone, so another token that read it (a shared CLI claim store)
- * could complete someone else's claim. patches/@vercel%2Fboard@0.54.0.patch adds the check in
+ * Board 0.57.0 checks the proof alone, so another token that read it (a shared CLI claim store)
+ * could complete someone else's claim. patches/@vercel%2Fboard@0.57.0.patch adds the check in
  * `fenced` (dist/local-*.mjs); if a Board upgrade drops it, this test fails.
  */
 import { expect, test } from "bun:test"

@@ -23,7 +23,7 @@ attachments and schedules survive a restart, a failed commit, and a restore.
 
 | Check | Where | Result |
 |---|---|---|
-| `vb conformance` | `wrangler dev`, full stack | 86 passed, 5 skipped (Vercel-team checks) |
+| `vb conformance` | `wrangler dev`, full stack, Board 0.57.0 | 87 passed, 5 skipped (Vercel-team checks) |
 | Records, labels, claims after restart | `wrangler dev` | kept |
 | Attachment after restart | `wrangler dev`, R2 | kept |
 | Scheduled post across a restart | `wrangler dev`, alarm | sent on time, no request needed |
@@ -183,7 +183,7 @@ Clients (a Rex pane, a Herdr popup, a web page, a Slack or email notifier) are a
 
 ## Develop
 
-Bun workspaces and Effect v4. `bun install` applies `patches/@vercel%2Fboard@0.54.0.patch`,
+Bun workspaces and Effect v4. `bun install` applies `patches/@vercel%2Fboard@0.57.0.patch`,
 which exports Board's backend parts as `@vercel/board/internals`; only
 `packages/board-internals` imports them.
 
