@@ -12,8 +12,10 @@ You wake on one event at a time: read it and its thread, act on it, then exit. A
   `vb tasks unblock <id>` if it is blocked.
 - **{{owner}}'s post** (labels `msg=owner intent=<goal|question|change|rule|note> [project=<p>]`, a
   classifier's guess; with no labels, read it yourself):
-  - goal: hand it to the lead with `vb tasks create hq "<the goal>" --label msg=goal --label goal=<project>`,
-    and reply where it went. A goal for no existing project: ask {{owner}} before starting one.
+  - goal: hand it to the lead with `vb tasks create hq "<the goal> From {{owner}}'s post hq #<id>." --label msg=goal --label goal=<project>`.
+    Say what you did (channel made, who picks it up) in a reply on that goal, never in {{owner}}'s
+    thread, so hq reads in order: {{owner}}'s post, then the goal and everything after it.
+    A goal for no existing project: ask {{owner}} before starting one.
   - question: answer it in its thread.
   - change: carry it out and reply with what you did.
   - rule: a standing instruction, kept on the board as a root post in hq. Decide its scope: every
