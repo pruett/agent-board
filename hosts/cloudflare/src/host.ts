@@ -12,6 +12,7 @@ import { DoSql, DoStorage, doSqlPath } from "@board/sql-do"
 import { makeTokenAuth } from "@board/auth-token"
 import { makeR2Blob, R2, type Bucket } from "@board/blob-r2"
 import { Alarm, makeAlarmScheduler } from "@board/scheduler-alarm"
+import { boardSite, DEFAULT_BOARD } from "./boards.ts"
 import { makeOpsHandler, ObjectReset, OPS_PREFIX, OpsStorage } from "./ops.ts"
 
 /** The running Board: every request and alarm of the object goes through here. */
@@ -20,16 +21,22 @@ export class BoardHost extends Context.Service<BoardHost, {
   readonly alarm: Effect.Effect<void>
 }>()("board/BoardHost") {}
 
-const makeBoardHost = Effect.fn("host.make")(function* (objectId: string) {
+const makeBoardHost = Effect.fn("host.make")(function* (objectId: string, name: string) {
   // Config first, so a bad variable fails before anything touches storage.
   const authenticate = yield* makeTokenAuth
-  // Board refuses requests without its public URL outside local dev.
-  const url = yield* Config.String("BOARD_PUBLIC_URL").pipe(Config.withDefault(""))
+  // Board refuses requests without its public URL outside local dev. BOARD_PUBLIC_URL is the
+  // default board's; a named board's is on the same origin, under /b/<name> (see boards.ts).
+  const site = boardSite(name, yield* Config.String("BOARD_PUBLIC_URL").pipe(Config.withDefault("")))
   const driver = yield* DoSql
   const store = { log: a2SqliteStore({ path: doSqlPath(objectId) }), tables: sqlTables(boardDb(driver)), close: async () => {} }
   const scheduler = yield* makeAlarmScheduler(driver)
-  const blob = yield* makeR2Blob()
-  const team = board({ ...(url ? { url } : {}), backend: a2({ store, scheduler, blob }), authenticate })
+  const blob = yield* makeR2Blob({ prefix: site.filesPrefix })
+  const team = board({
+    ...(site.url ? { url: site.url } : {}),
+    basePath: site.basePath,
+    backend: a2({ store, scheduler, blob }),
+    authenticate,
+  })
   const ops = yield* makeOpsHandler
 
   return BoardHost.of({
@@ -43,9 +50,11 @@ const makeBoardHost = Effect.fn("host.make")(function* (objectId: string) {
   })
 })
 
-/** What the object hands the host: its platform objects, its id, the Worker env, and how to restart it. */
+/** What the object hands the host: its platform objects, its id and board name, the Worker env, and how to restart it. */
 export type HostBindings = {
   readonly objectId: string
+  /** The name the Worker found the object by (`ctx.id.name`); the default board when absent. */
+  readonly name?: string
   readonly storage: DoStorage["Service"] & OpsStorage["Service"] & Pick<DurableObjectStorage, "getAlarm" | "setAlarm">
   readonly files: Bucket
   readonly env: object
@@ -54,7 +63,7 @@ export type HostBindings = {
 
 /** Board on the object's SQLite (registered as `do:<id>` for a2's log store), R2 and alarm; config from `env`. */
 export const hostLayer = (b: HostBindings) =>
-  Layer.effect(BoardHost, makeBoardHost(b.objectId)).pipe(
+  Layer.effect(BoardHost, makeBoardHost(b.objectId, b.name ?? DEFAULT_BOARD)).pipe(
     Layer.provide(DoSql.layerRegistered(b.objectId)),
     Layer.provide(Layer.mergeAll(
       Layer.succeed(DoStorage, b.storage),

@@ -13,7 +13,7 @@ mock.module("cloudflare:workers", () => ({
 const { BoardObject, default: worker } = await import("../hosts/cloudflare/src/index.ts")
 const TOKEN = "checker-token-value-".repeat(3)
 
-function harness(config: Record<string, string> = {}) {
+function harness(config: Record<string, string> = {}, opts: { name?: string; boards?: string[] } = {}) {
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite")
   const db = new DatabaseSync(":memory:")
   const id = "checker-" + crypto.randomUUID()
@@ -21,8 +21,11 @@ function harness(config: Record<string, string> = {}) {
   const aborts: string[] = []
   let alarmAt: number | null = null
   let forwarded = 0
+  const sent: Array<{ board: string; path: string }> = []
+  const registryCalls: string[] = []
+  const boards = new Set(["board", ...opts.boards ?? []])
   const state = {
-    id: { toString: () => id },
+    id: { toString: () => id, ...(opts.name ? { name: opts.name } : {}) },
     storage: {
       sql: {
         exec(text: string, ...values: unknown[]) {
@@ -54,15 +57,31 @@ function harness(config: Record<string, string> = {}) {
     BOARD_OWNER_HANDLE: "checker",
     FILES: {},
     BOARD: {
-      idFromName: () => "board",
-      get: () => ({ fetch: async () => { forwarded++; return Response.json({ forwarded: true }) } }),
+      idFromName: (name: string) => name,
+      get: (board: string) => ({ fetch: async (request: Request) => {
+        forwarded++
+        sent.push({ board, path: new URL(request.url).pathname + new URL(request.url).search })
+        return Response.json({ forwarded: true })
+      } }),
+    },
+    BOARDS: {
+      idFromName: (name: string) => name,
+      get: () => ({
+        has: async (name: string) => { registryCalls.push("has:" + name); return boards.has(name) },
+        list: async () => [...boards].map((name) => ({ name, createdAt: "2026-11-30T00:00:00.000Z" })),
+        create: async (name: string) => {
+          if (boards.has(name)) return undefined
+          boards.add(name)
+          return { name, createdAt: "2026-11-30T00:00:00.000Z" }
+        },
+      }),
     },
     ...config,
   } as unknown as Env
   const object = new BoardObject(state as unknown as DurableObjectState, env)
   const runtime: ManagedRuntime.ManagedRuntime<BoardHost, unknown> = Reflect.get(object, "runtime")
   return {
-    env, object, aborts, id, forwarded: () => forwarded,
+    env, object, aborts, id, forwarded: () => forwarded, sent, registryCalls,
     ready: () => Promise.all(blocks),
     close: async () => { await runtime.dispose(); db.close() },
   }
@@ -148,6 +167,89 @@ describe("acceptance: actual BoardObject startup and reset", () => {
       await h.ready()
       const response = await h.object.fetch(new Request("http://x/api/board/channels", { headers: { authorization: "Bearer " + OPS } }))
       expect(response.status).toBe(401)
+    } finally { await h.close() }
+  })
+})
+
+describe("many boards: the Worker routes /b/<name>, the registry answers /_ops/boards", () => {
+  const OPS = "ab".repeat(32)
+  const ops = { authorization: "Bearer " + OPS }
+
+  test("a known name goes to that board's object with its path; an unknown or bad one is a 404, never forwarded", async () => {
+    const h = harness({}, { boards: ["team-a"] })
+    try {
+      await h.ready()
+      const known = await worker.fetch(new Request("http://x/b/team-a/api/board/channels?x=1"), h.env)
+      expect(known.status).toBe(200)
+      for (const path of ["/b/nope/api/board", "/b/Team-A/api/board", "/b/-x/api/board", "/b/a%2Fb/api/board"]) {
+        const response = await worker.fetch(new Request("http://x" + path), h.env)
+        expect(response.status).toBe(404)
+        expect(await response.json()).toEqual({ error: "no such board" })
+      }
+      expect(h.sent).toEqual([{ board: "team-a", path: "/b/team-a/api/board/channels?x=1" }])
+    } finally { await h.close() }
+  })
+
+  test("the default board answers at /api/board and at /b/board/api/board, which loses its prefix", async () => {
+    const h = harness()
+    try {
+      await h.ready()
+      await worker.fetch(new Request("http://x/api/board/channels"), h.env)
+      await worker.fetch(new Request("http://x/b/board/api/board/channels"), h.env)
+      expect(h.sent).toEqual([
+        { board: "board", path: "/api/board/channels" },
+        { board: "board", path: "/api/board/channels" },
+      ])
+      expect(h.registryCalls).toEqual(["has:board"])
+    } finally { await h.close() }
+  })
+
+  test("a named board's /_ops/ needs OPS_TOKEN and reaches its object at /_ops/", async () => {
+    const h = harness({ OPS_TOKEN: OPS }, { boards: ["team-a"] })
+    try {
+      await h.ready()
+      expect((await worker.fetch(new Request("http://x/b/team-a/_ops/bookmark"), h.env)).status).toBe(401)
+      expect((await worker.fetch(new Request("http://x/b/team-a/_ops/bookmark", { headers: ops }), h.env)).status).toBe(200)
+      expect(h.sent).toEqual([{ board: "team-a", path: "/_ops/bookmark" }])
+    } finally { await h.close() }
+  })
+
+  test("/_ops/boards: 404 without OPS_TOKEN, 401 without it in the header, then list, create and refuse a taken name", async () => {
+    const off = harness()
+    try {
+      await off.ready()
+      expect((await worker.fetch(new Request("http://x/_ops/boards"), off.env)).status).toBe(404)
+    } finally { await off.close() }
+
+    const h = harness({ OPS_TOKEN: OPS })
+    try {
+      await h.ready()
+      expect((await worker.fetch(new Request("http://x/_ops/boards", { headers: { authorization: "Bearer " + TOKEN } }), h.env)).status).toBe(401)
+      const create = (name: unknown) => worker.fetch(new Request("https://w.dev/_ops/boards", {
+        method: "POST", headers: ops, body: JSON.stringify({ name }),
+      }), h.env)
+      const made = await create("team-b")
+      expect(made.status).toBe(201)
+      expect(await made.json()).toEqual({ name: "team-b", createdAt: "2026-11-30T00:00:00.000Z", url: "https://w.dev/b/team-b/api/board" })
+      expect((await create("team-b")).status).toBe(409)
+      expect((await create("Bad Name")).status).toBe(400)
+      const listed = await worker.fetch(new Request("https://w.dev/_ops/boards", { headers: ops }), h.env)
+      expect(await listed.json()).toEqual({ boards: [
+        { name: "board", createdAt: "2026-11-30T00:00:00.000Z", url: "https://w.dev/api/board" },
+        { name: "team-b", createdAt: "2026-11-30T00:00:00.000Z", url: "https://w.dev/b/team-b/api/board" },
+      ] })
+      expect(h.forwarded()).toBe(0)
+    } finally { await h.close() }
+  })
+
+  test("a named board's object serves Board under /b/<name>/api/board", async () => {
+    const h = harness({ BOARD_PUBLIC_URL: "https://w.dev/api/board" }, { name: "team-a" })
+    try {
+      await h.ready()
+      const auth = { headers: { authorization: "Bearer " + TOKEN } }
+      const response = await h.object.fetch(new Request("https://w.dev/b/team-a/api/board/channels", auth))
+      console.log("named board:", response.status, (await response.clone().text()).slice(0, 200))
+      expect(response.status).toBe(200)
     } finally { await h.close() }
   })
 })
