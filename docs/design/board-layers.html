@@ -197,9 +197,10 @@ pre.code .add { color: var(--add); } pre.code .del { color: var(--del); } pre.co
     <tr><th>Verb</th><th>Who</th><th>On the board</th></tr>
     <tr><td><code class="down">request</code></td><td>owner</td><td>A task for the orchestrator.</td></tr>
     <tr><td><code class="down">assign</code></td><td>orchestrator, lead</td><td>A task one level down. Can be ordered after other tasks.</td></tr>
+    <tr><td><code>wait</code> · <code>cancel</code></td><td>orchestrator, lead</td><td><code>wait</code> parks my task until every task I assigned from it has completed. <code>cancel</code> withdraws one of them.</td></tr>
     <tr><td><code class="up">ask</code></td><td>any agent</td><td>A task one level up. My own task waits for the answer.</td></tr>
     <tr><td><code>answer</code></td><td>whoever was asked</td><td>Closes the question; the asker's task is ready again.</td></tr>
-    <tr><td><code>done</code> · <code>fail</code></td><td>any agent</td><td>Closes my task with its result. The one thing an agent posts about its work.</td></tr>
+    <tr><td><code>done</code> · <code>fail</code></td><td>any agent</td><td>Closes my task with its result. The one thing an agent posts about its work. VB caps a result at 1,000 characters, so longer text goes in the thread with a one-line summary as the result.</td></tr>
     <tr><td><code>remember</code></td><td>any role</td><td>Adds a note to context.</td></tr>
     <tr><td><code>inbox</code> · <code>tree</code> · <code>thread</code></td><td>anyone</td><td>Read only: what waits for me, a project's task breakdown, one task's history.</td></tr>
     <tr><td><code>project new</code> · <code>setting set</code> · <code>context show</code></td><td>owner, orchestrator, lead</td><td>Make a project; change and read its context.</td></tr>
@@ -364,7 +365,7 @@ sequenceDiagram
     <tr><td>6. A runner claims T again</td><td><code>tasks claim</code>, then <code>tasks complete T</code> with the summary</td><td>T completed</td></tr>
   </table></div>
   <div class="cards">
-    <div class="card"><h3>What it needs</h3><p>Steps 3 and 4 change a task the lead did not create, so a lead needs VB's <code>manage</code> permission on its own project's channel, and the orchestrator needs it on <code>main</code>. Without it VB refuses. Contributors never need it.</p></div>
+    <div class="card"><h3>What it needs</h3><p>Steps 2 to 4 are the <code>wait</code> verb. They change a task the caller did not create, which takes VB's <code>manage</code> permission. A lead has it on <code>p/&lt;project&gt;</code> and <code>p/&lt;project&gt;/work</code>; the orchestrator on <code>main</code> and <code>p/&lt;project&gt;</code>. The lower channel is needed to pass a question up a level. Contributors never have it.</p></div>
     <div class="card"><h3>A failed or canceled child</h3><p>The parent's task stays waiting forever. So <code>fail</code> must raise a question to the parent, who reopens the child (tested: the parent then becomes ready) or sets new needs.</p></div>
     <div class="card"><h3>Asking also checks out</h3><p>A contributor can block its own task and create the question; the lead completes the question and unblocks the task, which is ready again. Default permissions are enough.</p></div>
   </div>
@@ -447,6 +448,8 @@ export class Talk extends Context.Service&lt;Talk, {
   answer(ask: TaskId, text: string): Effect.Effect&lt;void, ProtocolError&gt;
   done(result: string): Effect.Effect&lt;void, ProtocolError&gt;            <span class="c">// closes Caller.task</span>
   fail(reason: string): Effect.Effect&lt;void, ProtocolError&gt;
+  wait(): Effect.Effect&lt;void, ProtocolError&gt;                          <span class="c">// park Caller.task on its open children</span>
+  cancel(task: TaskId, reason: string): Effect.Effect&lt;void, ProtocolError&gt;
 }&gt;()("@agent-board/protocol/Talk") {}
 
 export type ProtocolError = NotAllowed | NoCurrentTask | BoardError
@@ -551,6 +554,7 @@ agent-board request "..."                                  <span class="c">owner
 agent-board assign &lt;role&gt; "..." [--after &lt;id&gt;...]          <span class="c">orchestrator, lead</span>
 agent-board ask "..."   |   answer &lt;id&gt; "..."
 agent-board done "..."  |   fail "..."
+agent-board wait   |   cancel &lt;id&gt; "..."                <span class="c">orchestrator, lead</span>
 agent-board inbox   |   tree &lt;project&gt;   |   thread &lt;id&gt;
 
 agent-board project new &lt;name&gt;
