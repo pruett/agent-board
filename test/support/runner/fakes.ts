@@ -59,6 +59,7 @@ export class FakeBoard {
   readonly tasks = new Map<string, Held>()
   readonly calls = {
     next: 0,
+    nextProjects: [] as Array<ReadonlyArray<string> | undefined>,
     renew: [] as Array<string>,
     release: [] as Array<string>,
     fail: [] as Array<{ task: string; reason: string }>,
@@ -101,11 +102,15 @@ export class FakeBoard {
   }
 
   readonly claims = Layer.succeed(Claims, Claims.of({
-    next: (roles) =>
+    // The protocol is gaining `options.projects`; this fake already honours it.
+    next: (roles, options?: { readonly projects?: ReadonlyArray<string> }) =>
       Effect.sync(() => {
         this.calls.next++
+        this.calls.nextProjects.push(options?.projects)
         for (const held of this.tasks.values()) {
-          if (held.state === "ready" && roles.includes(held.task.for)) {
+          const project = Option.getOrUndefined(held.task.project)
+          const served = options?.projects === undefined || project === undefined || options.projects.includes(project)
+          if (held.state === "ready" && roles.includes(held.task.for) && served) {
             held.state = "claimed"
             held.lease = `lease-${++this.leases}`
             return Option.some(new Claim({ task: held.task, lease: held.lease }))
@@ -236,6 +241,25 @@ export const baseConfig: RunnerConfig = {
   token: (role) => Redacted.make(`token-for-${role}`),
 }
 
-/** Everything `run` needs, from the fakes. */
-export const layers = (board: FakeBoard, host: FakeHost, config: Partial<RunnerConfig> = {}) =>
-  Layer.mergeAll(board.claims, board.read, board.entries, host.layer, Runner.layer({ ...baseConfig, ...config }))
+/** Wrap a fake service to change one call, e.g. to fail once or to race. */
+export interface Overrides {
+  readonly claims?: (service: Claims["Service"]) => Claims["Service"]
+  readonly entries?: (service: Entries["Service"]) => Entries["Service"]
+  readonly read?: (service: Read["Service"]) => Read["Service"]
+  readonly host?: (service: Host["Service"]) => Host["Service"]
+}
+
+/** Everything `run` needs, from the fakes, with any calls overridden. */
+export const layers = (
+  board: FakeBoard,
+  host: FakeHost,
+  config: Partial<RunnerConfig> = {},
+  overrides: Overrides = {},
+) =>
+  Layer.mergeAll(
+    Layer.effect(Claims, Effect.map(Claims, (s) => overrides.claims?.(s) ?? s)).pipe(Layer.provide(board.claims)),
+    Layer.effect(Entries, Effect.map(Entries, (s) => overrides.entries?.(s) ?? s)).pipe(Layer.provide(board.entries)),
+    Layer.effect(Read, Effect.map(Read, (s) => overrides.read?.(s) ?? s)).pipe(Layer.provide(board.read)),
+    Layer.effect(Host, Effect.map(Host, (s) => overrides.host?.(s) ?? s)).pipe(Layer.provide(host.layer)),
+    Runner.layer({ ...baseConfig, ...config }),
+  )

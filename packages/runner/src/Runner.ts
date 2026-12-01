@@ -3,7 +3,7 @@
  * roles, builds the prompt, asks a host to start a session, supervises it until the board says the
  * task is no longer held, and closes it out. It keeps no state of its own; the board holds it all.
  */
-import { Context, Data, Duration, Effect, FiberSet, Layer, Option, Redacted, Schedule, Semaphore } from "effect"
+import { Cause, Context, Data, Duration, Effect, FiberSet, Layer, Option, Redacted, Result, Schedule, Semaphore } from "effect"
 import {
   type BoardError,
   type Claim,
@@ -51,11 +51,17 @@ export class Runner extends Context.Service<Runner, RunnerConfig>()("@agent-boar
 /** A claimed task in a project this runner does not serve; it is released for another machine. */
 export class NotServed extends Data.TaggedError("NotServed")<{ readonly project: string }> {}
 
+/** Something between the claim and supervision failed; the claim was released. */
+export class StartFailed extends Data.TaggedError("StartFailed")<{ readonly reason: string }> {}
+
 /** Retry a board or host call: 1 s, doubling, at most a minute apart, forever. */
 const backoff = Schedule.min([Schedule.exponential("1 second"), Schedule.spaced("1 minute")]).pipe(Schedule.jittered)
 
 /** How long to wait before asking again when no task was ready. */
 const idle = Duration.seconds(1)
+
+/** Replaces each secret in a text, so nothing the runner logs or posts can carry it. */
+type Redact = (text: string) => string
 
 const reasonOf = (error: BoardError | HostError | NotServed): string =>
   error._tag === "NotServed" ? `project ${error.project} is not served here` : `${error._tag}: ${error.reason}`
@@ -66,34 +72,50 @@ const taskLog = (claim: Claim) => ({
   project: Option.getOrElse(claim.task.project, () => "-"),
 })
 
-/** Wait for a ready task for these roles. None means try again after a pause. */
-const claimNext = (roles: ReadonlyArray<Role>) =>
-  Claims.use((claims) => claims.next(roles)).pipe(
+/**
+ * `Claims.next` with the served projects. The protocol is gaining this optional argument; until
+ * this branch has it, the call goes through this wider signature.
+ */
+type NextWithProjects = (
+  roles: ReadonlyArray<Role>,
+  options?: { readonly projects?: ReadonlyArray<string> },
+) => Effect.Effect<Option.Option<Claim>, BoardError>
+
+/** Wait for a ready task for these roles (and projects, when limited). None means try again after a pause. */
+const claimNext = (config: RunnerConfig) =>
+  Claims.use((claims) =>
+    (claims.next as NextWithProjects)(config.roles, config.projects === undefined ? undefined : { projects: config.projects })
+  ).pipe(
     Effect.tapError((e) => Effect.logWarning("claim failed", { reason: e.reason })),
     Effect.flatMap(Effect.fromOption),
     Effect.retry({ while: (e) => e._tag === "NoSuchElementError", schedule: Schedule.spaced(idle) }),
     Effect.catchTag("NoSuchElementError", Effect.die),
   )
 
-/** Watch one session until its task is no longer held by this claim, renewing the lease meanwhile. */
-const supervise = (claim: Claim, handle: SessionHandle, checkEvery: Duration.Input) =>
+/**
+ * Watch one session until its task is no longer held by this claim, renewing the lease meanwhile.
+ * Each check reads the host first and the board second, so a task that closes while the host is
+ * being asked is seen as closed: never failed, never renewed.
+ */
+const supervise = (claim: Claim, handle: SessionHandle, checkEvery: Duration.Input, redact: Redact) =>
   Effect.gen(function*() {
     const claims = yield* Claims
     const host = yield* Host
 
     /** One check: true when the task is closed out and supervision ends. */
     const check = Effect.gen(function*() {
+      const status = yield* Effect.result(host.status(handle))
       const now = yield* claims.state(claim)
       if (!now.held) {
         yield* host.stop(handle).pipe(
-          Effect.catchTag("HostError", (e) => Effect.logWarning("stop failed", { reason: e.reason })),
+          Effect.catchTag("HostError", (e) => Effect.logWarning("stop failed", { reason: redact(e.reason) })),
         )
         yield* Effect.logInfo("stopped").pipe(Effect.annotateLogs({ state: now.state }))
         return true
       }
-      const status = yield* host.status(handle)
-      if (status._tag === "Exited") {
-        const reason = `session exited with code ${status.code} while still holding the task`
+      if (Result.isFailure(status)) return yield* status.failure
+      if (status.success._tag === "Exited") {
+        const reason = `session exited with code ${status.success.code} while still holding the task`
         yield* claims.fail(claim, reason)
         yield* Effect.logWarning("failed").pipe(Effect.annotateLogs({ reason }))
         return true
@@ -103,77 +125,97 @@ const supervise = (claim: Claim, handle: SessionHandle, checkEvery: Duration.Inp
     })
 
     yield* check.pipe(
-      Effect.tapError((e) => Effect.logWarning("check failed", { reason: reasonOf(e) })),
+      Effect.tapError((e) => Effect.logWarning("check failed", { reason: redact(reasonOf(e)) })),
       Effect.retry(backoff),
       Effect.orDie, // the backoff never ends
       Effect.repeat({ schedule: Schedule.spaced(checkEvery), until: (closed) => closed }),
     )
   }).pipe(
-    Effect.catchCause((cause) => Effect.logError("supervision ended unexpectedly", cause)),
-    Effect.annotateLogs({ ...taskLog(claim), host: handle.host, where: handle.where }),
+    Effect.catchCause((cause) => Effect.logError("supervision ended unexpectedly", redact(Cause.pretty(cause)))),
+    Effect.annotateLogs({ ...taskLog(claim), host: handle.host, where: redact(handle.where) }),
   )
 
+/** The secret values of a session's environment: its token and the board URL. */
+const secretsOf = (config: RunnerConfig, role: Role): ReadonlyArray<string> => {
+  try {
+    return [Redacted.value(config.token(role)), config.boardUrl].filter((s) => s.length > 0)
+  } catch {
+    return [config.boardUrl].filter((s) => s.length > 0)
+  }
+}
+
+const redactor = (secrets: ReadonlyArray<string>): Redact => (text) =>
+  secrets.reduce((out, secret) => out.split(secret).join("[redacted]"), text)
+
+/** Build the spec, start the session and post the start line; returns the supervision. */
+const prepare = (config: RunnerConfig, claim: Claim, redact: Redact) =>
+  Effect.gen(function*() {
+    const task = claim.task
+    if (Option.isSome(task.project) && config.projects !== undefined && !config.projects.includes(task.project.value)) {
+      return yield* new NotServed({ project: task.project.value })
+    }
+    const resolved = yield* Entries.use((e) => e.resolve({ project: task.project, role: task.for, machine: config.machine }))
+    const thread = yield* Read.use((r) => r.thread(task.id))
+    const dir = workingDirectory(task, resolved, config.defaultRoot)
+    const prompt = buildPrompt({
+      manual: config.manual,
+      role: task.for,
+      roleDescription: Option.getOrElse(resolved.roleDescription, () => config.defaultRoles[task.for] ?? ""),
+      notes: resolved.notes,
+      thread,
+    })
+    const spec = new SessionSpec({
+      name: sessionName(task),
+      cwd: dir.path,
+      command: agentCommand(task.for, resolved, config.commands),
+      prompt,
+      env: sessionEnv({
+        task,
+        machine: config.machine,
+        boardUrl: config.boardUrl,
+        token: Redacted.value(config.token(task.for)),
+      }),
+    })
+    const handle = yield* Host.use((h) => h.start(spec))
+
+    const where = redact(
+      [config.machine, handle.host, handle.where, ...(dir.isDefault ? [`default directory ${dir.path}`] : [])].join(" · "),
+    )
+    // One attempt only: a start line that committed but lost its reply must not be posted twice.
+    yield* Claims.use((claims) => claims.started(claim, where)).pipe(
+      Effect.catchTag("BoardError", (e) => Effect.logWarning("start line not posted", { reason: redact(e.reason) })),
+    )
+    yield* Effect.logInfo("started").pipe(Effect.annotateLogs({ where }))
+    return supervise(claim, handle, config.checkEvery ?? Duration.seconds(15), redact)
+  })
+
 /**
- * Claim one task and start its session. Returns the effect that supervises it. If anything fails
- * after the claim and before the session runs, the claim is released so another machine can take it.
+ * Claim one task and start its session. Returns the effect that supervises it. Any failure or
+ * defect after the claim and before supervision releases the claim, so another machine can take
+ * it, and ends in `StartFailed` so the runner backs off and carries on. Interruption (shutdown)
+ * releases nothing; the lease lapses.
  */
 const launch = (config: RunnerConfig) =>
   Effect.gen(function*() {
-    const claims = yield* Claims
-    const claim = yield* claimNext(config.roles)
-    const task = claim.task
+    const claim = yield* claimNext(config)
     const log = Effect.annotateLogs(taskLog(claim))
+    const redact = redactor(secretsOf(config, claim.task.for))
     yield* Effect.logInfo("claimed").pipe(log)
 
-    const start = Effect.gen(function*() {
-      if (Option.isSome(task.project) && config.projects !== undefined && !config.projects.includes(task.project.value)) {
-        return yield* new NotServed({ project: task.project.value })
-      }
-      const resolved = yield* Entries.use((e) => e.resolve({ project: task.project, role: task.for, machine: config.machine }))
-      const thread = yield* Read.use((r) => r.thread(task.id))
-      const dir = workingDirectory(task, resolved, config.defaultRoot)
-      const prompt = buildPrompt({
-        manual: config.manual,
-        role: task.for,
-        roleDescription: Option.getOrElse(resolved.roleDescription, () => config.defaultRoles[task.for] ?? ""),
-        notes: resolved.notes,
-        thread,
-      })
-      const spec = new SessionSpec({
-        name: sessionName(task),
-        cwd: dir.path,
-        command: agentCommand(task.for, resolved, config.commands),
-        prompt,
-        env: sessionEnv({
-          task,
-          machine: config.machine,
-          boardUrl: config.boardUrl,
-          token: Redacted.value(config.token(task.for)),
-        }),
-      })
-      const handle = yield* Host.use((h) => h.start(spec))
-      return { handle, dir }
-    }).pipe(
-      Effect.tapError((e) =>
-        claims.release(claim).pipe(
-          Effect.andThen(Effect.logWarning("released", { reason: reasonOf(e) })),
+    return yield* prepare(config, claim, redact).pipe(
+      Effect.catchCause((cause): Effect.Effect<never, StartFailed, Claims> => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+        const failure = Cause.findErrorOption(cause)
+        const reason = redact(Option.isSome(failure) ? reasonOf(failure.value) : Cause.pretty(cause))
+        return Claims.use((claims) => claims.release(claim)).pipe(
+          Effect.andThen(Effect.logWarning("released", { reason })),
           Effect.catchTag("BoardError", (r) =>
-            Effect.logWarning("release failed; the lease will lapse", { reason: reasonOf(e), release: r.reason })),
-          log,
+            Effect.logWarning("release failed; the lease will lapse", { reason, release: redact(r.reason) })),
+          Effect.andThen(Effect.fail(new StartFailed({ reason }))),
         )
-      ),
+      }),
+      log,
     )
-    const { handle, dir } = yield* start
-
-    const where = [config.machine, handle.host, handle.where, ...(dir.isDefault ? [`default directory ${dir.path}`] : [])]
-      .join(" · ")
-    yield* claims.started(claim, where).pipe(
-      Effect.retry({ schedule: backoff, times: 5 }),
-      Effect.catchTag("BoardError", (e) => Effect.logWarning("start line not posted", { reason: e.reason })),
-    )
-    yield* Effect.logInfo("started").pipe(Effect.annotateLogs({ where }), log)
-
-    return supervise(claim, handle, config.checkEvery ?? Duration.seconds(15))
   })
 
 /**
