@@ -1,6 +1,6 @@
 /** The headless host against real processes. No test prints an env value. */
 import { afterAll, describe, expect, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
 import { Effect } from "effect"
 import { Host, HostError, SessionHandle, SessionSpec } from "@agent-board/runner"
@@ -23,7 +23,10 @@ const start = (s: SessionSpec) =>
     return handle
   })
 
-const logOf = (handle: SessionHandle) => readFileSync(handle.where.replace(/^process \d+, log /, ""), "utf8")
+const logPathOf = (handle: SessionHandle) => handle.where.replace(/^process \d+, log /, "")
+const logOf = (handle: SessionHandle) => readFileSync(logPathOf(handle), "utf8")
+const exitFileOf = (handle: SessionHandle) => logPathOf(handle).replace(/\.log$/, ".exit")
+const exited = (handle: SessionHandle) => run(pollUntil(Host.use((h) => h.status(handle)), (s) => s._tag === "Exited"))
 
 afterAll(async () => {
   // Whatever a failed test left running.
@@ -38,7 +41,7 @@ describe("headless host", () => {
       { BOARD_TASK: "task-412" },
     ))
     expect(handle.host).toBe("headless")
-    expect(handle.where).toBe(`process ${handle.id}, log ${join(logDir, "suppco-412-implementer.log")}`)
+    expect(handle.where).toMatch(new RegExp(`^process ${handle.id}, log ${logDir}/suppco-412-implementer-[0-9a-f]{8}\\.log$`))
     expect(await run(Host.use((h) => h.status(handle)))).toEqual({ _tag: "Running" })
 
     await run(pollUntil(Effect.sync(() => logOf(handle)), (log) => log.includes("grandchild=")))
@@ -52,7 +55,8 @@ describe("headless host", () => {
     await run(Host.use((h) => h.stop(handle)))
     expect(Date.now() - t0).toBeLessThan(2_000)
     expect(groupAlive(Number(handle.id))).toBe(false)
-    expect(alive(grandchild)).toBe(false)
+    // An ended grandchild may linger a moment as a zombie until init reaps it.
+    expect(await run(pollUntil(Effect.sync(() => alive(grandchild)), (a) => !a, "1 second"))).toBe(false)
     const after = await run(Host.use((h) => h.status(handle)))
     expect(after._tag).toBe("Exited")
   })
@@ -78,7 +82,7 @@ describe("headless host", () => {
     const copy = new SessionHandle({ host: handle.host, id: handle.id, where: handle.where })
     const other = tempDir("ab-headless-other")
     expect(await run(Host.use((h) => h.status(copy)), { logDir: other })).toEqual({ _tag: "Exited", code: 3 })
-    expect(existsSync(join(logDir, "exits-3.exit"))).toBe(true)
+    expect(existsSync(exitFileOf(handle))).toBe(true)
   })
 
   test("a gone process with no exit file reports the unknown code", async () => {
@@ -100,5 +104,44 @@ describe("headless host", () => {
     await run(Host.use((h) => h.stop(handle)))
     await run(Host.use((h) => h.stop(handle)))
     await run(Host.use((h) => h.show(handle)))
+  })
+
+  test("names that clean up to the same stem get their own files: an old exit code stays", async () => {
+    const old = await start(spec("task/a", "exit 3"))
+    expect(await exited(old)).toEqual({ _tag: "Exited", code: 3 })
+    const next = await start(spec("task?a", "echo second-ready; sleep 30"))
+    await run(pollUntil(Effect.sync(() => logOf(next)), (log) => log.includes("second-ready")))
+    expect(logPathOf(next)).not.toBe(logPathOf(old))
+    expect(logOf(old)).not.toContain("second-ready")
+    expect(await run(Host.use((h) => h.status(old)))).toEqual({ _tag: "Exited", code: 3 })
+    await run(Host.use((h) => h.stop(next)))
+  })
+
+  test("names that clean up to the same stem get their own files: a live session stays running", async () => {
+    const running = await start(spec("task/b", "echo first-ready; sleep 30"))
+    await run(pollUntil(Effect.sync(() => logOf(running)), (log) => log.includes("first-ready")))
+    const done = await start(spec("task?b", "exit 3"))
+    expect(await exited(done)).toEqual({ _tag: "Exited", code: 3 })
+    expect(await run(Host.use((h) => h.status(running)))).toEqual({ _tag: "Running" })
+    await run(Host.use((h) => h.stop(running)))
+  })
+
+  test("the exit code is kept when the session's PATH has sh but no mv", async () => {
+    const bin = join(tempDir("ab-headless-bin"), "bin")
+    mkdirSync(bin)
+    symlinkSync("/bin/sh", join(bin, "sh"))
+    const handle = await start(new SessionSpec({ ...spec("restricted-path", "exit 3"), env: { PATH: bin } }))
+    expect(await exited(handle)).toEqual({ _tag: "Exited", code: 3 })
+    expect(existsSync(`${exitFileOf(handle)}.tmp`)).toBe(false)
+  })
+
+  test("an exited command's orphaned grandchild is stopped with only the handle", async () => {
+    const handle = await start(spec("orphan", "sleep 30 & echo grandchild=$!; exit 3"))
+    expect(await exited(handle)).toEqual({ _tag: "Exited", code: 3 })
+    const grandchild = Number(/grandchild=(\d+)/.exec(logOf(handle))?.[1])
+    expect(alive(grandchild)).toBe(true)
+    await run(Host.use((h) => h.stop(new SessionHandle({ host: handle.host, id: handle.id, where: handle.where }))))
+    await run(pollUntil(Effect.sync(() => alive(grandchild)), (a) => !a, "2 seconds"))
+    expect(await run(Host.use((h) => h.status(handle)))).toEqual({ _tag: "Exited", code: 3 })
   })
 })

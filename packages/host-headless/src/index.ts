@@ -1,9 +1,10 @@
 /**
  * The headless host: the agent as a plain child process in its own process group, detached so it
- * outlives the runner. Output goes to `<logDir>/<name>.log`; a small `sh` wrapper writes the exit
- * code to `<logDir>/<name>.exit` when the agent ends, so a restarted runner can still read it.
+ * outlives the runner. Output goes to `<logDir>/<name>-<random>.log`; a small `sh` wrapper writes
+ * the exit code to the matching `.exit` file when the agent ends, so a restarted runner can still read it.
  */
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { randomBytes } from "node:crypto"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Duration, Effect, Layer } from "effect"
@@ -29,8 +30,14 @@ export const unknownExitCode = -1
 
 const host = "headless"
 
-/** Runs the agent, then writes its exit code next to the log, atomically. `$1` is the exit file. */
-const wrapper = `exit_file=$1; shift; "$@"; code=$?; printf '%s\\n' "$code" > "$exit_file.tmp" && mv "$exit_file.tmp" "$exit_file"; exit "$code"`
+/**
+ * Runs the agent, then writes its exit code next to the log. `$1` is the exit file. Only shell
+ * builtins after the agent, so a session PATH without the usual tools cannot lose the code.
+ */
+const wrapper = `exit_file=$1; shift; "$@"; code=$?; printf '%s\\n' "$code" > "$exit_file"; exit "$code"`
+
+/** The wrapper's shell, by absolute path so the session's PATH does not matter. */
+const shell = "/bin/sh"
 
 const fail = (operation: string, reason: string, cause?: unknown) =>
   new HostError({ host, operation, reason, ...(cause === undefined ? {} : { cause }) })
@@ -96,17 +103,18 @@ export const make = (config: HeadlessConfig = {}): Host["Service"] => {
       }
     })()
     if (!isDir) return yield* fail("start", `working directory does not exist: ${spec.cwd}`)
-    const logPath = join(logDir, `${fileStem(spec.name)}.log`)
+    // Unique per session: two names that clean up to the same stem never share files.
+    const logPath = join(logDir, `${fileStem(spec.name)}-${randomBytes(4).toString("hex")}.log`)
     const exitFile = exitFileFor(logPath)
     const argv = [...spec.command, ...(printFlag === "" ? [] : [printFlag]), spec.prompt]
     const pid = yield* Effect.try({
       try: () => {
         mkdirSync(logDir, { recursive: true })
-        for (const stale of [exitFile, `${exitFile}.tmp`]) if (existsSync(stale)) unlinkSync(stale)
-        const fd = openSync(logPath, "w")
+        if (existsSync(exitFile)) unlinkSync(exitFile)
+        const fd = openSync(logPath, "wx")
         try {
           // Its own process group (detached), so stop reaches every process it started and it outlives us.
-          const proc = Bun.spawn(["sh", "-c", wrapper, "agent-board-session", exitFile, ...argv], {
+          const proc = Bun.spawn([shell, "-c", wrapper, "agent-board-session", exitFile, ...argv], {
             cwd: spec.cwd,
             env: { ...process.env, ...spec.env },
             stdin: "ignore",

@@ -6,6 +6,7 @@
  * Every call to `hc` and `herdr-app` goes through `HerdrCommands`, so tests can replace it. The argv
  * of `hc run` carries the session's environment (tokens included); nothing here logs an argv.
  */
+import { createHash } from "node:crypto"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { Host, HostError, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
 
@@ -62,24 +63,24 @@ export class HerdrCommands extends Context.Service<HerdrCommands, {
 
 // --- Names ------------------------------------------------------------------------------------
 
-/** FNV-1a, 32 bits, as 8 hex digits: a short stable suffix for names that had to be cut. */
-const shortHash = (text: string) => {
-  let h = 0x811c9dc5
-  for (const byte of new TextEncoder().encode(text)) {
-    h ^= byte
-    h = Math.imul(h, 0x01000193) >>> 0
-  }
-  return h.toString(16).padStart(8, "0")
-}
+/** 16 hex digits of the SHA-256 of the whole name: a stable suffix for names that had to change. */
+const shortHash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16)
 
 /** A valid Herdr name (1 to 32 of `a-z 0-9 - _`) derived from a session name; the same input gives the same name. */
 export const herdrName = (name: string): string => {
   const clean = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "")
   if (clean === name && clean.length >= 1 && clean.length <= 32) return clean
-  if (clean.length === 0) return `session-${shortHash(name)}`
-  const kept = clean.length <= 23 ? clean : clean.slice(0, 23).replace(/-+$/, "")
-  return `${kept}-${shortHash(name)}`
+  // 15 + "-" + 16 = 32 at most.
+  const kept = clean.slice(0, 15).replace(/-+$/, "")
+  return `${kept === "" ? "session" : kept}-${shortHash(name)}`
 }
+
+/** Replaces every env value (longest first) in text meant for an error, so tokens never reach a log. */
+export const redact = (text: string, env: Readonly<Record<string, string>>): string =>
+  Object.values(env)
+    .filter((value) => value !== "")
+    .sort((x, y) => y.length - x.length)
+    .reduce((out, value) => out.split(value).join("[redacted]"), text)
 
 // --- hc's JSON --------------------------------------------------------------------------------
 
@@ -134,20 +135,21 @@ export const make = (config: HerdrConfig = {}) =>
 
     const start = Effect.fn("HerdrHost.start")(function*(spec: SessionSpec) {
       const name = herdrName(spec.name)
+      // Everything start puts in an error goes through here: hc may echo the argv, which holds the env.
+      const startFailed = (reason: string) => fail("start", redact(reason, spec.env))
       // hc run does not pass our environment on, so the agent gets it through `env`.
       const envArgs = Object.entries(spec.env).map(([k, v]) => `${k}=${v}`)
       const argv = [
         hc, "run", "--bg", "--json", "--outlive-parent", "--name", name, "--cwd", spec.cwd, "--",
         "env", ...envArgs, ...spec.command, spec.prompt,
       ]
-      const result = yield* commands.run(argv).pipe(Effect.mapError((e) => fail("start", e.reason, e)))
-      if (result.exitCode !== 0) return yield* fail("start", `hc run failed for "${name}": ${describe(result)}`)
+      const result = yield* commands.run(argv).pipe(Effect.mapError((e) => startFailed(e.reason)))
+      if (result.exitCode !== 0) return yield* startFailed(`hc run failed for "${name}": ${describe(result)}`)
       const out = decodeJson(RunOutput, result.stdout)
-      if (Option.isNone(out)) return yield* fail("start", `hc run printed no terminal address for "${name}"`)
+      if (Option.isNone(out)) return yield* startFailed(`hc run printed no terminal address for "${name}"`)
       const { address, first_message } = out.value
       if (first_message && first_message.sent === false) {
-        return yield* fail(
-          "start",
+        return yield* startFailed(
           `first message not sent to ${address} ("${name}")${first_message.reason ? `: ${first_message.reason}` : ""}`,
         )
       }

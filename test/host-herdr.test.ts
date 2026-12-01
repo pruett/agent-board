@@ -34,7 +34,7 @@ describe("herdr names", () => {
     expect(herdrName(long)).toBe(name)
     expect(herdrName(long + "x")).not.toBe(name)
     expect(herdrName("!!!")).toMatch(/^[a-z0-9_-]{1,32}$/)
-    expect(herdrName("ABC")).toMatch(/^abc-[0-9a-f]{8}$/)
+    expect(herdrName("ABC")).toMatch(/^abc-[0-9a-f]{16}$/)
   })
 })
 
@@ -57,6 +57,39 @@ describe("herdr host, fake hc", () => {
     expect(sent).toMatch(/^[a-z0-9_-]{1,32}$/)
     expect(started.where).toBe(`Herdr tab "${name}" (t9)`)
   })
+
+  test("two different 60-character names do not collide", async () => {
+    const first = "x".repeat(50) + "0000007yzx"
+    const second = "x".repeat(50) + "000000e6ad"
+    const { calls, run } = withFake(
+      () => ok({ address: "t9" }),
+      Effect.forEach([first, second], (name) => Host.use((h) => h.start(new SessionSpec({ ...spec, name })))),
+    )
+    await run
+    expect(calls[0]![6]).toMatch(/^[a-z0-9_-]{1,32}$/)
+    expect(calls[0]![6]).not.toBe(calls[1]![6])
+  })
+
+  for (const shape of ["stderr", "json-error", "first-message"] as const) {
+    test(`env values are redacted from the ${shape} HostError`, async () => {
+      const token = "synthetic-check-token-123"
+      const { run } = withFake(
+        (argv) => {
+          const assignment = argv.find((arg) => arg.startsWith("BOARD_TOKEN="))!
+          if (shape === "stderr") return { exitCode: 1, stdout: "", stderr: `cannot execute ${assignment}` }
+          if (shape === "json-error") {
+            return { exitCode: 1, stdout: JSON.stringify({ error: { kind: "run_failed", message: `cannot execute ${assignment}` } }), stderr: "" }
+          }
+          return ok({ address: "t7", first_message: { sent: false, reason: `cannot send ${assignment}` } })
+        },
+        Host.use((h) => h.start(new SessionSpec({ ...spec, env: { ...spec.env, BOARD_TOKEN: token } }))).pipe(Effect.flip),
+      )
+      const error = await run
+      expect(error).toBeInstanceOf(HostError)
+      expect(error.reason).not.toContain(token)
+      expect(error.reason).toContain("[redacted]")
+    })
+  }
 
   test("first message not sent becomes a HostError", async () => {
     const { run } = withFake(
