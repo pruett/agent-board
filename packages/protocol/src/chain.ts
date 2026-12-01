@@ -137,3 +137,60 @@ export const allowedVerbs = (role: Role): ReadonlyArray<Verb> => verbs.filter((v
 
 /** "an implementer", "a lead". */
 const a = (role: Role): string => (/^[aeiou]/.test(role) ? `an ${role}` : `a ${role}`)
+
+/** Why a role may not change context (settings, removals, role descriptions); none when it may. Any role may remember. */
+export const contextRefusal = (role: Role): Option.Option<string> =>
+  isContributor(role) ? Option.some(`${a(role)} remembers notes; the owner, the orchestrator or a lead changes context`) : Option.none()
+
+/** One of VB's permissions in a channel. */
+export type Permission = "read" | "post" | "react" | "label" | "sync" | "manage"
+
+/** What a token may do: VB channel pattern (`main`, `p/suppco`, `context/`) to its permissions, as `adapters/auth-token` takes `can`. */
+export type Permissions = Readonly<Record<string, ReadonlyArray<Permission>>>
+
+const write: ReadonlyArray<Permission> = ["read", "post", "label"]
+const manage: ReadonlyArray<Permission> = ["read", "post", "label", "manage"]
+const read: ReadonlyArray<Permission> = ["read"]
+
+/**
+ * The VB permissions a role's token needs, for the projects it serves, and nothing wider:
+ * - owner: write in main (requests, answers to the orchestrator), read every project, write context.
+ * - orchestrator: manage in main (it parks the owner's request on its leads' tasks), write in each
+ *   project's channel, read each work channel, write context.
+ * - lead: manage in its project's channel (it parks the orchestrator's task on its contributors'),
+ *   write in the work channel, read org context, write its project's context.
+ * - contributor: write in the work channel, read org context, write its project's context (remember).
+ */
+export const permissions = (role: Role, projects: ReadonlyArray<string> = []): Permissions => {
+  const out: Record<string, ReadonlyArray<Permission>> = {}
+  switch (role) {
+    case "owner":
+      out[mainChannel] = write
+      out["p/"] = read
+      out["context/"] = write
+      break
+    case "orchestrator":
+      out[mainChannel] = manage
+      for (const p of projects) {
+        out[projectChannel(p)] = write
+        out[workChannel(p)] = read
+      }
+      out["context/"] = write
+      break
+    case "lead":
+      for (const p of projects) {
+        out[projectChannel(p)] = manage
+        out[workChannel(p)] = write
+        out[projectContextChannel(p)] = write
+      }
+      out[orgContextChannel] = read
+      break
+    default:
+      for (const p of projects) {
+        out[workChannel(p)] = write
+        out[projectContextChannel(p)] = write
+      }
+      out[orgContextChannel] = read
+  }
+  return out
+}

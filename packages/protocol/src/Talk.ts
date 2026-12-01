@@ -14,6 +14,8 @@ export interface Assignment {
   readonly brief: string
   /** Tasks that must complete before this one is ready. */
   readonly after?: ReadonlyArray<TaskId>
+  /** The project to assign in; the caller's project when left out. The orchestrator names it. */
+  readonly project?: string
 }
 
 /** The talking verbs: request, assign, ask, answer, done, fail, wait, cancel. */

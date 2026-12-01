@@ -1,0 +1,26 @@
+/** The label names the protocol writes; the one place they live. Not exported from the package. */
+/** Every label the protocol writes. The one place their names live. */
+export const label = {
+  /** Task root: the role it is for. */
+  for: "ab.for",
+  /** Task root: the role that made it. */
+  from: "ab.from",
+  /** Task root: request, assign, ask or failed. */
+  kind: "ab.kind",
+  /** Task root: the project, when there is one. */
+  project: "ab.project",
+  /** Task root: the task it was assigned or asked from. */
+  parent: "ab.parent",
+  /** Ask root: the task the question is about, which the answer lets go. */
+  about: "ab.about",
+  /** Context entry root: setting, note or role. */
+  entry: "ab.entry",
+  /** Context entry root: the setting key, or the role a description is for. */
+  key: "ab.key",
+  /** Note root: the role it is aimed at. */
+  role: "ab.role",
+  /** Context entry root: set when the entry was removed; its history stays. */
+  retired: "ab.retired",
+  /** Task root: the claim that holds it now, as `<epoch>.<nonce>`; the secret is derived from the token and the nonce. */
+  claim: "ab.claim",
+} as const

@@ -23,10 +23,15 @@ export class UnknownSetting extends Schema.TaggedError<UnknownSetting>()("Unknow
   reason: Schema.String,
 }) {}
 
-/** The board refused or failed a call; `operation` names the board call, `reason` is its message. */
+/**
+ * The board refused or failed a call; `operation` names the board call, `reason` is its message.
+ * `code` and `status` are VB's own (`task_claimed`, 409) when the board answered with an error.
+ */
 export class BoardError extends Schema.TaggedError<BoardError>()("BoardError", {
   operation: Schema.String,
   reason: Schema.String,
+  code: Schema.optionalKey(Schema.String),
+  status: Schema.optionalKey(Schema.Number),
   cause: Schema.optionalKey(Schema.Defect()),
 }) {}
 

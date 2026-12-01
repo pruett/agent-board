@@ -1,10 +1,14 @@
 /**
- * The single seam to Board (VB): the only board operations the verbs need, as one narrow service.
- * Interface and domain types only; the implementation over `@vercel/board` comes later and is the
- * only code allowed to import that package.
+ * The single seam to Board (VB): the only board operations the verbs need, as one narrow service,
+ * and its live layer over VB's HTTP routes. This is the only file that knows VB's wire format, and
+ * the only one allowed to import `@vercel/board` (it needs nothing from it at run time: VB's own
+ * client is Node-first, so the layer speaks HTTP through Effect's fetch client and stays
+ * browser-safe).
  */
-import { Context, type Duration, type Effect, type Option, Schema } from "effect"
-import type { BoardError } from "./errors.ts"
+import { Context, DateTime, Duration, Effect, Layer, Option, Schema } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http"
+import { BoardError } from "./errors.ts"
+import { label } from "./labels.ts"
 
 /** The id of one message on the board. */
 export const MessageId = Schema.String.pipe(Schema.brand("MessageId"))
@@ -36,6 +40,10 @@ export class BoardTask extends Schema.Class<BoardTask>("@agent-board/protocol/Bo
   /** Who created it, as the board names them. */
   author: Schema.String,
   createdAt: Schema.DateTimeUtc,
+  /** How many times it has been claimed; a claim's writes carry the epoch it was made at. */
+  epoch: Schema.optionalKey(Schema.Number),
+  /** Who holds it now, while it is claimed. */
+  holder: Schema.optionalKey(Schema.String),
 }) {}
 
 /** One message, a root or a reply, as the board holds it. */
@@ -56,6 +64,12 @@ export class BoardThread extends Schema.Class<BoardThread>("@agent-board/protoco
   replies: Schema.Array(Message),
 }) {}
 
+/** A thread as a list shows it: its root and its newest reply, if any. */
+export class ThreadSummary extends Schema.Class<ThreadSummary>("@agent-board/protocol/ThreadSummary")({
+  root: Message,
+  last: Schema.Option(Message),
+}) {}
+
 /** A claim the board granted: the task and an opaque lease to renew or release it by. */
 export class BoardClaim extends Schema.Class<BoardClaim>("@agent-board/protocol/BoardClaim")({
   task: BoardTask,
@@ -71,16 +85,27 @@ export interface CreateTask {
   readonly needs?: ReadonlyArray<TaskId>
 }
 
-/** Which tasks to list in a channel; every field narrows. */
+/** Which tasks to list in a channel (or a subtree, `p/`); every field narrows. Open tasks unless `state` says otherwise. */
 export interface TaskFilter {
-  readonly state?: TaskState
+  readonly state?: TaskState | "open" | "all"
   readonly labels?: Labels
+}
+
+/** Where a board is and the token to call it with. */
+export interface BoardConfig {
+  /** The board's mount, `https://example.com/api/board`. */
+  readonly url: string
+  readonly token: string
+  /** Seconds a claim asks for; the board's default when left out. */
+  readonly lease?: number
 }
 
 /** The board operations the verbs need, and nothing else. */
 export class Board extends Context.Service<Board, {
   /** Create a task; it is ready at once unless it has needs. */
   createTask(input: CreateTask): Effect.Effect<BoardTask, BoardError>
+  /** One task by id, as it stands now. */
+  task(id: TaskId): Effect.Effect<BoardTask, BoardError>
   /** Claim one task by id; it must be ready. */
   claim(id: TaskId): Effect.Effect<BoardClaim, BoardError>
   /** Claim the oldest ready task in a channel with all these labels, waiting up to `wait`; none on timeout. */
@@ -89,28 +114,402 @@ export class Board extends Context.Service<Board, {
   renew(claim: BoardClaim): Effect.Effect<void, BoardError>
   /** Give a claimed task back; it is ready again. */
   release(claim: BoardClaim): Effect.Effect<void, BoardError>
-  /** Close a task with its result. */
+  /** Close a task with its result. The caller must hold its claim. */
   complete(id: TaskId, result: string): Effect.Effect<void, BoardError>
-  /** Close a task as failed, with the reason. */
+  /** Close a task as failed, with the reason. The caller must hold its claim. */
   fail(id: TaskId, reason: string): Effect.Effect<void, BoardError>
-  /** Park a task; this ends its claim. */
-  block(id: TaskId): Effect.Effect<void, BoardError>
+  /** Park a task, with why; this ends its claim when the caller holds it. */
+  block(id: TaskId, reason?: string): Effect.Effect<void, BoardError>
   /** Let a parked task go: ready, or waiting while it has open needs. */
   unblock(id: TaskId): Effect.Effect<void, BoardError>
   /** Replace the tasks a task waits on. */
   setNeeds(id: TaskId, needs: ReadonlyArray<TaskId>): Effect.Effect<void, BoardError>
   /** Make a closed task ready again. */
   reopen(id: TaskId): Effect.Effect<void, BoardError>
-  /** Close a task without a result. */
-  cancel(id: TaskId): Effect.Effect<void, BoardError>
+  /** Close a task without a result, with why. */
+  cancel(id: TaskId, reason?: string): Effect.Effect<void, BoardError>
   /** Post a root message in a channel. */
   post(channel: string, text: string, labels?: Labels): Effect.Effect<Message, BoardError>
   /** Reply in a thread. */
   reply(thread: MessageId, text: string): Effect.Effect<Message, BoardError>
-  /** Replace a message's labels. */
+  /** Replace a message's labels (the board's own, under `board.`, stay). */
   setLabels(message: MessageId, labels: Labels): Effect.Effect<void, BoardError>
   /** The tasks in a channel matching the filter, oldest first. */
   listTasks(channel: string, filter?: TaskFilter): Effect.Effect<ReadonlyArray<BoardTask>, BoardError>
+  /** Every thread in a channel with all these labels, oldest activity first. */
+  threads(channel: string, labels?: Labels): Effect.Effect<ReadonlyArray<ThreadSummary>, BoardError>
   /** A thread by its root. */
   thread(root: MessageId): Effect.Effect<BoardThread, BoardError>
-}>()("@agent-board/protocol/Board") {}
+}>()("@agent-board/protocol/Board") {
+  /** The board at `url`, called with `token`, over whichever HttpClient is provided. */
+  static readonly layer = (config: BoardConfig): Layer.Layer<Board, never, HttpClient.HttpClient> =>
+    Layer.effect(Board, make(config))
+
+  /** The same, over `fetch`. */
+  static readonly layerFetch = (config: BoardConfig): Layer.Layer<Board> =>
+    Board.layer(config).pipe(Layer.provide(FetchHttpClient.layer))
+}
+
+// --- VB's wire format --------------------------------------------------------------------------
+
+/** IDs are decimal numbers on a local board and `msg_…` strings on Vercel's; both become text. */
+const WireId = Schema.Union([Schema.String, Schema.Number])
+
+const WireTask = Schema.Struct({
+  state: TaskState,
+  owner: Schema.String,
+  by: Schema.String,
+  needs: Schema.Array(WireId),
+  epoch: Schema.Number,
+  claim: Schema.NullOr(Schema.Struct({ actor: Schema.String, until: Schema.String })),
+  result: Schema.NullOr(Schema.String),
+  reason: Schema.NullOr(Schema.String),
+})
+
+const WireMessage = Schema.Struct({
+  id: WireId,
+  channel: Schema.String,
+  text: Schema.String,
+  re: Schema.NullOr(WireId),
+  labels: Labels,
+  by: Schema.Struct({ actor: Schema.String }),
+  createdAt: Schema.String,
+  task: Schema.optionalKey(WireTask),
+})
+type WireMessage = typeof WireMessage.Type
+
+const WireError = Schema.Struct({
+  error: Schema.Struct({ code: Schema.String, message: Schema.String }),
+})
+
+const OneMessage = Schema.Struct({ message: WireMessage })
+const OneTask = Schema.Struct({ task: WireMessage })
+const Claimed = Schema.Struct({ task: WireMessage, claim: Schema.Struct({ epoch: Schema.Number }) })
+const TaskPage = Schema.Struct({
+  tasks: Schema.Array(Schema.Struct({ message: WireMessage })),
+  cursor: Schema.NullOr(Schema.String),
+})
+const ThreadPage = Schema.Struct({
+  threads: Schema.Array(Schema.Struct({ message: WireMessage, last: Schema.NullOr(WireMessage) })),
+  older: Schema.optionalKey(Schema.NullOr(Schema.String)),
+})
+const WireThread = Schema.Struct({ message: WireMessage, replies: Schema.Array(WireMessage) })
+
+/** The VB codes that mean "this task can't be claimed now", which a claim of the next one skips. */
+const unclaimable = new Set(["task_claimed", "task_waiting", "task_blocked", "task_finished", "task_assigned", "not_a_task"])
+
+const PAGE = 200
+
+/** Bytes as unpadded base64url. */
+const base64Url = (bytes: Uint8Array): string =>
+  btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+
+const make = Effect.fnUntraced(function*(config: BoardConfig) {
+  const base = config.url.replace(/\/+$/, "")
+  const client = (yield* HttpClient.HttpClient).pipe(
+    HttpClient.mapRequest((request) =>
+      request.pipe(
+        HttpClientRequest.prependUrl(base),
+        HttpClientRequest.bearerToken(config.token),
+        HttpClientRequest.acceptJson,
+      )
+    ),
+  )
+
+  /** One call to VB: the decoded body on 2xx, VB's own refusal as a BoardError otherwise. */
+  const call = <S extends Schema.Top>(
+    operation: string,
+    schema: S,
+    request: HttpClientRequest.HttpClientRequest,
+  ): Effect.Effect<S["Type"], BoardError, S["DecodingServices"]> =>
+    client.execute(request).pipe(
+      Effect.flatMap((response: HttpClientResponse.HttpClientResponse) =>
+        response.json.pipe(Effect.map((body) => ({ status: response.status, body })))
+      ),
+      Effect.mapError((cause) => new BoardError({ operation, reason: cause.message, cause })),
+      Effect.flatMap(({ status, body }) => {
+        if (status >= 400) {
+          return Schema.decodeUnknownEffect(WireError)(body).pipe(
+            Effect.matchEffect({
+              onFailure: () => Effect.fail(new BoardError({ operation, reason: `HTTP ${status}`, status })),
+              onSuccess: ({ error }) =>
+                Effect.fail(new BoardError({ operation, reason: error.message, code: error.code, status })),
+            }),
+          )
+        }
+        return Schema.decodeUnknownEffect(schema)(body).pipe(
+          Effect.mapError((cause) =>
+            new BoardError({ operation, reason: `unexpected answer from the board: ${cause.message}`, cause })
+          ),
+        )
+      }),
+    )
+
+  const get = (path: string, params: ReadonlyArray<readonly [string, string]> = []) =>
+    HttpClientRequest.get(path, { urlParams: params })
+  const post = (path: string, body: unknown) => HttpClientRequest.post(path).pipe(HttpClientRequest.bodyJsonUnsafe(body))
+  const at = (id: string) => encodeURIComponent(id)
+
+  const toMessage = (m: WireMessage): Message =>
+    new Message({
+      id: MessageId.make(String(m.id)),
+      channel: m.channel,
+      re: m.re === null ? Option.none() : Option.some(MessageId.make(String(m.re))),
+      author: m.by.actor,
+      text: m.text,
+      labels: m.labels,
+      at: DateTime.makeUnsafe(m.createdAt),
+    })
+
+  const toTask = (operation: string, m: WireMessage): Effect.Effect<BoardTask, BoardError> => {
+    const task = m.task
+    if (task === undefined) {
+      return Effect.fail(new BoardError({ operation, reason: `#${m.id} is not a task`, code: "not_a_task" }))
+    }
+    return Effect.succeed(
+      new BoardTask({
+        id: TaskId.make(String(m.id)),
+        channel: m.channel,
+        text: m.text,
+        labels: m.labels,
+        state: task.state,
+        needs: task.needs.map((n) => TaskId.make(String(n))),
+        result: Option.fromNullishOr(task.result ?? task.reason),
+        author: task.by,
+        createdAt: DateTime.makeUnsafe(m.createdAt),
+        epoch: task.epoch,
+        ...(task.claim ? { holder: task.claim.actor } : {}),
+      }),
+    )
+  }
+
+  /**
+   * A claim's secret, derived from the caller's token, the task and a nonce made fresh for each
+   * claim. The nonce is public (the claim's label on the root says it), so any process holding the
+   * same token can write through the claim: a session settles what its runner claimed. Without the
+   * token nobody can, and VB, patched, lets no other principal use it anyway. A fresh nonce keeps
+   * two runners with one token from both landing a race: VB answers a repeat of a claim's own
+   * token with that claim. 43 base64url characters, the shape Vercel's API takes.
+   */
+  const claimToken = (id: TaskId, nonce: string) =>
+    Effect.promise(() =>
+      crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${config.token}\n${id}\n${nonce}`))
+    ).pipe(Effect.map((digest) => base64Url(new Uint8Array(digest))))
+
+  /** `<epoch>.<nonce>` as a lease names a claim. */
+  const parseLease = (lease: string) => {
+    const [epoch = "", nonce = ""] = lease.split(".")
+    return { epoch: Number(epoch), nonce }
+  }
+
+  /** The proof of the claim that holds a task now, from its label: fails when the task isn't claimed. */
+  const proof = (operation: string, id: TaskId) =>
+    task(id).pipe(
+      Effect.flatMap((found) => {
+        const lease = found.labels[label.claim]
+        if (found.state !== "claimed" || lease === undefined || parseLease(lease).epoch !== found.epoch) {
+          return Effect.fail(
+            new BoardError({ operation, reason: `#${id} is ${found.state}, not claimed by an Agent Board runner`, code: "claim_not_held" }),
+          )
+        }
+        const { epoch, nonce } = parseLease(lease)
+        return claimToken(id, nonce).pipe(Effect.map((token) => ({ epoch, token })))
+      }),
+    )
+
+  const task = (id: TaskId) =>
+    call("task", WireThread, get(`/messages/${at(id)}`, [["limit", "1"]])).pipe(
+      Effect.flatMap(({ message }) => toTask("task", message)),
+    )
+
+  const createTask = Effect.fn("Board.createTask")(function*(input: CreateTask) {
+    const { task: root } = yield* call(
+      "createTask",
+      OneTask,
+      post("/tasks", {
+        channel: input.channel,
+        text: input.text,
+        labels: input.labels,
+        ...(input.needs && input.needs.length > 0 ? { needs: input.needs } : {}),
+      }),
+    )
+    return yield* toTask("createTask", root)
+  })
+
+  const claim = Effect.fn("Board.claim")(function*(id: TaskId) {
+    const nonce = base64Url(crypto.getRandomValues(new Uint8Array(12)))
+    const token = yield* claimToken(id, nonce)
+    const claimed = yield* call(
+      "claim",
+      Claimed,
+      post(`/tasks/${at(id)}/claim`, { token, ...(config.lease ? { lease: config.lease } : {}) }),
+    )
+    const lease = `${claimed.claim.epoch}.${nonce}`
+    yield* call("claim", Schema.Unknown, post(`/messages/${at(id)}/labels`, { set: { [label.claim]: lease } }))
+    const found = yield* toTask("claim", claimed.task)
+    return new BoardClaim({ task: new BoardTask({ ...found, labels: { ...found.labels, [label.claim]: lease } }), lease })
+  })
+
+  const listTasks = Effect.fn("Board.listTasks")(function*(channel: string, filter: TaskFilter = {}) {
+    const found: Array<BoardTask> = []
+    let after: string | null = null
+    while (true) {
+      const params: Array<readonly [string, string]> = [["channel", channel], ["limit", String(PAGE)]]
+      if (filter.state) params.push(["state", filter.state])
+      for (const [key, value] of Object.entries(filter.labels ?? {})) params.push(["label", `${key}=${value}`])
+      if (after !== null) params.push(["after", after])
+      const page: typeof TaskPage.Type = yield* call("listTasks", TaskPage, get("/tasks", params))
+      for (const { message } of page.tasks) found.push(yield* toTask("listTasks", message))
+      if (page.tasks.length < PAGE || page.cursor === null) return found
+      after = page.cursor
+    }
+  })
+
+  const claimNext = Effect.fn("Board.claimNext")(
+    function*(channel: string, labels: Labels, wait: Duration.Duration) {
+      const deadline = Date.now() + Duration.toMillis(wait)
+      while (true) {
+        for (const ready of yield* listTasks(channel, { state: "ready", labels })) {
+          const won = yield* claim(ready.id).pipe(
+            Effect.map(Option.some),
+            Effect.catchIf((e) => e.code !== undefined && unclaimable.has(e.code), () => Effect.succeedNone),
+          )
+          if (Option.isSome(won)) return won
+        }
+        const left = deadline - Date.now()
+        if (left <= 0) return Option.none<BoardClaim>()
+        yield* Effect.sleep(Duration.millis(Math.min(left, 250)))
+      }
+    },
+  )
+
+  const renew = Effect.fn("Board.renew")(function*(held: BoardClaim) {
+    const { epoch, nonce } = parseLease(held.lease)
+    const token = yield* claimToken(held.task.id, nonce)
+    yield* call("renew", OneTask, post(`/tasks/${at(held.task.id)}/renew`, {
+      epoch,
+      token,
+      ...(config.lease ? { lease: config.lease } : {}),
+    }))
+  })
+
+  const release = Effect.fn("Board.release")(function*(held: BoardClaim) {
+    const { epoch, nonce } = parseLease(held.lease)
+    const token = yield* claimToken(held.task.id, nonce)
+    yield* call("release", OneTask, post(`/tasks/${at(held.task.id)}/release`, { epoch, token }))
+  })
+
+  const complete = Effect.fn("Board.complete")(function*(id: TaskId, result: string) {
+    const held = yield* proof("complete", id)
+    yield* call("complete", OneTask, post(`/tasks/${at(id)}/complete`, { ...held, result }))
+  })
+
+  const fail = Effect.fn("Board.fail")(function*(id: TaskId, reason: string) {
+    const held = yield* proof("fail", id)
+    yield* call("fail", OneTask, post(`/tasks/${at(id)}/fail`, { ...held, reason }))
+  })
+
+  const block = Effect.fn("Board.block")(function*(id: TaskId, reason = "blocked") {
+    const found = yield* task(id)
+    const held = found.state === "claimed" ? yield* proof("block", id) : {}
+    yield* call("block", OneTask, post(`/tasks/${at(id)}/block`, { reason, ...held }))
+  })
+
+  const unblock = Effect.fn("Board.unblock")(function*(id: TaskId) {
+    yield* call("unblock", OneTask, post(`/tasks/${at(id)}/unblock`, {}))
+  })
+
+  const setNeeds = Effect.fn("Board.setNeeds")(function*(id: TaskId, needs: ReadonlyArray<TaskId>) {
+    yield* call("setNeeds", OneTask, post(`/tasks/${at(id)}/needs`, { needs }))
+  })
+
+  const reopen = Effect.fn("Board.reopen")(function*(id: TaskId) {
+    yield* call("reopen", OneTask, post(`/tasks/${at(id)}/reopen`, {}))
+  })
+
+  const cancel = Effect.fn("Board.cancel")(function*(id: TaskId, reason = "canceled") {
+    yield* call("cancel", OneTask, post(`/tasks/${at(id)}/cancel`, { reason }))
+  })
+
+  const postMessage = Effect.fn("Board.post")(function*(channel: string, text: string, labels?: Labels) {
+    const { message } = yield* call("post", OneMessage, post("/messages", { channel, text, ...(labels ? { labels } : {}) }))
+    return toMessage(message)
+  })
+
+  const reply = Effect.fn("Board.reply")(function*(thread: MessageId, text: string) {
+    const { message } = yield* call("reply", OneMessage, post("/messages", { re: thread, text }))
+    return toMessage(message)
+  })
+
+  const thread = Effect.fn("Board.thread")(function*(root: MessageId) {
+    const first = yield* call("thread", WireThread, get(`/messages/${at(root)}`, [["limit", String(PAGE)]]))
+    const replies = [...first.replies]
+    // Without `after` the board answers the newest replies; walk forward from the root for all of them.
+    if (first.replies.length >= PAGE) {
+      replies.length = 0
+      let after = String(first.message.id)
+      while (true) {
+        const page = yield* call("thread", WireThread, get(`/messages/${at(root)}`, [["after", after], ["limit", String(PAGE)]]))
+        replies.push(...page.replies)
+        const last = page.replies.at(-1)
+        if (page.replies.length < PAGE || last === undefined) break
+        after = String(last.id)
+      }
+    }
+    return new BoardThread({ root: toMessage(first.message), replies: replies.map(toMessage) })
+  })
+
+  const setLabels = Effect.fn("Board.setLabels")(function*(message: MessageId, labels: Labels) {
+    const { message: now } = yield* call("setLabels", WireThread, get(`/messages/${at(message)}`, [["limit", "1"]]))
+    const unset = Object.keys(now.labels).filter((key) => !key.startsWith("board.") && !(key in labels))
+    yield* call("setLabels", Schema.Unknown, post(`/messages/${at(message)}/labels`, {
+      set: labels,
+      ...(unset.length > 0 ? { unset } : {}),
+    }))
+  })
+
+  const threads = Effect.fn("Board.threads")(function*(channel: string, labels: Labels = {}) {
+    const found: Array<ThreadSummary> = []
+    let before: string | null = null
+    while (true) {
+      const params: Array<readonly [string, string]> = [["channel", channel], ["limit", String(PAGE)]]
+      for (const [key, value] of Object.entries(labels)) params.push(["label", `${key}=${value}`])
+      if (before !== null) params.push(["before", before])
+      const page: typeof ThreadPage.Type = yield* call("threads", ThreadPage, get("/threads", params))
+      // Each page is newest last; older pages come before it.
+      found.unshift(
+        ...page.threads.map((t) =>
+          new ThreadSummary({
+            root: toMessage(t.message),
+            last: t.last === null ? Option.none() : Option.some(toMessage(t.last)),
+          })
+        ),
+      )
+      const older = page.older ?? null
+      if (older === null || page.threads.length === 0) return found
+      before = older
+    }
+  })
+
+  return Board.of({
+    createTask,
+    task: (id) => task(id).pipe(Effect.withSpan("Board.task")),
+    claim,
+    claimNext,
+    renew,
+    release,
+    complete,
+    fail,
+    block,
+    unblock,
+    setNeeds,
+    reopen,
+    cancel,
+    post: postMessage,
+    reply,
+    setLabels,
+    listTasks,
+    threads,
+    thread,
+  })
+})
