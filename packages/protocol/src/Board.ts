@@ -137,6 +137,8 @@ export class Board extends Context.Service<Board, {
   reply(thread: MessageId, text: string, labels?: Labels): Effect.Effect<Message, BoardError>
   /** Replace a message's labels (the board's own, under `board.`, stay). */
   setLabels(message: MessageId, labels: Labels): Effect.Effect<void, BoardError>
+  /** Set these labels on a message, keeping its others. */
+  addLabels(message: MessageId, labels: Labels): Effect.Effect<void, BoardError>
   /** The tasks in a channel matching the filter, oldest first. */
   listTasks(channel: string, filter?: TaskFilter): Effect.Effect<ReadonlyArray<BoardTask>, BoardError>
   /** Every thread in a channel with all these labels, oldest activity first. */
@@ -416,6 +418,11 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     const found = yield* task(id)
     const held = found.state === "claimed" ? yield* proof("block", id) : {}
     yield* call("block", OneTask, post(`/tasks/${at(id)}/block`, { reason, ...held }))
+    // Parked, not lapsed: the claim is over, so its label goes too. A runner tells a lease that
+    // lapsed (label still there) from a task its session handed on (label gone) by this.
+    if (found.state === "claimed") {
+      yield* call("block", Schema.Unknown, post(`/messages/${at(id)}/labels`, { unset: [label.claim] }))
+    }
   })
 
   const unblock = Effect.fn("Board.unblock")(function*(id: TaskId) {
@@ -475,6 +482,10 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     }))
   })
 
+  const addLabels = Effect.fn("Board.addLabels")(function*(message: MessageId, labels: Labels) {
+    yield* call("addLabels", Schema.Unknown, post(`/messages/${at(message)}/labels`, { set: labels }))
+  })
+
   const threads = Effect.fn("Board.threads")(function*(channel: string, labels: Labels = {}) {
     const found: Array<ThreadSummary> = []
     let before: string | null = null
@@ -515,6 +526,7 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     post: postMessage,
     reply,
     setLabels,
+    addLabels,
     listTasks,
     threads,
     thread,

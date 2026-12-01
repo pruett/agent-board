@@ -1,216 +1,156 @@
 /**
  * End to end, through the agent-board command only: a local board, a machine set up with `init`
  * and `tokens mint`, the owner's request, and one runner (headless host) whose sessions run a
- * scripted stand-in for the agent. Every command is its own process with a clean environment and
- * a temp XDG_CONFIG_HOME, so nothing reads the repo's .env or the real ~/.config.
+ * scripted stand-in for the agent (test/support/stand-in.ts). Every command is its own process with
+ * a clean environment and a temp XDG_CONFIG_HOME, so nothing reads the repo's .env or ~/.config.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import { Schema } from "effect"
 import { Entry, Scope, Task, Thread } from "@agent-board/protocol"
 import { builtInRoles } from "../packages/cli/src/assets.ts"
-import { cleanEnv, MAIN, runCli, type ServedBoard, serveBoard, tempDir, until } from "./support/cli-board.ts"
+import { childOf, sessionOf, startLines, until, World } from "./support/cli-world.ts"
 
-const STAND_IN = resolve(import.meta.dir, "support/stand-in.ts")
 const decodeTask = Schema.decodeUnknownSync(Schema.toCodecJson(Task))
 const decodeThread = Schema.decodeUnknownSync(Schema.toCodecJson(Thread))
 
-let board: ServedBoard
-let dir: string
-let env: Record<string, string>
-const outputs: Array<string> = []
-
-const ab = async (args: ReadonlyArray<string>, extra: Record<string, string> = {}) => {
-  const r = await runCli(args, { env: { ...env, ...extra }, cwd: dir })
-  outputs.push(r.stdout, r.stderr)
-  return r
-}
-
-/** `agent-board` that must succeed. */
-const ok = async (args: ReadonlyArray<string>, extra: Record<string, string> = {}) => {
-  const r = await ab(args, extra)
-  if (r.code !== 0) throw new Error(`agent-board ${args.join(" ")} exited ${r.code}: ${r.stderr}`)
-  return r.stdout
-}
-
-const settings = () =>
-  JSON.parse(readFileSync(join(dir, "cfg", "agent-board", "config.json"), "utf8")) as {
-    tokens: Record<string, string>
-    machine: string
-    url: string
-  }
-
-/** The environment a session of this role on `task` would get. */
-const sessionEnv = (role: string, task?: string): Record<string, string> => ({
-  BOARD_URL: board.url,
-  BOARD_TOKEN: settings().tokens[role]!,
-  BOARD_ROLE: role,
-  BOARD_MACHINE: settings().machine,
-  BOARD_PROJECT: "demo",
-  ...(task ? { BOARD_TASK: task } : {}),
-})
-
-/** Start the runner, wait until the request completes, stop it. Returns its output. */
-const runUntilCompleted = async (request: string, scenario: string) => {
-  const out = join(dir, `out-${scenario}`)
-  mkdirSync(out, { recursive: true })
-  const proc = Bun.spawn([process.execPath, "--no-env-file", MAIN, "runner"], {
-    cwd: dir,
-    env: {
-      ...env,
-      STANDIN_OUT: out,
-      STANDIN_WORKDIR: join(dir, "checkout"),
-      STANDIN_PROJECT: "demo",
-      STANDIN_SCENARIO: scenario,
-      STANDIN_MAIN: MAIN,
-    },
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const logs = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
-  try {
-    await until(async () => {
-      const r = await runCli(["thread", request, "--json"], { env, cwd: dir })
-      return r.code === 0 && decodeThread(JSON.parse(r.stdout)).task.state === "completed"
-    }, 90_000, `request #${request} to complete`)
-  } finally {
-    proc.kill("SIGINT")
-    await proc.exited
-  }
-  const [stdout, stderr] = await logs
-  outputs.push(stdout, stderr)
-  const prompts = readdirSync(out).map((f) => ({ file: f, text: readFileSync(join(out, f), "utf8") }))
-  return { stdout, stderr, prompts }
-}
-
-const startLines = (thread: Thread) => thread.messages.filter((m) => m.text.startsWith("started · ")).length
+const w = new World("e2e", { roles: "orchestrator,lead,implementer" })
+const requests: Array<string> = []
+const CUSTOM = "LEAD-DESCRIPTION-FROM-THE-BOARD: plan carefully."
 
 beforeAll(async () => {
-  board = serveBoard()
-  dir = realpathSync(tempDir("ab-e2e"))
-  mkdirSync(join(dir, "checkout"))
-  env = cleanEnv({ XDG_CONFIG_HOME: join(dir, "cfg") })
-  await ok([
-    "init",
-    "--url", board.url,
-    "--machine", "m1",
-    "--host", "headless",
-    "--roles", "orchestrator,lead,implementer",
-    "--agent", `${process.execPath} --no-env-file ${STAND_IN}`,
-    "--log-dir", join(dir, "logs"),
-    "--root", join(dir, "root"),
-    "--check-every", "0.2",
-  ])
-  board.setTokens(await ok(["tokens", "mint"]))
-  await ok(["project", "new", "demo"])
-  // The project changes every role's grants: mint again (same tokens) and put the new JSON on the board.
-  const before = settings().tokens
-  board.setTokens(await ok(["tokens", "mint"]))
-  expect(settings().tokens).toEqual(before)
+  await w.setup()
 })
+afterAll(() => w.close())
 
-afterAll(() => board?.close())
+/** Request, run one runner until the request completes, stop it. */
+const runRequest = async (text: string) => {
+  const id = await w.request(text)
+  requests.push(id)
+  const r = w.startRunner()
+  try {
+    await w.waitState(id, "completed", 90_000)
+  } finally {
+    const logs = await w.stopRunner(r)
+    return { id, logs }
+  }
+}
 
 describe("agent-board end to end", () => {
-  let request = ""
-
-  test("init refuses to replace the settings file without --force", async () => {
-    const r = await ab(["init", "--url", board.url])
+  test("init refuses to replace the settings file; minting again keeps the tokens", async () => {
+    const r = await w.ab(["init", "--url", w.board.url])
     expect(r.code).not.toBe(0)
     expect(r.stderr).toContain("--force")
+    const before = w.settings().tokens
+    w.board.setTokens(await w.ok(["tokens", "mint"]))
+    expect(w.settings().tokens).toEqual(before)
   })
 
   test("a request runs through orchestrator, lead and implementer to a completed result", async () => {
-    const custom = "LEAD-DESCRIPTION-FROM-THE-BOARD: plan carefully."
-    writeFileSync(join(dir, "lead.md"), custom)
-    await ok(["role", "edit", "lead", "--file", join(dir, "lead.md")])
-    expect(await ok(["role", "show", "lead"])).toContain(custom)
+    await Bun.write(join(w.dir, "lead.md"), CUSTOM)
+    await w.ok(["role", "edit", "lead", "--file", join(w.dir, "lead.md")])
+    expect(await w.ok(["role", "show", "lead"])).toContain(CUSTOM)
 
-    request = JSON.parse(await ok(["request", "Add retry to the export job", "--json"])).id
+    const id = await w.request("Add retry to the export job")
+    requests.push(id)
     // Before the runner starts, the request waits in the orchestrator's inbox.
-    const inbox = JSON.parse(await ok(["inbox", "--json"], { ...sessionEnv("orchestrator"), BOARD_PROJECT: "" })) as Array<unknown>
-    expect(inbox.map(decodeTask).map((t) => t.id)).toContain(request)
+    const inbox = JSON.parse(await w.ok(["inbox", "--json"], sessionOf(w, "orchestrator"))) as Array<unknown>
+    expect(inbox.map(decodeTask).map((t) => t.id)).toContain(id)
 
-    const run = await runUntilCompleted(request, "plain")
+    const r = w.startRunner()
+    try {
+      await w.waitState(id, "completed", 90_000)
+    } finally {
+      const logs = await w.stopRunner(r)
+      // One log line per event: one "started" per session (orchestrator 2, lead 2, implementer 1).
+      expect(logs.stdout.split("\n").filter((l) => l.includes("message=started")).length).toBe(5)
+    }
 
-    const thread = decodeThread(JSON.parse(await ok(["thread", request, "--json"])))
+    const thread = decodeThread(JSON.parse(await w.ok(["thread", id, "--json"])))
     expect(thread.task.state).toBe("completed")
-    expect(thread.task.result._tag).toBe("Some")
-    expect(thread.task.result.pipe((r) => r._tag === "Some" ? r.value : "")).toContain("orchestrator: lead: implementer: retry added")
-    // Two orchestrator sessions: the first assigned and waited, the second finished.
-    expect(startLines(thread)).toBe(2)
+    expect(thread.task.result._tag === "Some" && thread.task.result.value).toContain("orchestrator: lead: implementer: ok")
+    const lines = startLines(thread)
+    expect(lines).toHaveLength(2)
+    // The machine is named once: `started · m1 · headless · process …`.
+    for (const l of lines) expect(l.text).toMatch(/^started · m1 · headless · process \d+, log /)
 
-    const tree = JSON.parse(await ok(["tree", "demo", "--json"])) as Array<{ task: unknown; children: Array<{ task: unknown }> }>
-    const lead = decodeTask(tree[0]!.task)
-    expect(lead.for).toBe("lead")
-    expect(lead.state).toBe("completed")
-    const impl = decodeTask(tree[0]!.children[0]!.task)
-    expect(impl.for).toBe("implementer")
-    expect(impl.result._tag === "Some" && impl.result.value).toContain(`cwd ${join(dir, "checkout")}`)
-    expect(startLines(decodeThread(JSON.parse(await ok(["thread", lead.id, "--json"]))))).toBe(2)
-    expect(startLines(decodeThread(JSON.parse(await ok(["thread", impl.id, "--json"]))))).toBe(1)
+    const all = await w.flat("demo")
+    const lead = childOf(all, id)[0]!
+    const impl = childOf(all, lead.id)[0]!
+    expect([lead.for, lead.state, impl.for, impl.state]).toEqual(["lead", "completed", "implementer", "completed"])
+    expect(impl.result.value).toContain(`cwd ${join(w.dir, "checkout")}`)
+    expect(startLines(await w.thread(lead.id))).toHaveLength(2)
+    expect(startLines(await w.thread(impl.id))).toHaveLength(1)
+    // The tree decodes with the protocol's schemas.
+    for (const node of JSON.parse(await w.ok(["tree", "demo", "--json"])) as Array<{ task: unknown }>) decodeTask(node.task)
 
     // The lead saved its working directory; context show decodes with the protocol's schemas.
-    const entries = (JSON.parse(await ok(["context", "show", "--project", "demo", "--json"])) as Array<{ from: unknown }>)
-    for (const e of entries) {
-      Schema.decodeUnknownSync(Entry)(e)
-      Schema.decodeUnknownSync(Scope)(e.from)
-    }
+    const entries = JSON.parse(await w.ok(["context", "show", "--project", "demo", "--json"])) as Array<{ from: unknown }>
+    for (const e of entries) Schema.decodeUnknownSync(Scope)(e.from)
     expect(entries.map((e) => Schema.decodeUnknownSync(Entry)(e))).toContainEqual({
       kind: "setting",
       key: "working_directory.m1",
-      value: join(dir, "checkout"),
+      value: join(w.dir, "checkout"),
     })
 
     // Every lead session got the board's description, not the built-in one.
-    const leadPrompts = run.prompts.filter((p) => p.file.startsWith("lead-"))
-    expect(leadPrompts.length).toBe(2)
+    const leadPrompts = w.prompts().filter((p) => p.file.startsWith("lead-"))
+    expect(leadPrompts).toHaveLength(2)
     for (const p of leadPrompts) {
-      expect(p.text).toContain(custom)
+      expect(p.text).toContain(CUSTOM)
       expect(p.text).toContain("## Manual")
     }
-    // One log line per event: the runner logged each start.
-    expect(run.stdout.split("\n").filter((l) => l.includes("message=started")).length).toBe(5)
   }, 120_000)
 
-  test("a question goes up to the lead and the implementer's second session finishes", async () => {
-    await ok(["role", "reset", "lead"])
-    expect((await ok(["role", "show", "lead"])).trim()).toBe(builtInRoles.lead.trim())
+  test("a question goes up to the lead and the implementer's second session finishes; role reset restores the built-in lead", async () => {
+    await w.ok(["role", "reset", "lead"])
+    expect((await w.ok(["role", "show", "lead"])).trim()).toBe(builtInRoles.lead.trim())
+    const seen = new Set(w.prompts().map((p) => p.file))
 
-    request = JSON.parse(await ok(["request", "Add retry to the import job", "--json"])).id
-    const run = await runUntilCompleted(request, "ask")
-
-    const tree = JSON.parse(await ok(["tree", "demo", "--json"])) as Array<{ task: unknown; children: Array<{ task: unknown; children: Array<{ task: unknown }> }> }>
-    const node = tree.find((n) => {
-      const t = decodeTask(n.task)
-      return t.parent._tag === "Some" && t.parent.value === request
-    })!
-    const impl = decodeTask(node.children[0]!.task)
+    const { id } = await runRequest("Add retry to the import job [ask]")
+    const all = await w.flat("demo")
+    const lead = childOf(all, id)[0]!
+    const impl = childOf(all, lead.id)[0]!
     expect(impl.state).toBe("completed")
-    expect(impl.result._tag === "Some" && impl.result.value).toContain("answer: 3 times, 2 s apart")
-    const question = decodeTask(node.children[0]!.children[0]!.task)
-    expect(question.kind).toBe("ask")
+    expect(impl.result.value).toContain("answer: 3 times, 2 s apart")
+    const question = all.find((t) => t.kind === "ask" && t.parent.value === impl.id)!
     expect(question.state).toBe("completed")
-    // The implementer ran twice: once to ask, once to finish.
-    expect(startLines(decodeThread(JSON.parse(await ok(["thread", impl.id, "--json"]))))).toBe(2)
-    expect(run.prompts.filter((p) => p.file.startsWith("implementer-")).length).toBe(2)
+    expect(w.starts(impl.id)).toHaveLength(2)
+    expect(startLines(await w.thread(impl.id))).toHaveLength(2)
 
-    // After role reset, a new lead session gets the built-in description back.
-    const leadPrompts = run.prompts.filter((p) => p.file.startsWith("lead-"))
+    const leadPrompts = w.prompts().filter((p) => p.file.startsWith("lead-") && !seen.has(p.file))
     expect(leadPrompts.length).toBeGreaterThan(0)
     for (const p of leadPrompts) {
-      expect(p.text).not.toContain("LEAD-DESCRIPTION-FROM-THE-BOARD")
+      expect(p.text).not.toContain(CUSTOM)
       expect(p.text).toContain(builtInRoles.lead.trim().split("\n")[0]!)
     }
   }, 120_000)
 
-  test("no token appears in any output, log line or session log", () => {
-    const tokens = Object.values(settings().tokens)
-    expect(tokens.length).toBe(6)
-    const logs = readdirSync(join(dir, "logs")).map((f) => readFileSync(join(dir, "logs", f), "utf8"))
-    for (const text of [...outputs, ...logs]) {
-      for (const token of tokens) expect(text.includes(token)).toBe(false)
+  test("a question passed up to the owner: the owner answers from the inbox and every level resumes from its own thread", async () => {
+    const id = await w.request("Add retry to the sync job [ask-up]")
+    requests.push(id)
+    const r = w.startRunner()
+    try {
+      let ask = ""
+      await until(async () => {
+        const inbox = JSON.parse(await w.ok(["inbox", "--json"])) as Array<{ id: string; kind: string }>
+        ask = inbox.find((t) => t.kind === "ask")?.id ?? ""
+        return ask !== ""
+      }, 60_000, "the question to reach the owner")
+      await w.ok(["answer", ask, "OWNER-SAYS: 5 times"])
+      await w.waitState(id, "completed", 90_000)
+    } finally {
+      await w.stopRunner(r)
     }
-  })
+    const all = await w.flat("demo")
+    const impl = childOf(all, childOf(all, id)[0]!.id)[0]!
+    expect(impl.result.value).toContain("OWNER-SAYS: 5 times")
+    // No session ever had a verb refused (no one followed a reference it could not read).
+    expect(w.events().filter((e) => e.what === "refused" || e.what === "no-answer-visible")).toEqual([])
+  }, 150_000)
+
+  test("no token appears in any output, log line, session log, prompt, file or thread", async () => {
+    const ids = (await w.flat("demo")).map((t) => t.id)
+    expect(await w.tokenLeaks([...requests, ...ids])).toEqual([])
+  }, 60_000)
 })

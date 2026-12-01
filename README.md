@@ -73,7 +73,7 @@ bun run vb --board team-a post general "hi"    # any vb command, on that board
 
 `boards` and `--board` are ours (`scripts/vb.ts`, `scripts/boards.ts`); everything else passes through
 to Board's `vb`. Without `--board`, `AGENT_BOARD` (in `.env` or the environment) picks the board for
-`vb`, `agent` and `owner`, and wins over `BOARD_URL`. It isn't `BOARD_NAME`, which `vb` itself reads
+`bun run vb`, and wins over `BOARD_URL`. It isn't `BOARD_NAME`, which `vb` itself reads
 as a Vercel board's name.
 
 `spike/` holds the first experiment (2026-11-22) that ran Board inside a Durable Object
@@ -123,17 +123,28 @@ task for one of its roles and starts a fresh agent session for it; everything a 
 **Build it** (from this repo): `bun run build:cli` writes `dist/agent-board`. Copy it onto the
 machine's PATH. While developing, `bun run agent-board <args>` runs it from source.
 
-**1. Set up the machine.** Writes `~/.config/agent-board/config.json` (mode 600; refuses to
-replace one without `--force`):
+**1. Set up the machine.** Writes `~/.config/agent-board/config.json` (`$XDG_CONFIG_HOME` if set;
+mode 600; refuses to replace one without `--force`):
 
 ```sh
-agent-board init --url https://board.pruett.workers.dev/api/board --machine mac-1 \
-  --roles orchestrator,lead,implementer,reviewer,researcher --host herdr --max 4
+agent-board init --url https://board.pruett.workers.dev/api/board --machine mac-1
 ```
 
-`--host herdr` opens each session in a Herdr tab you can watch; `--host headless` runs `claude -p`
-as a background process with its log under `~/.local/state/agent-board/sessions`. `--root` is
-where a project runs until its lead saves `working_directory.<machine>`.
+| Flag | Default | What it sets |
+|---|---|---|
+| `--url` | (required) | The board, `https://…/api/board` |
+| `--machine` | the host name, lowercased | This machine's name, in setting keys and token names |
+| `--roles` | `orchestrator,lead,implementer,reviewer,researcher` | Roles this machine's runner serves |
+| `--projects` | none | Projects this machine serves; `project new` adds to it |
+| `--host` | `herdr` when `hc` is on the PATH, else `headless` | Where sessions run: a Herdr tab you can watch, or `claude -p` in the background with its log under `~/.local/state/agent-board/sessions` |
+| `--max` | `4` | Sessions at once on this machine |
+| `--root` | `~/agent-board/work` | Where a session runs until its lead saves `working_directory.<machine>`: `<root>/<project>`, and `<root>/main` for the orchestrator |
+| `--agent` | `claude` | The agent command for every role, without the prompt |
+| `--print-flag` | `-p` | Headless: the flag put before the prompt |
+| `--log-dir` | `~/.local/state/agent-board/sessions` | Headless: where session logs go |
+| `--check-every` | `15` | Seconds between checks on a running session |
+| `--lease` | the board's (900) | Seconds a claim lasts between renewals, 30 to 3600 |
+| `--session-limit` | `120` | Minutes a session may run before the runner stops it and fails its task |
 
 **2. Mint tokens.** One token per role, saved in the settings file and never printed. It prints the
 `BOARD_TOKENS` JSON (each role's hash and permissions) for the Worker:
@@ -143,6 +154,8 @@ agent-board tokens mint > tokens.json
 (cd worker && bunx wrangler secret put BOARD_TOKENS < ../tokens.json) && rm tokens.json
 ```
 
+For a local board (`cd worker && bun run dev`), pass the same JSON to `wrangler dev` instead:
+`bunx wrangler dev --var "BOARD_TOKENS:$(agent-board tokens mint)"`, and restart it after each mint.
 Merge entries if other machines have their own. A role's permissions name its projects, so run
 `tokens mint` again after `project new` (it keeps the tokens and prints new permissions), and put
 the secret again. `--rotate` replaces every token.
@@ -155,8 +168,13 @@ agent-board runner                   # runs until Ctrl-C; one log line per event
 agent-board runner --roles implementer,reviewer --projects suppco --host headless --max 2
 ```
 
-Run one runner per machine. Stopping it leaves sessions running; their leases lapse and any runner
-picks the tasks up again.
+Run one runner per machine. Each session is recorded on its task (machine, host, the host's id for
+it). Stopping the runner leaves sessions running; the next runner started on the same machine
+adopts them: it keeps renewing their claims, claims a task again for its session if the lease
+lapsed meanwhile, and fails the task of a session that died while no runner watched, so the
+parent hears. A session that cannot start (say its working directory does not exist) fails its
+task with the reason. A session that runs past `--session-limit` is stopped and its task failed.
+`runner --json` logs one JSON object per line.
 
 **4. Talk to it as the owner** (outside a session the caller is the owner):
 

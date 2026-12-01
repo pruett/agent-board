@@ -3,8 +3,9 @@ import { Duration, Effect, Layer, Option } from "effect"
 import { Board, BoardClaim } from "./Board.ts"
 import { Caller } from "./Caller.ts"
 import type { Role } from "./chain.ts"
-import { Claim, Claims, ClaimState, type NextOptions } from "./Claims.ts"
-import { failAndRaise, label, readyFor, toTask } from "./internal.ts"
+import { Claim, Claims, ClaimState, type NextOptions, Orphan, RecordedSession } from "./Claims.ts"
+import { addressedIn, failAndRaise, label, readyFor, toTask } from "./internal.ts"
+import type { Task } from "./Read.ts"
 
 /** How long `next` looks before it answers none, and how often it looks again meanwhile. */
 export interface ClaimsOptions {
@@ -32,7 +33,9 @@ export const ClaimsLive = (options: ClaimsOptions = {}): Layer.Layer<Claims, nev
         const projects = Option.fromNullishOr(opts?.projects)
         const deadline = Date.now() + Duration.toMillis(wait)
         while (true) {
+          const exclude = new Set(opts?.exclude ?? [])
           for (const ready of yield* readyFor(board, roles, projects)) {
+            if (exclude.has(ready.id)) continue
             const task = yield* toTask("next", ready).pipe(Effect.option)
             if (Option.isNone(task)) continue
             const won = yield* board.claim(ready.id).pipe(
@@ -60,17 +63,71 @@ export const ClaimsLive = (options: ClaimsOptions = {}): Layer.Layer<Claims, nev
 
       const state = Effect.fn("Claims.state")(function*(claim: Claim) {
         const task = yield* board.task(claim.task.id)
-        return new ClaimState({ state: task.state, held: task.state === "claimed" && task.labels[label.claim] === claim.lease && claim.lease.startsWith(`${task.epoch}.`) })
+        const ours = task.labels[label.claim] === claim.lease && claim.lease.startsWith(`${task.epoch}.`)
+        return new ClaimState({
+          state: task.state,
+          held: task.state === "claimed" && ours,
+          lapsed: task.state === "ready" && ours,
+        })
       })
 
       const fail = Effect.fn("Claims.fail")(function*(claim: Claim, reason: string) {
         yield* failAndRaise(board, claim.task.id, reason)
       })
 
-      const started = Effect.fn("Claims.started")(function*(claim: Claim, where: string) {
+      const started = Effect.fn("Claims.started")(function*(claim: Claim, where: string, session: RecordedSession) {
+        yield* board.addLabels(claim.task.id, {
+          [label.sessionMachine]: session.machine,
+          [label.sessionHost]: session.host,
+          [label.sessionId]: session.id,
+          [label.sessionWhere]: session.where.slice(0, 256),
+          [label.sessionAt]: String(session.startedAt),
+          [label.sessionClaim]: claim.lease,
+        })
         yield* board.reply(claim.task.id, `started · ${caller.machine} · ${where}`)
       })
 
-      return Claims.of({ next, renew, release, state, fail, started })
+      const orphans = Effect.fn("Claims.orphans")(function*(roles: ReadonlyArray<Role>, opts?: NextOptions) {
+        const projects = Option.fromNullishOr(opts?.projects)
+        const channels = roles.flatMap((role) => addressedIn(role, projects).map((channel) => ({ role, channel })))
+        const lists = yield* Effect.forEach(channels, ({ role, channel }) =>
+          board.listTasks(channel, { state: "open", labels: { [label.for]: role, [label.sessionMachine]: caller.machine } }))
+        const seen = new Set<string>()
+        const found: Array<Orphan> = []
+        for (const t of lists.flat()) {
+          if (seen.has(t.id)) continue
+          seen.add(t.id)
+          const l = t.labels
+          const lease = l[label.sessionClaim]
+          const host = l[label.sessionHost]
+          const id = l[label.sessionId]
+          if (lease === undefined || host === undefined || id === undefined) continue
+          const epoch = Number(lease.split(".")[0])
+          const task = yield* toTask("orphans", t).pipe(Effect.option)
+          if (Option.isNone(task)) continue
+          const session = new RecordedSession({
+            machine: caller.machine,
+            host,
+            id,
+            where: l[label.sessionWhere] ?? "",
+            startedAt: Number(l[label.sessionAt] ?? "0"),
+          })
+          if (t.state === "claimed" && l[label.claim] === lease && t.epoch === epoch) {
+            found.push(new Orphan({ task: task.value, session, claim: Option.some(new Claim({ task: task.value, lease })) }))
+          } else if (t.state === "ready" && l[label.claim] === lease && t.epoch === epoch) {
+            found.push(new Orphan({ task: task.value, session, claim: Option.none() }))
+          }
+        }
+        return found
+      })
+
+      const reclaim = Effect.fn("Claims.reclaim")(function*(task: Task) {
+        const won = yield* board.claim(task.id)
+        yield* board.addLabels(task.id, { [label.sessionClaim]: won.lease })
+        const claimed = yield* toTask("reclaim", won.task)
+        return new Claim({ task: claimed, lease: won.lease })
+      })
+
+      return Claims.of({ next, renew, release, state, fail, started, orphans, reclaim })
     }),
   )

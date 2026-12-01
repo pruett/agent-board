@@ -1,5 +1,5 @@
 /**
- * Loads our board's settings into `process.env` for `bun run vb` and `bun run agent`.
+ * Loads our board's settings into `process.env` for `bun run vb`.
  * Variables already in the environment win (a cloud VM injects them); otherwise they come
  * from `.env` at the repo root (a laptop; template in `.env.example`).
  *

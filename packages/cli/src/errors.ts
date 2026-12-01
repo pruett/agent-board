@@ -6,7 +6,11 @@ import { Runtime, Schema } from "effect"
 import type { BoardError, NoCurrentTask, NotAllowed, UnknownSetting } from "@agent-board/protocol"
 
 /** The command was refused; `message` is the sentence printed. */
-export class Refused extends Schema.TaggedError<Refused>()("Refused", { message: Schema.String }) {
+export class Refused extends Schema.TaggedError<Refused>()("Refused", {
+  message: Schema.String,
+  /** What refused it, when it came from the protocol: NotAllowed, NoCurrentTask, UnknownSetting, BoardError. */
+  reason: Schema.optionalKey(Schema.String),
+}) {
   readonly [Runtime.errorExitCode] = 1
 }
 
@@ -31,4 +35,7 @@ export const reasonOf = (error: NotAllowed | NoCurrentTask | BoardError | Unknow
 
 /** Any protocol error as a refusal. */
 export const refused = (error: NotAllowed | NoCurrentTask | BoardError | UnknownSetting): Refused =>
-  new Refused({ message: reasonOf(error) })
+  new Refused({ message: reasonOf(error), reason: error._tag })
+
+/** An error as the one JSON object `--json` prints on stderr. */
+export const errorJson = (tag: string, reason: string): string => JSON.stringify({ error: { tag, reason } })

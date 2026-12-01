@@ -36,19 +36,28 @@ export interface Who {
   readonly settings: Option.Option<Settings>
 }
 
-/** Whether this process runs inside a session. */
+/**
+ * Whether this process runs inside a session: any of BOARD_ROLE, BOARD_TASK or BOARD_PROJECT is
+ * set, even empty. A session then needs a valid BOARD_ROLE; it never falls back to the owner.
+ */
 export const inSession = (env: Record<string, string | undefined> = process.env): boolean =>
-  env.BOARD_ROLE !== undefined && env.BOARD_ROLE !== ""
+  env.BOARD_ROLE !== undefined || env.BOARD_TASK !== undefined || env.BOARD_PROJECT !== undefined
 
 /** Read who is calling from the environment, else the settings file. */
 export const whoIsCalling = (env: Record<string, string | undefined> = process.env): Effect.Effect<Who, Refused> =>
   Effect.gen(function*() {
     if (inSession(env)) {
+      // Empty counts as missing, except that an empty BOARD_PROJECT or BOARD_TASK means none.
       const picked = Object.fromEntries(
         ["BOARD_URL", "BOARD_TOKEN", "BOARD_ROLE", "BOARD_MACHINE", "BOARD_PROJECT", "BOARD_TASK"].flatMap((k) =>
           env[k] === undefined || env[k] === "" ? [] : [[k, env[k]]]
         ),
       )
+      if (picked.BOARD_ROLE === undefined) {
+        return yield* new Refused({
+          message: "session environment: BOARD_ROLE is missing or empty, but BOARD_TASK or BOARD_PROJECT is set; a session must say its role",
+        })
+      }
       const decoded = Schema.decodeUnknownResult(SessionEnv)(picked)
       if (Result.isFailure(decoded)) {
         return yield* new Refused({

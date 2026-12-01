@@ -18,14 +18,44 @@ export class Claim extends Schema.Class<Claim>("@agent-board/protocol/Claim")({
 export class ClaimState extends Schema.Class<ClaimState>("@agent-board/protocol/ClaimState")({
   state: TaskState,
   held: Schema.Boolean,
+  /**
+   * The claim's lease ran out with nobody acting on the task: it is ready again, still labelled
+   * with this claim. Not so when the session parked it (ask, wait) and it became ready later.
+   */
+  lapsed: Schema.Boolean,
+}) {}
+
+/**
+ * The session working on a claimed task, as recorded on the task when it started: which machine's
+ * runner started it, on which host, the host's id for it, and where it runs. Never a token.
+ */
+export class RecordedSession extends Schema.Class<RecordedSession>("@agent-board/protocol/RecordedSession")({
+  machine: Schema.String,
+  host: Schema.String,
+  id: Schema.String,
+  where: Schema.String,
+  /** When it started, in milliseconds since the epoch. */
+  startedAt: Schema.Number,
+}) {}
+
+/**
+ * A task this machine's runner had a session on, found when a runner starts. `claim` is the claim the
+ * session still works under; none when that claim's lease lapsed and nobody has claimed the task since.
+ */
+export class Orphan extends Schema.Class<Orphan>("@agent-board/protocol/Orphan")({
+  task: Task,
+  session: RecordedSession,
+  claim: Schema.Option(Claim),
 }) {}
 
 /** Narrows `next`: only these projects' tasks (absent: every project). The orchestrator's tasks in main are never narrowed. */
 export interface NextOptions {
   readonly projects?: ReadonlyArray<string>
+  /** Tasks not to claim: the runner's own, whose sessions it still supervises. */
+  readonly exclude?: ReadonlyArray<string>
 }
 
-/** The runner's verbs: next, renew, release, state, fail, started. */
+/** The runner's verbs: next, renew, release, state, fail, started, orphans, reclaim. */
 export class Claims extends Context.Service<Claims, {
   /** The oldest ready task for any of these roles; waits a while, then none. */
   next(roles: ReadonlyArray<Role>, options?: NextOptions): Effect.Effect<Option.Option<Claim>, BoardError>
@@ -37,6 +67,17 @@ export class Claims extends Context.Service<Claims, {
   state(claim: Claim): Effect.Effect<ClaimState, BoardError>
   /** Give up a task whose session died; its parent hears of it. */
   fail(claim: Claim, reason: string): Effect.Effect<void, BoardError>
-  /** Post the one start line in the task's thread: where the session is running. */
-  started(claim: Claim, where: string): Effect.Effect<void, BoardError>
+  /**
+   * Post the one start line in the task's thread (`started · <machine> · <where>`), and record the
+   * session on the task so a runner started later can pick it up.
+   */
+  started(claim: Claim, where: string, session: RecordedSession): Effect.Effect<void, BoardError>
+  /**
+   * The open tasks for these roles with a session recorded on this caller's machine: claimed under
+   * the claim the session started with, or ready again because that claim lapsed. Tasks claimed
+   * since by anyone else are left out.
+   */
+  orphans(roles: ReadonlyArray<Role>, options?: NextOptions): Effect.Effect<ReadonlyArray<Orphan>, BoardError>
+  /** Claim a ready task again for the session already working on it; the record moves to the new claim. */
+  reclaim(task: Task): Effect.Effect<Claim, BoardError>
 }>()("@agent-board/protocol/Claims") {}

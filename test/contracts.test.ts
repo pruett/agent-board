@@ -14,6 +14,7 @@ import {
   Claim,
   Claims,
   ClaimState,
+  RecordedSession,
   Entries,
   Message,
   MessageId,
@@ -110,6 +111,7 @@ const boardStub = Layer.effect(
           return m
         }),
       setLabels: (m, labels) => update(m, (t) => new BoardTask({ ...t, labels })),
+      addLabels: (m, labels) => update(m, (t) => new BoardTask({ ...t, labels: { ...t.labels, ...labels } })),
       listTasks: (channel, filter) =>
         Ref.get(tasks).pipe(
           Effect.map((all) =>
@@ -375,12 +377,16 @@ const claimsStub = Layer.effect(
           : Effect.succeedNone,
       renew: () => Effect.void,
       release: (c) => Ref.update(held, ({ [c.lease]: _, ...rest }) => rest),
-      state: (c) => Ref.get(held).pipe(Effect.map((h) => new ClaimState({ state: c.lease in h ? "claimed" : "ready", held: c.lease in h }))),
+      state: (c) => Ref.get(held).pipe(Effect.map((h) => new ClaimState({ state: c.lease in h ? "claimed" : "ready", held: c.lease in h, lapsed: false }))),
       fail: (c, reason) => Ref.update(startLines, (l) => [...l, `fail ${c.task.id}: ${reason}`]).pipe(Effect.andThen(Ref.update(held, ({ [c.lease]: _, ...rest }) => rest))),
       started: (c, where) => Ref.update(startLines, (l) => [...l, `started · ${where} (${c.task.id})`]),
+      orphans: () => Effect.succeed([]),
+      reclaim: (task) => Effect.succeed(new Claim({ task, lease: "lease-again" })),
     })
   }),
 )
+
+const session = new RecordedSession({ machine: "mac-1", host: "herdr", id: "t7", where: "tab", startedAt: 0 })
 
 describe("Claims", () => {
   test("next, started, renew, state, release, fail", async () => {
@@ -389,9 +395,9 @@ describe("Claims", () => {
       expect(yield* claims.next(["reviewer"])).toEqual(Option.none())
       const claim = Option.getOrThrow(yield* claims.next(["implementer", "reviewer"]))
       expect(claim.task.id).toBe(id("412"))
-      yield* claims.started(claim, 'mac-1 · Herdr tab "suppco-412-implementer"')
+      yield* claims.started(claim, 'Herdr tab "suppco-412-implementer"', session)
       yield* claims.renew(claim)
-      expect(yield* claims.state(claim)).toEqual(new ClaimState({ state: "claimed", held: true }))
+      expect(yield* claims.state(claim)).toEqual(new ClaimState({ state: "claimed", held: true, lapsed: false }))
       yield* claims.release(claim)
       expect((yield* claims.state(claim)).held).toBe(false)
       yield* claims.fail(claim, "session died")
@@ -446,7 +452,7 @@ describe("composition", () => {
       const claim = Option.getOrThrow(yield* claims.next(["implementer"]))
       const resolved = yield* entries.resolve({ project: caller.project, role: claim.task.for, machine: caller.machine })
       const handle = yield* host.start(new SessionSpec({ ...spec, cwd: Option.getOrElse(resolved.workingDirectory, () => "/tmp") }))
-      yield* claims.started(claim, handle.where)
+      yield* claims.started(claim, handle.where, session)
       yield* talk.done("ok")
       const inbox = yield* read.inbox()
       return [created.id, inbox.length] as const

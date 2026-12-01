@@ -4,7 +4,7 @@
  * per role, and what this machine's runner serves. Decoded with Schema; a missing or malformed
  * value is an error naming the field, and no message ever carries a token.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { Effect, Result, Schema } from "effect"
@@ -13,7 +13,9 @@ import { Refused } from "./errors.ts"
 
 /** A board URL: http or https. */
 export const BoardUrl = Schema.String.check(
-  Schema.isPattern(/^https?:\/\/\S+$/, { message: "must be an http or https URL" }),
+  Schema.makeFilter((u: string) =>
+    (/^https?:\/\/\S+$/.test(u) && URL.canParse(u)) || "must be an http or https URL, like https://example.com/api/board"
+  ),
 )
 
 /** A machine's name: lowercase letters, digits, `-`; it ends up in setting keys and token handles. */
@@ -68,6 +70,12 @@ export const Settings = Schema.Struct({
     reviewer: Schema.optionalKey(Command),
     researcher: Schema.optionalKey(Command),
   })),
+  /** Seconds a claim's lease lasts before it must be renewed; the board's default when absent. */
+  lease: Schema.optionalKey(
+    Schema.Int.check(Schema.makeFilter((n: number) => (n >= 30 && n <= 3600) || "must be 30 to 3600 seconds")),
+  ),
+  /** Minutes a session may run before it is stopped and its task failed; 120 when absent. */
+  sessionLimit: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0, { message: "must be above 0" }))),
   /** Seconds between checks on a running session; 15 when absent. */
   checkEvery: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0, { message: "must be above 0" }))),
   /** The headless host's options. */
@@ -87,10 +95,10 @@ export const expandHome = (path: string): string => (path === "~" || path.starts
 
 /** A schema failure on one line, with every token value cut out. */
 export const describeIssue = (error: Schema.SchemaError, secrets: ReadonlyArray<string>): string =>
-  secrets.reduce(
-    (text, secret) => (secret.length > 0 ? text.split(secret).join("[token]") : text),
-    error.message.replace(/\n\s*/g, " "),
-  )
+  secrets
+    .flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)])
+    .filter((secret) => secret.length > 0)
+    .reduce((text, secret) => text.split(secret).join("[token]"), error.message.replace(/\n\s*/g, " "))
 
 /** The token strings in an undecoded settings value, so no message can show one. */
 const tokenStrings = (raw: unknown): ReadonlyArray<string> => {
@@ -114,6 +122,10 @@ export const readSettings = (path = settingsPath()): Effect.Effect<Settings, Ref
     if (!existsSync(path)) {
       return yield* new Refused({ message: `no settings file at ${path}; run agent-board init` })
     }
+    // The file holds tokens: make it private again if something loosened it.
+    yield* Effect.sync(() => {
+      if ((statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600)
+    })
     const raw = yield* Effect.try({
       try: () => JSON.parse(readFileSync(path, "utf8")) as unknown,
       catch: () => new Refused({ message: `settings file ${path} is not JSON` }),

@@ -13,7 +13,10 @@ Do not print `BOARD_TOKEN`.
 
 ## Your task
 
-Your task and its thread are at the end of this prompt. To read them again, or any other task:
+Your task and its thread are at the end of this prompt. Everything you need is in your own
+thread: the brief, what happened before, and the answer to any question you or someone below you
+asked, in full. A line such as `ask #57 → owner` records that a question went up; you do not need
+to open it. To read your thread again, or another task you can see:
 
 - `agent-board thread <id>`: one task and its whole history, oldest first.
 - `agent-board tree <project>`: a project's tasks as a tree, with where each stands.

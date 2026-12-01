@@ -1,0 +1,273 @@
+/**
+ * One end-to-end world: a real VB board in this process (cli-board.ts), a temp XDG_CONFIG_HOME and
+ * HOME, a machine set up with `init` and `tokens mint`, runner processes to start and kill, and
+ * every output kept so a test can look for tokens in all of it.
+ */
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { join, resolve } from "node:path"
+import { MAIN, type ServedBoard, serveBoard, tempDir, until } from "./cli-board.ts"
+
+export { until }
+export const AGENT = resolve(import.meta.dir, "stand-in.ts")
+export const BUN = process.execPath
+
+export interface Opt<A> { readonly _tag: "Some" | "None"; readonly value?: A }
+export interface TaskJson {
+  readonly id: string
+  readonly kind: string
+  readonly for: string
+  readonly from: string
+  readonly state: string
+  readonly brief: string
+  readonly channel: string
+  readonly result: Opt<string>
+  readonly parent: Opt<string>
+  readonly project: Opt<string>
+}
+export interface TreeJson { readonly task: TaskJson; readonly children: ReadonlyArray<TreeJson> }
+export interface ThreadJson {
+  readonly task: TaskJson
+  readonly messages: ReadonlyArray<{ readonly text: string; readonly from: string }>
+}
+export interface Event {
+  readonly at: number
+  readonly role: string
+  readonly task: string
+  readonly pid: number
+  readonly cwd: string
+  readonly what: string
+  readonly [k: string]: unknown
+}
+
+export interface Result { readonly code: number; readonly stdout: string; readonly stderr: string }
+
+export interface WorldOptions {
+  readonly roles?: string
+  readonly projects?: ReadonlyArray<string>
+  readonly checkEvery?: number
+  /** How to run agent-board; default bun main.ts from source. */
+  readonly ab?: ReadonlyArray<string>
+  /** Extra init flags. */
+  readonly init?: ReadonlyArray<string>
+  /** Skip init/mint/project new. */
+  readonly bare?: boolean
+}
+
+export class World {
+  board: ServedBoard
+  dir: string
+  out: string
+  env: Record<string, string>
+  abCmd: ReadonlyArray<string>
+  outputs: Array<string> = []
+  runners: Array<{ proc: ReturnType<typeof Bun.spawn>; logs: Promise<[string, string]> }> = []
+
+  constructor(readonly name: string, readonly opts: WorldOptions = {}) {
+    this.board = serveBoard()
+    this.dir = realpathSync(tempDir(`ab-${name}`))
+    this.out = join(this.dir, "out")
+    mkdirSync(this.out)
+    mkdirSync(join(this.dir, "checkout"))
+    mkdirSync(join(this.dir, "home"))
+    this.abCmd = opts.ab ?? [BUN, "--no-env-file", MAIN]
+    this.env = {
+      PATH: `${join(this.dir, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+      HOME: join(this.dir, "home"),
+      TMPDIR: this.dir,
+      XDG_CONFIG_HOME: join(this.dir, "cfg"),
+    }
+  }
+
+  async setup() {
+    const o = this.opts
+    await this.ok([
+      "init",
+      "--url", this.board.url,
+      "--machine", "m1",
+      "--host", "headless",
+      "--roles", o.roles ?? "orchestrator,lead,implementer,reviewer",
+      "--agent", `${BUN} --no-env-file ${AGENT}`,
+      "--log-dir", join(this.dir, "logs"),
+      "--root", join(this.dir, "root"),
+      "--check-every", String(o.checkEvery ?? 0.2),
+      ...(o.init ?? []),
+    ])
+    this.board.setTokens(await this.ok(["tokens", "mint"]))
+    for (const p of o.projects ?? ["demo"]) await this.ok(["project", "new", p])
+    this.board.setTokens(await this.ok(["tokens", "mint"]))
+    return this
+  }
+
+  async ab(args: ReadonlyArray<string>, extra: Record<string, string> = {}, cwd = this.dir): Promise<Result> {
+    const proc = Bun.spawn([...this.abCmd, ...args], {
+      cwd,
+      env: { ...this.env, ...extra },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    this.outputs.push(stdout, stderr)
+    return { code, stdout, stderr }
+  }
+
+  async ok(args: ReadonlyArray<string>, extra: Record<string, string> = {}): Promise<string> {
+    const r = await this.ab(args, extra)
+    if (r.code !== 0) throw new Error(`agent-board ${args.join(" ")} exited ${r.code}: ${r.stderr}`)
+    return r.stdout
+  }
+
+  settings() {
+    return JSON.parse(readFileSync(join(this.dir, "cfg", "agent-board", "config.json"), "utf8")) as {
+      tokens: Record<string, string>
+      machine: string
+      url: string
+      projects: Array<string>
+    }
+  }
+
+  /** Start `agent-board runner` with the stand-in's environment. */
+  startRunner(args: ReadonlyArray<string> = [], extra: Record<string, string> = {}) {
+    const proc = Bun.spawn([...this.abCmd, "runner", ...args], {
+      cwd: this.dir,
+      env: {
+        ...this.env,
+        STANDIN_OUT: this.out,
+        STANDIN_WORKDIR: join(this.dir, "checkout"),
+        STANDIN_AB: JSON.stringify(this.abCmd),
+        ...extra,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const logs = Promise.all([
+      new Response(proc.stdout as ReadableStream).text(),
+      new Response(proc.stderr as ReadableStream).text(),
+    ]) as Promise<[string, string]>
+    const r = { proc, logs }
+    this.runners.push(r)
+    return r
+  }
+
+  async stopRunner(r: { proc: ReturnType<typeof Bun.spawn>; logs: Promise<[string, string]> }, signal: NodeJS.Signals = "SIGINT") {
+    r.proc.kill(signal)
+    await r.proc.exited
+    const [stdout, stderr] = await r.logs
+    this.outputs.push(stdout, stderr)
+    this.runners = this.runners.filter((x) => x !== r)
+    return { stdout, stderr }
+  }
+
+  async request(text: string): Promise<string> {
+    return (JSON.parse(await this.ok(["request", text, "--json"])) as { id: string }).id
+  }
+
+  async thread(id: string): Promise<ThreadJson> {
+    return JSON.parse(await this.ok(["thread", id, "--json"])) as ThreadJson
+  }
+
+  async tree(project: string): Promise<ReadonlyArray<TreeJson>> {
+    return JSON.parse(await this.ok(["tree", project, "--json"])) as ReadonlyArray<TreeJson>
+  }
+
+  async flat(project: string): Promise<ReadonlyArray<TaskJson>> {
+    const out: Array<TaskJson> = []
+    const walk = (ns: ReadonlyArray<TreeJson>) => ns.forEach((n) => (out.push(n.task), walk(n.children)))
+    walk(await this.tree(project))
+    return out
+  }
+
+  async waitState(id: string, state: string, ms = 60_000) {
+    await until(async () => (await this.thread(id)).task.state === state, ms, `#${id} to be ${state}`)
+  }
+
+  events(): ReadonlyArray<Event> {
+    const p = join(this.out, "events.jsonl")
+    if (!existsSync(p)) return []
+    return readFileSync(p, "utf8").split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as Event)
+  }
+
+  starts(task?: string) {
+    return this.events().filter((e) => e.what === "start" && (task === undefined || e.task === task))
+  }
+
+  prompts(): ReadonlyArray<{ file: string; text: string }> {
+    return readdirSync(this.out).filter((f) => f.endsWith(".prompt")).map((f) => ({
+      file: f,
+      text: readFileSync(join(this.out, f), "utf8"),
+    }))
+  }
+
+  /** Every file under the temp dir except the settings file, as text. */
+  allFiles(): ReadonlyArray<{ path: string; text: string }> {
+    const files: Array<{ path: string; text: string }> = []
+    const walk = (d: string) => {
+      for (const f of readdirSync(d)) {
+        const p = join(d, f)
+        const s = statSync(p)
+        if (s.isDirectory()) walk(p)
+        else if (!p.endsWith(join("agent-board", "config.json")) && s.size < 5_000_000 && !p.endsWith("agent-board-bin")) {
+          files.push({ path: p, text: readFileSync(p, "utf8") })
+        }
+      }
+    }
+    walk(this.dir)
+    return files
+  }
+
+  /** Where any token value appears: in outputs, any file, or a thread. */
+  async tokenLeaks(threadIds: ReadonlyArray<string> = []): Promise<ReadonlyArray<string>> {
+    const tokens = Object.entries(this.settings().tokens)
+    const texts: Array<{ where: string; text: string }> = this.outputs.map((t, i) => ({ where: `output ${i}`, text: t }))
+    for (const f of this.allFiles()) texts.push({ where: f.path, text: f.text })
+    for (const id of threadIds) texts.push({ where: `thread ${id}`, text: JSON.stringify(await this.thread(id)) })
+    const leaks: Array<string> = []
+    for (const { where, text } of texts) {
+      for (const [role, token] of tokens) if (text.includes(token)) leaks.push(`${role} token in ${where}`)
+    }
+    return leaks
+  }
+
+  async close() {
+    for (const r of [...this.runners]) await this.stopRunner(r, "SIGKILL")
+    // Kill any stand-in still alive (hang, slow), by its recorded pid.
+    for (const e of this.events()) {
+      try {
+        process.kill(e.pid, "SIGKILL")
+      } catch {}
+    }
+    this.board.close()
+  }
+}
+
+export const startLines = (t: ThreadJson) => t.messages.filter((m) => m.text.startsWith("started · "))
+export const childOf = (tasks: ReadonlyArray<TaskJson>, parent: string) =>
+  tasks.filter((t) => t.parent._tag === "Some" && t.parent.value === parent)
+
+/** The environment a session of `role` would get, for running a verb as that role. */
+export const sessionOf = (w: World, role: string, project?: string, task?: string): Record<string, string> => ({
+  BOARD_URL: w.board.url,
+  BOARD_TOKEN: w.settings().tokens[role]!,
+  BOARD_ROLE: role,
+  BOARD_MACHINE: w.settings().machine,
+  ...(project ? { BOARD_PROJECT: project } : {}),
+  ...(task ? { BOARD_TASK: task } : {}),
+})
+
+/**
+ * Move this process's clock (and so the in-process board's) forward, to let a lease lapse without
+ * waiting. Returns the undo.
+ */
+export const shiftClock = (ms: number): (() => void) => {
+  const real = Date.now
+  const at = real()
+  Date.now = () => real() + ms
+  void at
+  return () => {
+    Date.now = real
+  }
+}

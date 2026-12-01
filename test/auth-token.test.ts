@@ -150,12 +150,12 @@ describe("agent scope", () => {
   })
 
   test("an entry's can is its scope, as x-board-can text", async () => {
-    const can = { "fleet2/": ["read", "post", "react", "label", "manage"], "hq": ["read"] }
+    const can = { "p/suppco/": ["read", "post", "react", "label", "manage"], "main": ["read"] }
     const authenticate = Effect.runSync(makeTokenAuth.pipe(withEnv(await env(await entry(A, { ...agentA, can }), await entry(B, agentB)))))
     const a = req(A), b = req(B)
     await authenticate(a)
     await authenticate(b)
-    expect(a.claims?.scope).toBe("fleet2/=read,post,react,label,manage;hq=read")
+    expect(a.claims?.scope).toBe("p/suppco/=read,post,react,label,manage;main=read")
     expect(b.claims?.scope).toBe("*=read,post,react,label")
   })
 
@@ -240,7 +240,7 @@ describe("agent scope", () => {
   test("the valid shapes are accepted: *, a channel, a subtree, every permission, an empty list, \"all\"", () => {
     const ok = (can: unknown) => Result.getOrThrow(agentScope(can))
     expect(ok({ "*": ["read", "post", "react", "label", "sync", "manage"] })).toBe("*=read,post,react,label,sync,manage")
-    expect(ok({ "fleet2": ["read"], "fleet2/": ["post"], "a/b-c_1/": [] })).toBe("fleet2=read;fleet2/=post;a/b-c_1/=")
+    expect(ok({ "main": ["read"], "p/": ["post"], "a/b-c_1/": [] })).toBe("main=read;p/=post;a/b-c_1/=")
     expect(ok({ "*": "all", "security/": [] })).toBe("*=all;security/=")
     expect(ok(DEFAULT_AGENT_CAN)).toBe("*=read,post,react,label")
     for (const bad of [{}, [], ["read"], "all", null, { "*": "everything" }, { "*": [1] }]) expect(Result.isFailure(agentScope(bad))).toBe(true)

@@ -2,9 +2,9 @@
 import { existsSync, mkdirSync } from "node:fs"
 import { hostname } from "node:os"
 import { resolve, sep } from "node:path"
-import { Console, Effect, Layer, Logger, Option, Redacted, Schema, Semaphore } from "effect"
+import { Console, Duration, Effect, Layer, Logger, Option, Redacted, Schema, Semaphore } from "effect"
 import { Command, Flag } from "effect/cli"
-import { Caller, type Permissions, permissions, protocolLayer, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
+import { type Permissions, permissions, protocolLayer, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
 import { Host, run as runRunner, Runner, type RunnerConfig } from "@agent-board/runner"
 import * as Headless from "@agent-board/host-headless"
 import * as Herdr from "@agent-board/host-herdr"
@@ -60,6 +60,11 @@ export const init = Command.make(
     printFlag: Flag.String("print-flag").pipe(Flag.withDescription("Headless host: the flag before the prompt, default -p"), Flag.optional),
     logDir: Flag.String("log-dir").pipe(Flag.withDescription("Headless host: where session logs go"), Flag.optional),
     checkEvery: Flag.Finite("check-every").pipe(Flag.withDescription("Seconds between checks on a running session, default 15"), Flag.optional),
+    lease: Flag.Int("lease").pipe(Flag.withDescription("Seconds a claim lasts between renewals, 30 to 3600; default the board's"), Flag.optional),
+    sessionLimit: Flag.Finite("session-limit").pipe(
+      Flag.withDescription("Minutes a session may run before it is stopped and its task failed, default 120"),
+      Flag.optional,
+    ),
     force: Flag.Boolean("force").pipe(Flag.withDescription("Replace an existing settings file"), Flag.withDefault(false)),
     json,
   },
@@ -85,6 +90,8 @@ export const init = Command.make(
       defaultRoot: resolve(expandHome(o.root)),
       ...(Option.isSome(command) ? { commands: Object.fromEntries(agentRoles.map((r) => [r, command.value])) } : {}),
       ...(Option.isSome(o.checkEvery) ? { checkEvery: o.checkEvery.value } : {}),
+      ...(Option.isSome(o.lease) ? { lease: o.lease.value } : {}),
+      ...(Option.isSome(o.sessionLimit) ? { sessionLimit: o.sessionLimit.value } : {}),
       ...(Object.keys(headless).length > 0 ? { headless } : {}),
     }
     const settings = yield* decodeSettings(raw, path)
@@ -188,6 +195,11 @@ export const runner = Command.make(
     projects: list("projects", "Projects to serve, comma separated; default the settings file's"),
     host: Flag.Literals("host", HostName.literals).pipe(Flag.withDescription("Where sessions run; default the settings file's"), Flag.optional),
     max: Flag.Int("max").pipe(Flag.withDescription("Sessions at once; default the settings file's"), Flag.optional),
+    sessionLimit: Flag.Finite("session-limit").pipe(
+      Flag.withDescription("Minutes a session may run before it is stopped and its task failed; default the settings file's, else 120"),
+      Flag.optional,
+    ),
+    json: Flag.Boolean("json").pipe(Flag.withDescription("Log one JSON object per line"), Flag.withDefault(false)),
   },
   Effect.fn(function*(o) {
     const settings = yield* readSettings()
@@ -201,6 +213,10 @@ export const runner = Command.make(
     const projects = Option.match(o.projects, { onNone: () => settings.projects, onSome: split })
     const maxSessions = Option.getOrElse(o.max, () => settings.maxSessions)
     if (maxSessions < 1) return yield* new Usage({ message: "--max must be at least 1" })
+    const sessionLimit = Option.orElse(o.sessionLimit, () => Option.fromNullishOr(settings.sessionLimit))
+    if (Option.isSome(sessionLimit) && !(sessionLimit.value > 0)) {
+      return yield* new Usage({ message: "--session-limit must be above 0 minutes" })
+    }
     const slots = yield* Semaphore.make(maxSessions)
     const token = (role: Role) => {
       const t = settings.tokens[role]
@@ -214,6 +230,7 @@ export const runner = Command.make(
       maxSessions,
       slots,
       ...(settings.checkEvery !== undefined ? { checkEvery: `${settings.checkEvery * 1000} millis` as const } : {}),
+      ...(Option.isSome(sessionLimit) ? { sessionLimit: Duration.millis(sessionLimit.value * 60_000) } : {}),
       defaultRoot: settings.defaultRoot,
       ...(settings.commands !== undefined ? { commands: settings.commands } : {}),
       manual,
@@ -229,8 +246,12 @@ export const runner = Command.make(
         Effect.provide(Runner.layer({ ...config, roles: [role] })),
         Effect.provide(
           protocolLayer(
-            { url: settings.url, token: Redacted.value(token(role)) },
-            Caller.of({ role, machine: settings.machine, project: Option.none(), task: Option.none() }),
+            {
+              url: settings.url,
+              token: Redacted.value(token(role)),
+              ...(settings.lease !== undefined ? { lease: settings.lease } : {}),
+            },
+            { role, machine: settings.machine, project: Option.none(), task: Option.none() },
           ),
         ),
         Effect.annotateLogs({ serving: role }),
@@ -238,7 +259,7 @@ export const runner = Command.make(
     )
     yield* Effect.all(each, { concurrency: "unbounded", discard: true }).pipe(
       Effect.provide(host),
-      Effect.provide(Logger.layer([Logger.consoleLogFmt])),
+      Effect.provide(Logger.layer([o.json ? Logger.consoleJson : Logger.consoleLogFmt])),
     )
   }),
 ).pipe(Command.withDescription("Claim tasks for this machine's roles and start a session for each; runs until interrupted"))
