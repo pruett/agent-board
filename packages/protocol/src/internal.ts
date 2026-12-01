@@ -4,7 +4,7 @@
  */
 import { Effect, Option, Schema } from "effect"
 import { type Board, type BoardTask, type Labels, TaskId } from "./Board.ts"
-import { mainChannel, parentOf, projectChannel, type Role, Role as RoleSchema, workChannel } from "./chain.ts"
+import { channelAbove, mainChannel, parentOf, projectChannel, type Role, Role as RoleSchema, workChannel } from "./chain.ts"
 import { BoardError } from "./errors.ts"
 import { Task, TaskKind } from "./Read.ts"
 
@@ -148,8 +148,11 @@ export const failAndRaise = Effect.fnUntraced(function*(board: Board["Service"],
   yield* resultReply(board, id, "failed", reason)
   const parent = parentOf(failed.for)
   if (Option.isNone(parent)) return
+  // In the channel the failing role shares with its parent, where the parent looks; a question a
+  // lead held in the work channel is raised in p/<project>, not left where the orchestrator never looks.
+  const channel = channelAbove(failed.for, Option.getOrUndefined(failed.project)).pipe(Option.getOrElse(() => root.channel))
   yield* board.createTask({
-    channel: root.channel,
+    channel,
     text: `#${id} failed: ${summary(reason)}`,
     labels: taskLabels({
       for: parent.value,

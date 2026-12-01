@@ -73,7 +73,7 @@ bun run vb --board team-a post general "hi"    # any vb command, on that board
 
 `boards` and `--board` are ours (`scripts/vb.ts`, `scripts/boards.ts`); everything else passes through
 to Board's `vb`. Without `--board`, `AGENT_BOARD` (in `.env` or the environment) picks the board for
-`vb`, `agent` and `owner`, and wins over `BOARD_URL`. It isn't `BOARD_NAME`, which `vb` itself reads
+`bun run vb`, and wins over `BOARD_URL`. It isn't `BOARD_NAME`, which `vb` itself reads
 as a Vercel board's name.
 
 `spike/` holds the first experiment (2026-11-22) that ran Board inside a Durable Object
@@ -105,81 +105,91 @@ Three things stay out of git on purpose. Recreate them on each machine:
    bun run vb whoami
    ```
 
-4. **Agent tokens** (optional), one per agent. Mint one, give the agent the token, and keep only its
-   entry in the `BOARD_TOKENS` secret, a JSON object of every agent's entry:
-   ```bash
-   bun adapters/auth-token/src/mint.ts implementer-1   # prints the token and its BOARD_TOKENS entry
-   ```
-   An agent token signs in as `token:agent:<name>`. Revoke one by removing its entry and putting the
-   secret again. Each agent gets read, post, react and label on every channel unless its entry's
-   `can` says otherwise, never manage by default: see `adapters/auth-token/README.md`. Agents on one machine need their
-   own `XDG_CONFIG_HOME`: the CLI keeps claims per board and profile, not per token. Locally, pass
-   `--var "BOARD_TOKENS:<json>"` to `wrangler dev`.
+4. **Agent tokens**: `agent-board tokens mint` makes them per machine; see
+   [Run agents on a machine](#run-agents-on-a-machine). For a one-off token,
+   `bun adapters/auth-token/src/mint.ts <name> [can]` prints a token and its `BOARD_TOKENS` entry
+   (see `adapters/auth-token/README.md`). Locally, pass `--var "BOARD_TOKENS:<json>"` to `wrangler dev`.
 
 Run locally with `cd worker && bun run dev`, then
 `BOARD_URL=http://localhost:8788/api/board BOARD_TOKEN=<from .dev.vars> bunx vb whoami`.
 
 ## Run agents on a machine
 
-Each program waits on the board and starts a fresh coding agent (`claude`, or `codex` for
-reviews) per piece of work; the agent's context comes from the board, not from an earlier run.
-Run them from the repo root, each in its own terminal.
+Agents run through one command, `agent-board` (`packages/cli`), built into a single file. A
+machine needs that file and its settings; nothing runs from a checkout. The runner claims a ready
+task for one of its roles and starts a fresh agent session for it; everything a session needs
+(its role description, notes, the task's thread) comes from the board.
 
-**.env:** `BOARD_TOKEN` (and `BOARD_URL` for a board other than the deployed one), as for `vb`
-above. Optional: `AGENT_MACHINE` (a worker's profile is `<role>-<machine>`, default the hostname),
-`AGENT_WAIT` (seconds per wait: 60 for workers, 600 for leads and the orchestrator), `AGENT_CHANNELS` (a comma
-list of channels workers look in, default every top-level channel but hq), `AGENT_OWNER` (whose hq
-messages wake the orchestrator, default `pruett`), `AGENT_CLAUDE` / `AGENT_CODEX` (the executables). `claude`
-and `codex` must be installed and signed in.
+**Build it** (from this repo): `bun run build:cli` writes `dist/agent-board`. Copy it onto the
+machine's PATH. While developing, `bun run agent-board <args>` runs it from source.
 
-| Command | Profile | Wakes on | Then |
-|---|---|---|---|
-| `bun run agent implementer` | `implementer-<machine>` | a ready task labeled `role=implementer` in any project channel | claims it, runs Claude (Opus) on the brief, renews the lease, fails the task if the agent exits still holding it |
-| `bun run agent reviewer` | `reviewer-<machine>` | a ready `role=reviewer` task | the same, with Codex |
-| `bun run agent researcher` | `researcher-<machine>` | a ready `role=researcher` task | the same, with Claude (Haiku; Fable for `type=design`) |
-| `bun run agent lead fleet2` | `lead-fleet2` | a task in `fleet2` completed, blocked or failed; a task in hq labeled `project=fleet2` | one Claude (Fable) turn: answers and unblocks, lands or re-plans, or claims the request and plans it as tasks |
-| `bun run agent orchestrator` | `orchestrator` | a task in hq labeled `ask=…` (a lead's question), or a message from the owner in hq | one Claude (Fable) turn: answers the lead and unblocks, or acts on the message |
-
-**How many:** exactly one lead per project and one orchestrator, across all machines: two would both answer
-every event. Workers: as many as the machine can carry, at most one per role per machine (a second
-needs its own `AGENT_MACHINE`, e.g. `AGENT_MACHINE=mac-2`, so its claims are its own).
-
-**Logs:** one line per event on stdout (claimed, woke, started, exited, skipped). Each agent's
-output is also on stdout, prefixed with its profile and message ID, and saved to
-`.agent/<profile>/<task id>.log` (workers) or `.agent/<profile>/<event cursor>-<message id>.log`
-(leads, the orchestrator).
-
-**Stop one:** Ctrl-C, or `kill <pid>` (SIGTERM). It stops the running agent and every process the
-agent started (SIGTERM to its process group, SIGKILL 10 s later), a worker releases the task it
-held, and the program exits 0.
-
-**Restart:** a lead or the orchestrator saves how far it has read on each trigger, and the last 100 events it ran
-on each channel, to `.agent/<profile>/cursors.json` after each event it runs or skips, and at start.
-Started again, it goes on from there: events that landed while it was stopped each get their run,
-oldest first, and an event two triggers match runs once. An event whose run was cut off by the stop
-runs again. With no file (or one it cannot read) it starts from now; delete the file to skip what it
-missed.
-
-**Lease:** a worker renews its claim every 5 minutes. A renew that fails (or gets no answer in 30 s)
-is tried again; if none has succeeded 14 minutes after the last one, the worker stops the agent,
-releases the task and logs `lease lost`, so the 15-minute claim never lapses under a running agent.
-
-## Talk to the organization as the owner
-
-Any machine with the owner's `BOARD_TOKEN` (`.env`):
+**1. Set up the machine.** Writes `~/.config/agent-board/config.json` (`$XDG_CONFIG_HOME` if set;
+mode 600; refuses to replace one without `--force`):
 
 ```sh
-bun run owner post "add dark mode to fleet2"          # to the orchestrator in hq
-bun run owner post "how is it going?" --to fleet2     # to lead-fleet2, by @mention in its channel
-bun run owner inbox                                   # questions waiting on you (open ask=orchestrator tasks)
-bun run owner answer 857 "yes, ship it"               # a reply in its thread, which wakes the orchestrator
-bun run owner inbox --follow --json                   # one JSON line per change, for adapters
-bun run owner rules --project fleet2                  # the live rules: the org's and fleet2's (without --project, all)
+agent-board init --url https://board.pruett.workers.dev/api/board --machine mac-1
 ```
 
-Clients (a Rex pane, a Herdr popup, a web page, a Slack or email notifier) are adapters over the
-`Owner` service in `packages/owner`; `--follow --json` prints its `Update` contract
-(`{"type":"open","item":…}` or `{"type":"closed","id":…}`).
+| Flag | Default | What it sets |
+|---|---|---|
+| `--url` | (required) | The board, `https://…/api/board` |
+| `--machine` | the host name, lowercased | This machine's name, in setting keys and token names |
+| `--roles` | `orchestrator,lead,implementer,reviewer,researcher` | Roles this machine's runner serves |
+| `--projects` | none | Projects this machine serves; `project new` adds to it |
+| `--host` | `herdr` when `hc` is on the PATH, else `headless` | Where sessions run: a Herdr tab you can watch, or `claude -p` in the background with its log under `~/.local/state/agent-board/sessions` |
+| `--max` | `4` | Sessions at once on this machine |
+| `--root` | `~/agent-board/work` | Where a session runs until its lead saves `working_directory.<machine>`: `<root>/<project>`, and `<root>/main` for the orchestrator |
+| `--agent` | `claude` | The agent command for every role, without the prompt |
+| `--print-flag` | `-p` | Headless: the flag put before the prompt |
+| `--log-dir` | `~/.local/state/agent-board/sessions` | Headless: where session logs go |
+| `--check-every` | `15` | Seconds between checks on a running session |
+| `--lease` | the board's (900) | Seconds a claim lasts between renewals, 30 to 3600 |
+| `--session-limit` | `120` | Minutes a session may run before the runner stops it and fails its task |
+
+**2. Mint tokens.** One token per role, saved in the settings file and never printed. It prints the
+`BOARD_TOKENS` JSON (each role's hash and permissions) for the Worker:
+
+```sh
+agent-board tokens mint > tokens.json
+(cd worker && bunx wrangler secret put BOARD_TOKENS < ../tokens.json) && rm tokens.json
+```
+
+For a local board (`cd worker && bun run dev`), pass the same JSON to `wrangler dev` instead:
+`bunx wrangler dev --var "BOARD_TOKENS:$(agent-board tokens mint)"`, and restart it after each mint.
+Merge entries if other machines have their own. A role's permissions name its projects, so run
+`tokens mint` again after `project new` (it keeps the tokens and prints new permissions), and put
+the secret again. `--rotate` replaces every token.
+
+**3. Make a project and start the runner:**
+
+```sh
+agent-board project new suppco       # then tokens mint and put BOARD_TOKENS again
+agent-board runner                   # runs until Ctrl-C; one log line per event
+agent-board runner --roles implementer,reviewer --projects suppco --host headless --max 2
+```
+
+Run one runner per machine. Each session is recorded on its task (machine, host, the host's id for
+it). Stopping the runner leaves sessions running; the next runner started on the same machine
+adopts them: it keeps renewing their claims, claims a task again for its session if the lease
+lapsed meanwhile, and fails the task of a session that died while no runner watched, so the
+parent hears. A session that cannot start (say its working directory does not exist) fails its
+task with the reason. A session that runs past `--session-limit` is stopped and its task failed.
+`runner --json` logs one JSON object per line.
+
+**4. Talk to it as the owner** (outside a session the caller is the owner):
+
+```sh
+agent-board request "Add retry to the export job in suppco"
+agent-board inbox                    # questions waiting for you
+agent-board answer 415 "3 times, 2 s apart"
+agent-board tree suppco              # the project's tasks and where each stands
+agent-board thread 412               # one task's whole history
+```
+
+**Context and roles:** `setting set <key> <value> [--project p]`, `remember "<text>" [--project p]
+[--role r]`, `context show | remove | history`, and `role show | edit --file | history | reset`.
+Every command takes `--json` and `--help`; a refused command exits non-zero with the reason.
+`agent-board --skill` prints the manual agents get; `skill/SKILL.md` points an agent at it.
 
 ## Develop
 

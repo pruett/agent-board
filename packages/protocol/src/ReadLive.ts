@@ -38,7 +38,8 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
     /**
      * The task and its thread, oldest first. The result is the full text its labelled result reply
      * holds (VB keeps a summary when it is long). A question this task waits on through needs (an
-     * ask passed up the chain) shows here too, with its answer, so the next session sees it.
+     * ask passed up the chain) shows here too: the question and its answer, in full, and nothing
+     * else from that thread, so no line points at a task further up that the reader cannot open.
      */
     const thread = Effect.fn("Read.thread")(function*(id: TaskId) {
       const root = yield* board.task(id)
@@ -47,7 +48,13 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
       const asked = yield* Effect.forEach(root.needs, (need) =>
         board.task(need).pipe(
           Effect.flatMap((t) => toTask("thread", t)),
-          Effect.flatMap((t) => (t.kind === "ask" ? board.thread(need).pipe(Effect.map((th) => [th.root, ...th.replies])) : Effect.succeed([]))),
+          Effect.flatMap((t) =>
+            t.kind === "ask"
+              ? board.thread(need).pipe(
+                Effect.map((th) => [th.root, ...th.replies.filter((m) => m.labels[label.result] !== undefined)]),
+              )
+              : Effect.succeed([])
+          ),
           Effect.orElseSucceed(() => []),
         ))
       const messages = [found.root, ...found.replies, ...asked.flat()]

@@ -1,18 +1,37 @@
 /**
  * The runner: the one long-running process per machine. It claims a ready task for one of its
  * roles, builds the prompt, asks a host to start a session, supervises it until the board says the
- * task is no longer held, and closes it out. It keeps no state of its own; the board holds it all.
+ * task is no longer held, and closes it out. It keeps no state of its own: each session is recorded
+ * on its task, so a runner started later picks up the sessions an earlier one left running.
  */
-import { Cause, Context, Data, Duration, Effect, FiberSet, Layer, Option, Redacted, Result, Schedule, Semaphore } from "effect"
+import {
+  Cause,
+  Clock,
+  Context,
+  Data,
+  Duration,
+  Effect,
+  FiberSet,
+  Layer,
+  Option,
+  Redacted,
+  Ref,
+  Result,
+  Schedule,
+  Semaphore,
+} from "effect"
 import {
   type BoardError,
   type Claim,
   Claims,
   Entries,
+  type Orphan,
   Read,
+  RecordedSession,
   type Role,
+  type TaskId,
 } from "@agent-board/protocol"
-import { Host, type HostError, type SessionHandle, SessionSpec } from "./Host.ts"
+import { Host, type HostError, SessionHandle, SessionSpec } from "./Host.ts"
 import { buildPrompt } from "./prompt.ts"
 import { agentCommand, sessionEnv, sessionName, workingDirectory } from "./session.ts"
 
@@ -26,8 +45,15 @@ export interface RunnerConfig {
   readonly projects?: ReadonlyArray<string>
   /** How many sessions may run at once. Default 4. */
   readonly maxSessions?: number
+  /**
+   * The session slots, when several runners on one machine share the limit (one runner per role,
+   * each claiming with its role's token). Made from `maxSessions` when absent.
+   */
+  readonly slots?: Semaphore.Semaphore
   /** How often to check a running session. Default 15 seconds. */
   readonly checkEvery?: Duration.Input
+  /** How long a session may run before it is stopped and its task failed. Default 120 minutes. */
+  readonly sessionLimit?: Duration.Input
   /** Where a project with no `working_directory.<machine>` runs: `<defaultRoot>/<project>`. */
   readonly defaultRoot: string
   /** The agent command per role, without the prompt. Default `["claude"]`. */
@@ -60,6 +86,9 @@ const backoff = Schedule.min([Schedule.exponential("1 second"), Schedule.spaced(
 /** How long to wait before asking again when no task was ready. */
 const idle = Duration.seconds(1)
 
+/** The default session time limit. */
+const defaultLimit = Duration.minutes(120)
+
 /** Replaces each secret in a text, so nothing the runner logs or posts can carry it. */
 type Redact = (text: string) => string
 
@@ -72,19 +101,29 @@ const taskLog = (claim: Claim) => ({
   project: Option.getOrElse(claim.task.project, () => "-"),
 })
 
-/**
- * `Claims.next` with the served projects. The protocol is gaining this optional argument; until
- * this branch has it, the call goes through this wider signature.
- */
-type NextWithProjects = (
-  roles: ReadonlyArray<Role>,
-  options?: { readonly projects?: ReadonlyArray<string> },
-) => Effect.Effect<Option.Option<Claim>, BoardError>
+/** "45 seconds", "3 minutes", "2.5 hours". */
+const spoken = (ms: number): string =>
+  ms < 120_000
+    ? `${Math.round(ms / 1000)} seconds`
+    : ms < 2 * 3_600_000
+    ? `${Math.round(ms / 60_000)} minutes`
+    : `${Math.round(ms / 360_000) / 10} hours`
 
-/** Wait for a ready task for these roles (and projects, when limited). None means try again after a pause. */
-const claimNext = (config: RunnerConfig) =>
-  Claims.use((claims) =>
-    (claims.next as NextWithProjects)(config.roles, config.projects === undefined ? undefined : { projects: config.projects })
+/** The tasks this runner supervises now; the claim loop leaves them alone. */
+type Supervising = Set<TaskId>
+
+/**
+ * Wait for a ready task for these roles (and projects, when limited), other than those this runner
+ * already supervises. None means try again after a pause.
+ */
+const claimNext = (config: RunnerConfig, supervising: Supervising) =>
+  Effect.suspend(() =>
+    Claims.use((claims) =>
+      claims.next(config.roles, {
+        ...(config.projects === undefined ? {} : { projects: config.projects }),
+        exclude: [...supervising],
+      })
+    )
   ).pipe(
     Effect.tapError((e) => Effect.logWarning("claim failed", { reason: e.reason })),
     Effect.flatMap(Effect.fromOption),
@@ -93,34 +132,92 @@ const claimNext = (config: RunnerConfig) =>
   )
 
 /**
- * Watch one session until its task is no longer held by this claim, renewing the lease meanwhile.
- * Each check reads the host first and the board second, so a task that closes while the host is
- * being asked is seen as closed: never failed, never renewed.
+ * Watch one session until its task is no longer held, renewing the lease meanwhile. Each check
+ * reads the host first and the board second, so a task that closes while the host is being asked
+ * is seen as closed: never failed, never renewed.
+ *
+ * - The task closed or was handed on (done, ask, wait, fail): stop the session.
+ * - The session exited still holding the task: fail it, so the parent hears.
+ * - The session ran past the time limit: stop it and fail the task, saying how long it ran.
+ * - The lease lapsed while the session still runs: claim the task again and carry on, so it never
+ *   runs twice. (The claim loop leaves a supervised task alone, so only this can win it back here.)
  */
-const supervise = (claim: Claim, handle: SessionHandle, checkEvery: Duration.Input, redact: Redact) =>
+const supervise = (
+  supervising: Supervising,
+  first: Claim,
+  handle: SessionHandle,
+  startedAt: number,
+  config: RunnerConfig,
+  redact: Redact,
+) =>
   Effect.gen(function*() {
     const claims = yield* Claims
     const host = yield* Host
+    const current = yield* Ref.make(first)
+    const limit = Duration.toMillis(Duration.fromInputUnsafe(config.sessionLimit ?? defaultLimit))
+    supervising.add(first.task.id)
+
+    const stop = (state: string) =>
+      host.stop(handle).pipe(
+        Effect.catchTag("HostError", (e) => Effect.logWarning("stop failed", { reason: redact(e.reason) })),
+        Effect.andThen(Effect.logInfo("stopped").pipe(Effect.annotateLogs({ state }))),
+      )
 
     /** One check: true when the task is closed out and supervision ends. */
     const check = Effect.gen(function*() {
+      const claim = yield* Ref.get(current)
       const status = yield* Effect.result(host.status(handle))
       const now = yield* claims.state(claim)
+      const running = Result.isSuccess(status) && status.success._tag === "Running"
+      /** Claim the task again for this session; false when someone else got it first. */
+      const reclaim = Effect.gen(function*() {
+        const won = yield* Effect.result(claims.reclaim(claim.task))
+        if (Result.isFailure(won)) return false
+        yield* Ref.set(current, won.success)
+        yield* Effect.logInfo("reclaimed")
+        return true
+      })
       if (!now.held) {
-        yield* host.stop(handle).pipe(
-          Effect.catchTag("HostError", (e) => Effect.logWarning("stop failed", { reason: redact(e.reason) })),
-        )
-        yield* Effect.logInfo("stopped").pipe(Effect.annotateLogs({ state: now.state }))
+        if (now.lapsed && running && (yield* reclaim)) return false
+        yield* stop(now.state)
         return true
       }
       if (Result.isFailure(status)) return yield* status.failure
+      /**
+       * Fail the task so its parent hears. A claim that lapsed meanwhile is claimed again first;
+       * when someone else holds the task by then, it is theirs and nothing is failed.
+       */
+      const failTask = (reason: string) =>
+        Effect.gen(function*() {
+          const failed = yield* Effect.result(claims.fail(claim, reason))
+          if (Result.isFailure(failed)) {
+            if (failed.failure.code !== "claim_not_held" && failed.failure.code !== "claim_lost") return yield* failed.failure
+            if (!(yield* reclaim)) return
+            yield* claims.fail(yield* Ref.get(current), reason)
+          }
+          yield* Effect.logWarning("failed").pipe(Effect.annotateLogs({ reason }))
+        })
       if (status.success._tag === "Exited") {
-        const reason = `session exited with code ${status.success.code} while still holding the task`
-        yield* claims.fail(claim, reason)
-        yield* Effect.logWarning("failed").pipe(Effect.annotateLogs({ reason }))
+        yield* failTask(`session exited with code ${status.success.code} while still holding the task`)
         return true
       }
-      yield* claims.renew(claim)
+      const ran = (yield* Clock.currentTimeMillis) - startedAt
+      if (ran > limit) {
+        const reason = `session stopped after running ${spoken(ran)}, past the limit of ${spoken(limit)}`
+        yield* host.stop(handle).pipe(
+          Effect.catchTag("HostError", (e) => Effect.logWarning("stop failed", { reason: redact(e.reason) })),
+        )
+        yield* failTask(reason)
+        return true
+      }
+      // The board keeps a lapsed claim as claimed until someone acts; renewing it says so.
+      const renewed = yield* Effect.result(claims.renew(claim))
+      if (Result.isFailure(renewed)) {
+        if (renewed.failure.code !== "claim_lost") return yield* renewed.failure
+        if (yield* reclaim) return false
+        yield* stop("claimed elsewhere")
+        return true
+      }
       return false
     })
 
@@ -128,11 +225,12 @@ const supervise = (claim: Claim, handle: SessionHandle, checkEvery: Duration.Inp
       Effect.tapError((e) => Effect.logWarning("check failed", { reason: redact(reasonOf(e)) })),
       Effect.retry(backoff),
       Effect.orDie, // the backoff never ends
-      Effect.repeat({ schedule: Schedule.spaced(checkEvery), until: (closed) => closed }),
+      Effect.repeat({ schedule: Schedule.spaced(config.checkEvery ?? Duration.seconds(15)), until: (closed) => closed }),
     )
   }).pipe(
+    Effect.ensuring(Effect.sync(() => supervising.delete(first.task.id))),
     Effect.catchCause((cause) => Effect.logError("supervision ended unexpectedly", redact(Cause.pretty(cause)))),
-    Effect.annotateLogs({ ...taskLog(claim), host: handle.host, where: redact(handle.where) }),
+    Effect.annotateLogs({ ...taskLog(first), host: handle.host, where: redact(handle.where) }),
   )
 
 /** The secret values of a session's environment: its token and the board URL. */
@@ -147,8 +245,12 @@ const secretsOf = (config: RunnerConfig, role: Role): ReadonlyArray<string> => {
 const redactor = (secrets: ReadonlyArray<string>): Redact => (text) =>
   secrets.reduce((out, secret) => out.split(secret).join("[redacted]"), text)
 
-/** Build the spec, start the session and post the start line; returns the supervision. */
-const prepare = (config: RunnerConfig, claim: Claim, redact: Redact) =>
+/**
+ * Build the spec, start the session, record it and post the start line; returns the supervision.
+ * A host that cannot start the session (a missing working directory, say) fails the task with the
+ * reason, so its parent hears and the runner goes on to other tasks.
+ */
+const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, redact: Redact) =>
   Effect.gen(function*() {
     const task = claim.task
     if (Option.isSome(task.project) && config.projects !== undefined && !config.projects.includes(task.project.value)) {
@@ -176,33 +278,55 @@ const prepare = (config: RunnerConfig, claim: Claim, redact: Redact) =>
         token: Redacted.value(config.token(task.for)),
       }),
     })
-    const handle = yield* Host.use((h) => h.start(spec))
+    const started = yield* Host.use((h) => h.start(spec)).pipe(Effect.result)
+    if (Result.isFailure(started)) {
+      const reason = redact(`could not start a session: ${started.failure.reason}`)
+      yield* Claims.use((claims) => claims.fail(claim, reason))
+      yield* Effect.logWarning("failed").pipe(Effect.annotateLogs({ reason }))
+      return Effect.void
+    }
+    const handle = started.success
+    const startedAt = yield* Clock.currentTimeMillis
 
     const where = redact(
-      [config.machine, handle.host, handle.where, ...(dir.isDefault ? [`default directory ${dir.path}`] : [])].join(" · "),
+      [handle.host, handle.where, ...(dir.isDefault ? [`default directory ${dir.path}`] : [])].join(" · "),
     )
+    const record = new RecordedSession({
+      machine: config.machine,
+      host: handle.host,
+      id: handle.id,
+      where: redact(handle.where),
+      startedAt,
+    })
     // One attempt only: a start line that committed but lost its reply must not be posted twice.
-    yield* Claims.use((claims) => claims.started(claim, where)).pipe(
+    yield* Claims.use((claims) => claims.started(claim, where, record)).pipe(
       Effect.catchTag("BoardError", (e) => Effect.logWarning("start line not posted", { reason: redact(e.reason) })),
     )
     yield* Effect.logInfo("started").pipe(Effect.annotateLogs({ where }))
-    return supervise(claim, handle, config.checkEvery ?? Duration.seconds(15), redact)
+    return supervise(supervising, claim, handle, startedAt, config, redact)
   })
 
 /**
- * Claim one task and start its session. Returns the effect that supervises it. Any failure or
- * defect after the claim and before supervision releases the claim, so another machine can take
- * it, and ends in `StartFailed` so the runner backs off and carries on. Interruption (shutdown)
- * releases nothing; the lease lapses.
+ * Claim one task and start its session. Returns the effect that supervises it. Any failure or defect after the claim and before supervision releases the claim, so another machine
+ * can take it, and ends in `StartFailed` so the runner backs off and carries on. Interruption
+ * (shutdown) releases nothing; the lease lapses.
  */
-const launch = (config: RunnerConfig) =>
+const launch = (config: RunnerConfig, supervising: Supervising, slots: Semaphore.Semaphore) =>
   Effect.gen(function*() {
-    const claim = yield* claimNext(config)
+    const claim = yield* claimNext(config, supervising)
     const log = Effect.annotateLogs(taskLog(claim))
     const redact = redactor(secretsOf(config, claim.task.for))
+    // The slot is taken only now, so a runner waiting for work never holds one. Another runner on
+    // this machine may have taken the last one meanwhile: give the task back for later.
+    if (!(yield* slots.takeIfAvailable(1))) {
+      yield* Claims.use((claims) => claims.release(claim)).pipe(Effect.ignore)
+      yield* Effect.logInfo("released: no session slot free").pipe(log)
+      return Option.none()
+    }
     yield* Effect.logInfo("claimed").pipe(log)
 
-    return yield* prepare(config, claim, redact).pipe(
+    const supervision = yield* prepare(config, supervising, claim, redact).pipe(
+      Effect.onError(() => slots.release(1)),
       Effect.catchCause((cause): Effect.Effect<never, StartFailed, Claims> => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
         const failure = Cause.findErrorOption(cause)
@@ -216,33 +340,83 @@ const launch = (config: RunnerConfig) =>
       }),
       log,
     )
+    return Option.some(supervision)
   })
 
 /**
- * Run until interrupted: claim ready tasks for the configured roles, up to `maxSessions` at once,
- * and supervise each session independently; one failing never stops the others. A failure to
- * claim or to start a session backs off before claiming again.
+ * Pick up the sessions an earlier runner on this machine left: each task still claimed under the
+ * claim its session started with is supervised again (renewed, stopped when it closes, failed if
+ * the session died); a task whose lease lapsed while its session still runs is claimed again for
+ * it. A session the host cannot read, or one that ended on a task already free again, is left alone.
+ */
+const adoptOrphans = (config: RunnerConfig, supervising: Supervising, slots: Semaphore.Semaphore, sessions: FiberSet.FiberSet<void, never>) =>
+  Effect.gen(function*() {
+    const claims = yield* Claims
+    const host = yield* Host
+    const orphans = yield* claims.orphans(config.roles, config.projects === undefined ? {} : { projects: config.projects }).pipe(
+      Effect.tapError((e) => Effect.logWarning("could not look for running sessions", { reason: e.reason })),
+      Effect.orElseSucceed((): ReadonlyArray<Orphan> => []),
+    )
+    for (const orphan of orphans) {
+      const redact = redactor(secretsOf(config, orphan.task.for))
+      const handle = new SessionHandle({ host: orphan.session.host, id: orphan.session.id, where: orphan.session.where })
+      const log = Effect.annotateLogs({
+        task: orphan.task.id,
+        role: orphan.task.for,
+        project: Option.getOrElse(orphan.task.project, () => "-"),
+      })
+      const status = yield* Effect.result(host.status(handle))
+      if (Result.isFailure(status)) {
+        yield* Effect.logWarning("not adopted", { reason: redact(status.failure.reason) }).pipe(log)
+        continue
+      }
+      let claim: Claim
+      if (Option.isSome(orphan.claim)) {
+        claim = orphan.claim.value
+      } else {
+        if (status.success._tag !== "Running") continue
+        const won = yield* Effect.result(claims.reclaim(orphan.task))
+        if (Result.isFailure(won)) continue
+        claim = won.success
+      }
+      yield* slots.take(1)
+      yield* Effect.logInfo("adopted").pipe(log)
+      yield* FiberSet.run(
+        sessions,
+        supervise(supervising, claim, handle, orphan.session.startedAt, config, redact).pipe(Effect.ensuring(slots.release(1))),
+      )
+    }
+  })
+
+/**
+ * Run until interrupted: pick up this machine's sessions left by an earlier runner, then claim
+ * ready tasks for the configured roles, up to `maxSessions` at once, and supervise each session
+ * independently; one failing never stops the others. A failure to claim or to start a session
+ * backs off before claiming again.
  *
  * Shutdown: interrupting `run` stops claiming and stops supervising, nothing more. Sessions keep
- * running and no task is failed or released; each lease simply lapses, and the board makes the
- * task ready again for any runner. That keeps restarts safe: nothing local is lost.
+ * running and no task is failed or released; the next runner on this machine adopts them, and a
+ * lease that lapses meanwhile is claimed again for the same session.
  */
 export const run: Effect.Effect<never, never, Runner | Claims | Read | Entries | Host> = Effect.gen(function*() {
   const config = yield* Runner
-  const slots = yield* Semaphore.make(config.maxSessions ?? 4)
+  const slots = config.slots ?? (yield* Semaphore.make(config.maxSessions ?? 4))
   const sessions = yield* FiberSet.make<void, never>()
+  const supervising: Supervising = new Set()
   yield* Effect.logInfo("runner started").pipe(
     Effect.annotateLogs({ machine: config.machine, roles: config.roles.join(",") }),
   )
+  yield* adoptOrphans(config, supervising, slots, sessions)
 
   const next = Effect.gen(function*() {
-    yield* slots.take(1)
-    const supervision = yield* launch(config).pipe(
+    // Wait until a session slot is free, without holding it while no task is ready.
+    yield* slots.take(1).pipe(Effect.andThen(slots.release(1)))
+    const supervision = yield* launch(config, supervising, slots).pipe(
       Effect.retry(backoff),
       Effect.orDie, // the backoff never ends
-      Effect.onError(() => slots.release(1)),
     )
-    yield* FiberSet.run(sessions, supervision.pipe(Effect.ensuring(slots.release(1))))
+    if (Option.isNone(supervision)) return yield* Effect.sleep(idle)
+    yield* FiberSet.run(sessions, supervision.value.pipe(Effect.ensuring(slots.release(1))))
   })
 
   return yield* Effect.forever(next).pipe(Effect.annotateLogs({ machine: config.machine }))

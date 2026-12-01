@@ -1,0 +1,51 @@
+/** The reading verbs: inbox, tree, thread. Read only, open to every role. */
+import { Console, DateTime, Effect, Option, Schema } from "effect"
+import { Argument, Command } from "effect/cli"
+import { Read, TaskId, type TaskTree, Thread } from "@agent-board/protocol"
+import { refused } from "../errors.ts"
+import { json, printJson, taskJson, taskLine, treeJson } from "../io.ts"
+import { asCaller } from "../who.ts"
+
+const threadCodec = Schema.toCodecJson(Thread)
+
+export const inbox = Command.make(
+  "inbox",
+  { json },
+  Effect.fn(function*({ json }) {
+    const tasks = yield* asCaller(() => Read.use((r) => r.inbox()).pipe(Effect.mapError(refused)))
+    if (json) return yield* printJson(tasks.map(taskJson))
+    if (tasks.length === 0) return yield* Console.log("nothing waits for you")
+    for (const t of tasks) yield* Console.log(taskLine(t))
+  }),
+).pipe(Command.withDescription("The ready tasks addressed to your role"))
+
+const treeLines = (trees: ReadonlyArray<TaskTree>, depth = 0): ReadonlyArray<string> =>
+  trees.flatMap((t) => [`${"  ".repeat(depth)}${taskLine(t.task)}`, ...treeLines(t.children, depth + 1)])
+
+export const tree = Command.make(
+  "tree",
+  { project: Argument.String("project").pipe(Argument.withDescription("The project")), json },
+  Effect.fn(function*({ project, json }) {
+    const trees = yield* asCaller(() => Read.use((r) => r.tree(project)).pipe(Effect.mapError(refused)))
+    if (json) return yield* printJson(trees.map(treeJson))
+    if (trees.length === 0) return yield* Console.log(`no tasks in ${project}`)
+    for (const line of treeLines(trees)) yield* Console.log(line)
+  }),
+).pipe(Command.withDescription("A project's tasks as a tree: who assigned what, and where each stands"))
+
+export const thread = Command.make(
+  "thread",
+  { id: Argument.String("id").pipe(Argument.withDescription("The task id"), Argument.withSchema(TaskId)), json },
+  Effect.fn(function*({ id, json }) {
+    const found = yield* asCaller(() => Read.use((r) => r.thread(id)).pipe(Effect.mapError(refused)))
+    if (json) return yield* printJson(Schema.encodeSync(threadCodec)(found))
+    const t = found.task
+    yield* Console.log(taskLine(t))
+    if (Option.isSome(t.result)) yield* Console.log(`result: ${t.result.value}`)
+    for (const m of found.messages) {
+      yield* Console.log(`\n${m.from} · ${DateTime.formatIso(m.at)}\n${m.text.trim()}`)
+    }
+  }),
+).pipe(Command.withDescription("One task and its whole thread, oldest first"))
+
+export const readCommands = [inbox, tree, thread] as const

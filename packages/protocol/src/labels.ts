@@ -25,4 +25,16 @@ export const label = {
   result: "ab.result",
   /** Task root: the claim that holds it now, as `<epoch>.<nonce>`; the secret is derived from the token and the nonce. */
   claim: "ab.claim",
+  /** Task root: the machine whose runner started the session working on it. */
+  sessionMachine: "ab.session.machine",
+  /** Task root: the host that runs that session (`headless`, `herdr`). */
+  sessionHost: "ab.session.host",
+  /** Task root: the host's own id for the session. */
+  sessionId: "ab.session.id",
+  /** Task root: where the session runs, as the host describes it (a tab, a process and its log). */
+  sessionWhere: "ab.session.where",
+  /** Task root: when the session started, in milliseconds since the epoch. */
+  sessionAt: "ab.session.at",
+  /** Task root: the claim (`<epoch>.<nonce>`) the session works under; the record is current only while it matches `ab.claim`. */
+  sessionClaim: "ab.session.claim",
 } as const

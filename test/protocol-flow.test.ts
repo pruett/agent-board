@@ -11,6 +11,7 @@ import {
   Claims,
   NotAllowed,
   Read,
+  RecordedSession,
   type Role,
   Talk,
   type TaskId,
@@ -236,7 +237,8 @@ describe("claims", () => {
 
     const c2 = await claimed("implementer")
     const before = (await as("implementer", Read.use((r) => r.thread(impl.id)))).messages.length
-    await as("implementer", Claims.use((x) => x.started(c2, `Herdr tab "suppco-${impl.id}-implementer"`)))
+    const session = new RecordedSession({ machine: "mac-1", host: "herdr", id: "t7", where: "tab", startedAt: 1 })
+    await as("implementer", Claims.use((x) => x.started(c2, `Herdr tab "suppco-${impl.id}-implementer"`, session)))
     const after = await as("implementer", Read.use((r) => r.thread(impl.id)))
     expect(after.messages.length).toBe(before + 1)
     expect(after.messages.at(-1)?.text).toBe(`started · mac-1 · Herdr tab "suppco-${impl.id}-implementer"`)

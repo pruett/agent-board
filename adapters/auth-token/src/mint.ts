@@ -12,7 +12,7 @@ import { agentScope, sha256Hex } from "./index.ts"
 
 const [name, canJson] = process.argv.slice(2)
 if (!name || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) {
-  console.error(`usage: bun adapters/auth-token/src/mint.ts <name> ['{"fleet2/": ["read","post","react","label","manage"]}']`)
+  console.error(`usage: bun adapters/auth-token/src/mint.ts <name> ['{"p/suppco/": ["read","post","react","label","manage"]}']`)
   console.error("  name: lowercase letters, digits, -   can: optional; default read, post, react, label on every channel")
   process.exit(2)
 }

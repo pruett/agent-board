@@ -3,11 +3,11 @@
  * no real processes.
  */
 import { describe, expect, test } from "bun:test"
-import { Effect, Fiber, Layer, Option } from "effect"
+import { Effect, Fiber, Layer, Option, Semaphore } from "effect"
 import { TestClock } from "effect/testing"
-import { BoardError } from "@agent-board/protocol"
-import { HostError, run, type RunnerConfig } from "@agent-board/runner"
-import { captureLogs, FakeBoard, FakeHost, layers, makeTask, note, type Overrides } from "./support/runner/fakes.ts"
+import { BoardError, Orphan, RecordedSession } from "@agent-board/protocol"
+import { HostError, run, Runner, type RunnerConfig } from "@agent-board/runner"
+import { baseConfig, captureLogs, FakeBoard, FakeHost, layers, makeTask, note, type Overrides } from "./support/runner/fakes.ts"
 
 /** Start the runner, run the body, then interrupt the runner. Returns the captured log lines. */
 const withRunner = async (
@@ -66,7 +66,7 @@ describe("runner: one task", () => {
     expect(spec.prompt).not.toContain("Only for reviewers.")
     expect(spec.prompt).not.toContain("DEFAULT implementer")
 
-    expect(board.calls.started).toEqual([{ task: "412", where: `mac-1 · fake · fake tab "suppco-412-implementer"` }])
+    expect(board.calls.started).toEqual([{ task: "412", where: `fake · fake tab "suppco-412-implementer"` }])
     expect(lines.filter((l) => l.message === "started")).toHaveLength(1)
     expect(lines.filter((l) => l.message === "claimed")).toHaveLength(1)
     expect(lines.some((l) => JSON.stringify(l).includes("token-for"))).toBe(false)
@@ -82,7 +82,7 @@ describe("runner: one task", () => {
     expect(spec.prompt).toContain("DEFAULT reviewer description.")
     expect(spec.cwd).toBe("/home/me/work/suppco")
     expect(board.calls.started[0]!.where).toBe(
-      `mac-1 · fake · fake tab "suppco-9-reviewer" · default directory /home/me/work/suppco`,
+      `fake · fake tab "suppco-9-reviewer" · default directory /home/me/work/suppco`,
     )
   })
 
@@ -134,19 +134,21 @@ describe("runner: one task", () => {
     expect(board.calls.renew).toHaveLength(renewsWhenClosed)
   })
 
-  test("a failed start releases the claim, and the runner claims again later", async () => {
+  test("a failed start fails the task with the reason, and the runner goes on to other tasks", async () => {
     const board = new FakeBoard()
     const host = new FakeHost()
     host.startFailures = 1
     board.add(makeTask("1", "implementer", "suppco"))
-    const lines = await withRunner(board, host, Effect.gen(function*() {
-      yield* seconds(0)
-      expect(board.calls.release).toEqual(["1"])
-      expect(host.starts).toHaveLength(0)
-      yield* seconds(5)
-    }))
-    expect(host.starts.map((s) => s.name)).toEqual(["suppco-1-implementer"])
-    expect(lines.find((l) => l.message === "released")?.annotations.reason).toContain("no such directory")
+    board.add(makeTask("2", "implementer", "suppco"))
+    const lines = await withRunner(board, host, seconds(5))
+    expect(board.calls.release).toEqual([])
+    expect(board.calls.fail).toHaveLength(1)
+    expect(board.calls.fail[0]!.task).toBe("1")
+    expect(board.calls.fail[0]!.reason).toContain("could not start a session")
+    expect(board.calls.fail[0]!.reason).toContain("no such directory")
+    expect(board.state("1")).toBe("failed")
+    expect(host.starts.map((s) => s.name)).toEqual(["suppco-2-implementer"])
+    expect(lines.find((l) => l.message === "failed")?.annotations.reason).toContain("no such directory")
   })
 
   test("a BoardError from state on one check does not end supervision", async () => {
@@ -185,26 +187,21 @@ describe("runner: one task", () => {
 })
 
 describe("runner: races and partial failures", () => {
-  test("a host error that echoes the session env never puts the token in a log", async () => {
+  test("a host error that echoes the session env never puts the token in a log or on the board", async () => {
     const board = new FakeBoard()
     const host = new FakeHost()
     board.add(makeTask("1", "implementer", "p"))
-    let failed = false
     const lines = await withRunner(board, host, seconds(30), {}, {
       host: (s) => ({
         ...s,
         start: (spec) =>
-          Effect.suspend(() => {
-            if (failed) return s.start(spec)
-            failed = true
-            return Effect.fail(
-              new HostError({ host: "fake", operation: "start", reason: `spawn failed with env ${JSON.stringify(spec.env)}` }),
-            )
-          }),
+          Effect.fail(
+            new HostError({ host: "fake", operation: "start", reason: `spawn failed with env ${JSON.stringify(spec.env)}` }),
+          ),
       }),
     })
-    expect(host.starts).toHaveLength(1)
-    expect(String(lines.find((l) => l.message === "released")?.annotations.reason)).toContain("[redacted]")
+    expect(board.calls.fail[0]!.reason).toContain("[redacted]")
+    expect(JSON.stringify(board.calls.fail)).not.toContain("token-for-")
     expect(JSON.stringify(lines)).not.toContain("token-for-")
   })
 
@@ -389,5 +386,133 @@ describe("runner: many tasks", () => {
     expect(board.calls.fail).toEqual([])
     expect(board.calls.release).toEqual([])
     expect(board.state("2")).toBe("ready")
+  })
+})
+
+describe("runner: time limits, lapsed leases and sessions left by an earlier runner", () => {
+  test("a session past the time limit is stopped and its task failed, saying how long it ran", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("1", "implementer", "p"))
+    const lines = await withRunner(board, host, seconds(100), { sessionLimit: "60 seconds" })
+    expect(host.stops).toEqual(["p-1-implementer"])
+    expect(board.calls.fail).toHaveLength(1)
+    expect(board.calls.fail[0]!.reason).toMatch(/session stopped after running \d+ seconds, past the limit of 60 seconds/)
+    expect(lines.some((l) => l.message === "failed")).toBe(true)
+  })
+
+  test("a lease that lapses while the session runs is claimed again for it: the session is neither stopped nor started twice", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("1", "implementer", "p"))
+    await withRunner(board, host, Effect.gen(function*() {
+      yield* seconds(1)
+      board.lapse("1")
+      yield* seconds(40)
+      expect(board.state("1")).toBe("claimed")
+      const renews = board.calls.renew.length
+      yield* seconds(30)
+      expect(board.calls.renew.length).toBeGreaterThan(renews)
+    }))
+    expect(host.starts).toHaveLength(1)
+    expect(host.stops).toEqual([])
+  })
+
+  test("a lease the board says is over while the session runs (claim_lost on renew) is claimed again for it", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("1", "implementer", "p"))
+    const lines = await withRunner(board, host, Effect.gen(function*() {
+      yield* seconds(1)
+      board.expired.add("1")
+      yield* seconds(40)
+    }))
+    expect(lines.some((l) => l.message === "reclaimed")).toBe(true)
+    expect(board.state("1")).toBe("claimed")
+    expect(host.starts).toHaveLength(1)
+    expect(host.stops).toEqual([])
+  })
+
+  test("a task its session parked and that is ready again goes to a new session, not back to the old one", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("1", "implementer", "p"))
+    await withRunner(board, host, Effect.gen(function*() {
+      yield* seconds(1)
+      board.set("1", "ready") // asked and answered at once, while the session is still exiting
+      yield* seconds(40)
+    }))
+    expect(host.stops).toEqual(["p-1-implementer"])
+    expect(host.starts).toHaveLength(2)
+    expect(board.calls.fail).toEqual([])
+  })
+
+  const orphan = (board: FakeBoard, id: string, claim: Option.Option<ReturnType<FakeBoard["hold"]>>) =>
+    new Orphan({
+      task: board.tasks.get(id)!.task,
+      session: new RecordedSession({ machine: "mac-1", host: "fake", id: "left-1", where: "fake tab", startedAt: 0 }),
+      claim,
+    })
+
+  test("a session an earlier runner left running is adopted: renewed, not started again, stopped when its task closes", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("1", "implementer", "p"))
+    const claim = board.hold("1", "lease-old")
+    host.status.set("left-1", { _tag: "Running" })
+    board.orphanList = [orphan(board, "1", Option.some(claim))]
+    const lines = await withRunner(board, host, Effect.gen(function*() {
+      yield* seconds(20)
+      expect(board.calls.renew).toContain("1")
+      board.set("1", "completed")
+      yield* seconds(20)
+    }))
+    expect(host.starts).toEqual([])
+    expect(host.stops).toEqual(["left-1"])
+    expect(lines.some((l) => l.message === "adopted")).toBe(true)
+  })
+
+  test("a session that died while no runner watched is failed at the new runner's first check", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("1", "implementer", "p"))
+    const claim = board.hold("1", "lease-old")
+    host.status.set("left-1", { _tag: "Exited", code: 1 })
+    board.orphanList = [orphan(board, "1", Option.some(claim))]
+    await withRunner(board, host, seconds(0))
+    expect(board.calls.fail).toEqual([{ task: "1", reason: "session exited with code 1 while still holding the task" }])
+    expect(host.starts).toEqual([])
+  })
+
+  test("a lapsed task whose session still runs is claimed again and adopted", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("1", "implementer", "p"))
+    host.status.set("left-1", { _tag: "Running" })
+    board.orphanList = [orphan(board, "1", Option.none())]
+    await withRunner(board, host, seconds(20))
+    expect(board.state("1")).toBe("claimed")
+    expect(host.starts).toEqual([])
+  })
+})
+
+describe("runner: one session limit shared by one runner per role", () => {
+  test("a runner with no work holds no slot: with one slot, another role's runner still starts its session", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("1", "reviewer", "p"))
+    await Effect.gen(function*() {
+      const slots = yield* Semaphore.make(1)
+      const idle = yield* Effect.forkChild(run.pipe(Effect.provide(Runner.layer({ ...baseConfig, roles: ["implementer"], slots }))))
+      yield* TestClock.adjust("2 seconds")
+      const busy = yield* Effect.forkChild(run.pipe(Effect.provide(Runner.layer({ ...baseConfig, roles: ["reviewer"], slots }))))
+      yield* TestClock.adjust("5 seconds")
+      yield* Fiber.interrupt(idle)
+      yield* Fiber.interrupt(busy)
+    }).pipe(
+      Effect.provide(Layer.mergeAll(layers(board, host), captureLogs().layer, TestClock.layer())),
+      Effect.runPromise,
+    )
+    expect(host.starts.map((s) => s.name)).toEqual(["p-1-reviewer"])
   })
 })

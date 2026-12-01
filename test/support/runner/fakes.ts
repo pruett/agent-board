@@ -11,6 +11,7 @@ import {
   ClaimState,
   Entries,
   type Note,
+  type Orphan,
   Read,
   type Resolved,
   type Role,
@@ -65,6 +66,8 @@ export class FakeBoard {
     fail: [] as Array<{ task: string; reason: string }>,
     started: [] as Array<{ task: string; where: string }>,
   }
+  /** What `orphans` answers: sessions an earlier runner left. */
+  orphanList: Array<Orphan> = []
   /** Per task: how many upcoming `state` calls fail with a BoardError. */
   readonly stateFailures = new Map<string, number>()
   /** What `resolve` returns for a session: settings, working directory, role description, notes. */
@@ -92,6 +95,22 @@ export class FakeBoard {
     held.lease = undefined
   }
 
+  /** Tasks whose claim ran out while still shown as claimed: renewing says `claim_lost`. */
+  readonly expired = new Set<string>()
+
+  /** Let a claim's lease run out: ready again, still labelled with the claim. */
+  lapse(id: string): void {
+    this.tasks.get(id)!.state = "ready"
+  }
+
+  /** Hold a task under a given lease, as an earlier runner's claim. */
+  hold(id: string, lease: string): Claim {
+    const held = this.tasks.get(id)!
+    held.state = "claimed"
+    held.lease = lease
+    return new Claim({ task: held.task, lease })
+  }
+
   state(id: string): TaskState {
     return this.tasks.get(id)!.state
   }
@@ -102,15 +121,14 @@ export class FakeBoard {
   }
 
   readonly claims = Layer.succeed(Claims, Claims.of({
-    // The protocol is gaining `options.projects`; this fake already honours it.
-    next: (roles, options?: { readonly projects?: ReadonlyArray<string> }) =>
+    next: (roles, options) =>
       Effect.sync(() => {
         this.calls.next++
         this.calls.nextProjects.push(options?.projects)
         for (const held of this.tasks.values()) {
           const project = Option.getOrUndefined(held.task.project)
           const served = options?.projects === undefined || project === undefined || options.projects.includes(project)
-          if (held.state === "ready" && roles.includes(held.task.for) && served) {
+          if (held.state === "ready" && roles.includes(held.task.for) && served && !options?.exclude?.includes(held.task.id)) {
             held.state = "claimed"
             held.lease = `lease-${++this.leases}`
             return Option.some(new Claim({ task: held.task, lease: held.lease }))
@@ -118,7 +136,10 @@ export class FakeBoard {
         }
         return Option.none()
       }),
-    renew: (claim) => Effect.sync(() => void this.calls.renew.push(claim.task.id)),
+    renew: (claim) =>
+      this.expired.has(claim.task.id)
+        ? Effect.fail(new BoardError({ operation: "renew", reason: "this claim is over", code: "claim_lost" }))
+        : Effect.sync(() => void this.calls.renew.push(claim.task.id)),
     release: (claim) =>
       Effect.sync(() => {
         this.calls.release.push(claim.task.id)
@@ -136,7 +157,8 @@ export class FakeBoard {
           return Effect.fail(new BoardError({ operation: "state", reason: "board unreachable" }))
         }
         const held = this.tasks.get(claim.task.id)!
-        return Effect.succeed(new ClaimState({ state: held.state, held: held.lease === claim.lease }))
+        const ours = held.lease === claim.lease
+        return Effect.succeed(new ClaimState({ state: held.state, held: held.state === "claimed" && ours, lapsed: held.state === "ready" && ours }))
       }),
     fail: (claim, reason) =>
       Effect.sync(() => {
@@ -144,6 +166,18 @@ export class FakeBoard {
         this.set(claim.task.id, "failed")
       }),
     started: (claim, where) => Effect.sync(() => void this.calls.started.push({ task: claim.task.id, where })),
+    orphans: () => Effect.sync(() => this.orphanList),
+    reclaim: (task) =>
+      Effect.suspend(() => {
+        const held = this.tasks.get(task.id)!
+        if (held.state !== "ready" && !this.expired.has(task.id)) {
+          return Effect.fail(new BoardError({ operation: "claim", reason: "not ready", code: "task_claimed" }))
+        }
+        this.expired.delete(task.id)
+        held.state = "claimed"
+        held.lease = `lease-${++this.leases}`
+        return Effect.succeed(new Claim({ task: held.task, lease: held.lease }))
+      }),
   }))
 
   readonly read = Layer.succeed(Read, Read.of({
