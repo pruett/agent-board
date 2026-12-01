@@ -1,17 +1,196 @@
-/** The herdr host: a placeholder that fails every call until it is built. */
-import { Effect, Layer } from "effect"
-import { Host, HostError } from "@agent-board/runner"
+/**
+ * The Herdr host: the agent runs interactively in a Herdr terminal (`hc run --bg`), so the user can
+ * open it, watch and type. The handle's id is the terminal's address (`t7`), which any process can
+ * pass back to `hc`.
+ *
+ * Every call to `hc` and `herdr-app` goes through `HerdrCommands`, so tests can replace it. The argv
+ * of `hc run` carries the session's environment (tokens included); nothing here logs an argv.
+ */
+import { Context, Effect, Layer, Option, Schema } from "effect"
+import { Host, HostError, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
 
-const notImplemented = (operation: string) =>
-  Effect.fail(new HostError({ host: "herdr", operation, reason: "not implemented" }))
+export interface HerdrConfig {
+  /** The herdr-core CLI. Default `hc`. */
+  readonly hc?: string
+  /** The Herdr app CLI, used only by `show`. Default `herdr-app`. */
+  readonly herdrApp?: string
+}
 
-/** The herdr Host; every call fails with HostError("not implemented") for now. */
-export const layer: Layer.Layer<Host> = Layer.succeed(
-  Host,
-  Host.of({
-    start: () => notImplemented("start"),
-    status: () => notImplemented("status"),
-    stop: () => notImplemented("stop"),
-    show: () => notImplemented("show"),
-  }),
-)
+export const defaults = { hc: "hc", herdrApp: "herdr-app" } as const
+
+/** The exit code reported when a terminal ended without one (neither a code nor a signal). */
+export const unknownExitCode = -1
+
+const host = "herdr"
+
+const fail = (operation: string, reason: string, cause?: unknown) =>
+  new HostError({ host, operation, reason, ...(cause === undefined ? {} : { cause }) })
+
+// --- Running commands -------------------------------------------------------------------------
+
+export interface CommandResult {
+  readonly exitCode: number
+  readonly stdout: string
+  readonly stderr: string
+}
+
+/** Runs `hc` and `herdr-app`. A non-zero exit is a result, not a failure; failing to spawn is. */
+export class HerdrCommands extends Context.Service<HerdrCommands, {
+  run(argv: ReadonlyArray<string>): Effect.Effect<CommandResult, HostError>
+}>()("@agent-board/host-herdr/HerdrCommands") {
+  /** Spawns the real programs. Never logs the argv: `hc run`'s carries the session's environment. */
+  static readonly layer = Layer.succeed(
+    HerdrCommands,
+    HerdrCommands.of({
+      run: (argv) =>
+        Effect.tryPromise({
+          try: async () => {
+            const proc = Bun.spawn([...argv], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+            const [stdout, stderr, exitCode] = await Promise.all([
+              new Response(proc.stdout).text(),
+              new Response(proc.stderr).text(),
+              proc.exited,
+            ])
+            return { exitCode, stdout, stderr }
+          },
+          // Name the program only, never its arguments.
+          catch: (cause) => fail("command", `could not run ${argv[0] ?? "(nothing)"}: ${String(cause)}`, cause),
+        }),
+    }),
+  )
+}
+
+// --- Names ------------------------------------------------------------------------------------
+
+/** FNV-1a, 32 bits, as 8 hex digits: a short stable suffix for names that had to be cut. */
+const shortHash = (text: string) => {
+  let h = 0x811c9dc5
+  for (const byte of new TextEncoder().encode(text)) {
+    h ^= byte
+    h = Math.imul(h, 0x01000193) >>> 0
+  }
+  return h.toString(16).padStart(8, "0")
+}
+
+/** A valid Herdr name (1 to 32 of `a-z 0-9 - _`) derived from a session name; the same input gives the same name. */
+export const herdrName = (name: string): string => {
+  const clean = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "")
+  if (clean === name && clean.length >= 1 && clean.length <= 32) return clean
+  if (clean.length === 0) return `session-${shortHash(name)}`
+  const kept = clean.length <= 23 ? clean : clean.slice(0, 23).replace(/-+$/, "")
+  return `${kept}-${shortHash(name)}`
+}
+
+// --- hc's JSON --------------------------------------------------------------------------------
+
+const RunOutput = Schema.Struct({
+  address: Schema.String,
+  first_message: Schema.optionalKey(Schema.NullOr(Schema.Struct({
+    sent: Schema.Boolean,
+    reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  }))),
+})
+
+const GetOutput = Schema.Struct({
+  state: Schema.String,
+  exit_code: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  signal: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+})
+
+const ErrorOutput = Schema.Struct({
+  error: Schema.Struct({ kind: Schema.String, message: Schema.optionalKey(Schema.String) }),
+})
+
+const decodeJson = <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S, text: string) =>
+  Schema.decodeUnknownOption(Schema.fromJsonString(schema))(text.trim())
+
+/** True when hc says the terminal does not exist. */
+const isNotFound = (result: CommandResult) =>
+  Option.match(decodeJson(ErrorOutput, result.stdout || result.stderr), {
+    onNone: () => false,
+    onSome: (e) => e.error.kind === "not_found",
+  })
+
+/** hc's own words for a failure, never the argv. */
+const describe = (result: CommandResult) =>
+  Option.match(decodeJson(ErrorOutput, result.stdout || result.stderr), {
+    onNone: () => (result.stderr.trim() || result.stdout.trim() || "no output").slice(0, 500),
+    onSome: (e) => e.error.message ?? e.error.kind,
+  })
+
+// --- The host ---------------------------------------------------------------------------------
+
+/** Builds the Herdr Host on top of whatever `HerdrCommands` is provided. */
+export const make = (config: HerdrConfig = {}) =>
+  Effect.gen(function*() {
+    const commands = yield* HerdrCommands
+    const hc = config.hc ?? defaults.hc
+    const herdrApp = config.herdrApp ?? defaults.herdrApp
+
+    const addressOf = (operation: string, handle: SessionHandle) =>
+      handle.host === host && handle.id !== ""
+        ? Effect.succeed(handle.id)
+        : Effect.fail(fail(operation, `not a herdr handle: host "${handle.host}", id "${handle.id}"`))
+
+    const start = Effect.fn("HerdrHost.start")(function*(spec: SessionSpec) {
+      const name = herdrName(spec.name)
+      // hc run does not pass our environment on, so the agent gets it through `env`.
+      const envArgs = Object.entries(spec.env).map(([k, v]) => `${k}=${v}`)
+      const argv = [
+        hc, "run", "--bg", "--json", "--outlive-parent", "--name", name, "--cwd", spec.cwd, "--",
+        "env", ...envArgs, ...spec.command, spec.prompt,
+      ]
+      const result = yield* commands.run(argv).pipe(Effect.mapError((e) => fail("start", e.reason, e)))
+      if (result.exitCode !== 0) return yield* fail("start", `hc run failed for "${name}": ${describe(result)}`)
+      const out = decodeJson(RunOutput, result.stdout)
+      if (Option.isNone(out)) return yield* fail("start", `hc run printed no terminal address for "${name}"`)
+      const { address, first_message } = out.value
+      if (first_message && first_message.sent === false) {
+        return yield* fail(
+          "start",
+          `first message not sent to ${address} ("${name}")${first_message.reason ? `: ${first_message.reason}` : ""}`,
+        )
+      }
+      return new SessionHandle({ host, id: address, where: `Herdr tab "${spec.name}" (${address})` })
+    })
+
+    const status = Effect.fn("HerdrHost.status")(function*(handle: SessionHandle) {
+      const address = yield* addressOf("status", handle)
+      const result = yield* commands.run([hc, "get", address, "--json"]).pipe(Effect.mapError((e) => fail("status", e.reason, e)))
+      if (result.exitCode !== 0) {
+        if (isNotFound(result)) return { _tag: "Exited", code: unknownExitCode } satisfies SessionStatus
+        return yield* fail("status", `hc get ${address} failed: ${describe(result)}`)
+      }
+      const got = decodeJson(GetOutput, result.stdout)
+      if (Option.isNone(got)) return yield* fail("status", `hc get ${address} printed something unexpected`)
+      const { state, exit_code, signal } = got.value
+      if (state === "live") return { _tag: "Running" } satisfies SessionStatus
+      const code = exit_code ?? (signal ? 128 + signal : unknownExitCode)
+      return { _tag: "Exited", code } satisfies SessionStatus
+    })
+
+    const stop = Effect.fn("HerdrHost.stop")(function*(handle: SessionHandle) {
+      const address = yield* addressOf("stop", handle)
+      // `hc kill` hangs up, then escalates; a finished terminal succeeds, a missing one is already gone.
+      const result = yield* commands.run([hc, "kill", address, "--json"]).pipe(Effect.mapError((e) => fail("stop", e.reason, e)))
+      if (result.exitCode !== 0 && !isNotFound(result)) return yield* fail("stop", `hc kill ${address} failed: ${describe(result)}`)
+    })
+
+    const show = Effect.fn("HerdrHost.show")(function*(handle: SessionHandle) {
+      const address = yield* addressOf("show", handle)
+      const focused = yield* commands.run([herdrApp, "do", "agent.focus", "--terminal", address]).pipe(Effect.option)
+      if (Option.isSome(focused) && focused.value.exitCode === 0) return
+      // No window (or no herdr-app at all) is fine: there is nothing to bring forward.
+      const app = yield* commands.run([herdrApp, "status"]).pipe(Effect.option)
+      if (Option.isNone(app) || app.value.exitCode !== 0) return
+      return yield* fail("show", `herdr-app could not focus ${address}: ${Option.isSome(focused) ? describe(focused.value) : "did not run"}`)
+    })
+
+    return Host.of({ start, status, stop, show })
+  })
+
+/** The Herdr Host over a `HerdrCommands` the caller provides (tests use a fake). */
+export const layerNoDeps = (config: HerdrConfig = {}): Layer.Layer<Host, never, HerdrCommands> => Layer.effect(Host, make(config))
+
+/** The Herdr Host, running the real `hc` and `herdr-app`. */
+export const layer = (config: HerdrConfig = {}): Layer.Layer<Host> => layerNoDeps(config).pipe(Layer.provide(HerdrCommands.layer))

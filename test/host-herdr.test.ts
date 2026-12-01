@@ -1,0 +1,160 @@
+/**
+ * The Herdr host with `HerdrCommands` replaced by a fake, plus one real run when this test is
+ * itself inside a Herdr terminal. No test prints an env value.
+ */
+import { afterAll, describe, expect, test } from "bun:test"
+import { Effect, Layer } from "effect"
+import { Host, HostError, SessionHandle, SessionSpec } from "@agent-board/runner"
+import { herdrName, layer, layerNoDeps, unknownExitCode, type CommandResult } from "@agent-board/host-herdr"
+import { fakeHerdr, notFound, ok } from "./support/hosts/fakeHerdr.ts"
+import { pollUntil } from "./support/hosts/util.ts"
+
+const spec = new SessionSpec({
+  name: "suppco-412-implementer",
+  cwd: "/work/suppco",
+  command: ["claude", "--model", "opus"],
+  prompt: "Implement task 412",
+  env: { BOARD_TASK: "412", BOARD_ROLE: "implementer" },
+})
+const handle = new SessionHandle({ host: "herdr", id: "t7", where: `Herdr tab "suppco-412-implementer" (t7)` })
+
+const withFake = <A, E>(answer: (argv: ReadonlyArray<string>) => CommandResult, effect: Effect.Effect<A, E, Host>) => {
+  const fake = fakeHerdr(answer)
+  const run = Effect.runPromise(effect.pipe(Effect.provide(layerNoDeps().pipe(Layer.provide(fake.layer)))))
+  return { calls: fake.calls, run }
+}
+
+describe("herdr names", () => {
+  test("valid names pass through; others become valid and stable", () => {
+    expect(herdrName("suppco-412-implementer")).toBe("suppco-412-implementer")
+    const long = "Suppco Project/412: implement the very long task name here!!"
+    expect(long.length).toBeGreaterThanOrEqual(60)
+    const name = herdrName(long)
+    expect(name).toMatch(/^[a-z0-9_-]{1,32}$/)
+    expect(herdrName(long)).toBe(name)
+    expect(herdrName(long + "x")).not.toBe(name)
+    expect(herdrName("!!!")).toMatch(/^[a-z0-9_-]{1,32}$/)
+    expect(herdrName("ABC")).toMatch(/^abc-[0-9a-f]{8}$/)
+  })
+})
+
+describe("herdr host, fake hc", () => {
+  test("start runs hc run with flags, name, env prefix, command and the prompt last", async () => {
+    const { calls, run } = withFake(() => ok({ address: "t7", name: "suppco-412-implementer", state: "live" }), Host.use((h) => h.start(spec)))
+    expect(await run).toEqual(handle)
+    expect(calls).toEqual([[
+      "hc", "run", "--bg", "--json", "--outlive-parent", "--name", "suppco-412-implementer", "--cwd", "/work/suppco", "--",
+      "env", "BOARD_TASK=412", "BOARD_ROLE=implementer", "claude", "--model", "opus", "Implement task 412",
+    ]])
+  })
+
+  test("a 60-character name becomes a valid Herdr name; the original stays in where", async () => {
+    const name = "x".repeat(20) + "-Implementer-For-A-Very-Long-Project-Nam"
+    expect(name.length).toBe(60)
+    const { calls, run } = withFake(() => ok({ address: "t9" }), Host.use((h) => h.start(new SessionSpec({ ...spec, name }))))
+    const started = await run
+    const sent = calls[0]![calls[0]!.indexOf("--name") + 1]!
+    expect(sent).toMatch(/^[a-z0-9_-]{1,32}$/)
+    expect(started.where).toBe(`Herdr tab "${name}" (t9)`)
+  })
+
+  test("first message not sent becomes a HostError", async () => {
+    const { run } = withFake(
+      () => ok({ address: "t7", first_message: { sent: false, reason: "not ready" } }),
+      Host.use((h) => h.start(spec)).pipe(Effect.flip),
+    )
+    const error = await run
+    expect(error).toBeInstanceOf(HostError)
+    expect(error.reason).toContain("first message not sent")
+  })
+
+  test("a failing hc run is a HostError that does not repeat the argv", async () => {
+    const { run } = withFake(
+      () => ({ exitCode: 2, stdout: JSON.stringify({ error: { kind: "name_taken", message: "name in use" } }), stderr: "" }),
+      Host.use((h) => h.start(spec)).pipe(Effect.flip),
+    )
+    const error = await run
+    expect(error.reason).toContain("name in use")
+    expect(error.reason).not.toContain("BOARD_TASK")
+  })
+
+  test("status maps live, finished with a code, killed by a signal, and missing", async () => {
+    const answers: Record<string, CommandResult> = {
+      t1: ok({ address: "t1", state: "live", exit_code: null, signal: null }),
+      t2: ok({ address: "t2", state: "finished", exit_code: 4, signal: null, reason: "exited" }),
+      t3: ok({ address: "t3", state: "finished", exit_code: null, signal: 1, reason: "killed" }),
+      t4: notFound("t4"),
+    }
+    const { calls, run } = withFake(
+      (argv) => answers[argv[2]!]!,
+      Effect.forEach(["t1", "t2", "t3", "t4"], (id) => Host.use((h) => h.status(new SessionHandle({ ...handle, id })))),
+    )
+    expect(await run).toEqual([
+      { _tag: "Running" },
+      { _tag: "Exited", code: 4 },
+      { _tag: "Exited", code: 129 },
+      { _tag: "Exited", code: unknownExitCode },
+    ])
+    expect(calls[0]).toEqual(["hc", "get", "t1", "--json"])
+  })
+
+  test("stop runs hc kill, and a missing terminal is already stopped", async () => {
+    const { calls, run } = withFake(
+      (argv) => (argv[2] === "t7" ? ok({ address: "t7", state: "finished" }) : notFound(argv[2]!)),
+      Effect.all([Host.use((h) => h.stop(handle)), Host.use((h) => h.stop(new SessionHandle({ ...handle, id: "t8" })))]),
+    )
+    await run
+    expect(calls).toEqual([["hc", "kill", "t7", "--json"], ["hc", "kill", "t8", "--json"]])
+  })
+
+  test("show focuses the terminal with herdr-app", async () => {
+    const { calls, run } = withFake(() => ok({ ok: true }), Host.use((h) => h.show(handle)))
+    await run
+    expect(calls).toEqual([["herdr-app", "do", "agent.focus", "--terminal", "t7"]])
+  })
+
+  test("show succeeds without doing anything when the app is not running", async () => {
+    const { calls, run } = withFake(() => ({ exitCode: 1, stdout: "", stderr: "no window" }), Host.use((h) => h.show(handle)))
+    await run
+    expect(calls).toEqual([["herdr-app", "do", "agent.focus", "--terminal", "t7"], ["herdr-app", "status"]])
+  })
+
+  test("show fails when the app runs but cannot focus", async () => {
+    const { run } = withFake(
+      (argv) => (argv[1] === "status" ? ok({}) : { exitCode: 1, stdout: JSON.stringify({ error: "no such terminal" }), stderr: "" }),
+      Host.use((h) => h.show(handle)).pipe(Effect.flip),
+    )
+    expect((await run).operation).toBe("show")
+  })
+})
+
+const realHc = Boolean(process.env.HC_TERMINAL_ID) && Bun.which("hc") !== null
+
+describe.skipIf(!realHc)("herdr host, real hc", () => {
+  const started: Array<SessionHandle> = []
+  const run = <A, E>(effect: Effect.Effect<A, E, Host>) => Effect.runPromise(effect.pipe(Effect.provide(layer())))
+
+  afterAll(async () => {
+    for (const h of started) {
+      await run(Host.use((host) => host.stop(h))).catch(() => undefined)
+      Bun.spawnSync(["hc", "rm", h.id, "--json"], { stdout: "ignore", stderr: "ignore" })
+    }
+  })
+
+  test("starts a terminal, sees it running, stops it, sees it gone", async () => {
+    const name = `ab-hosts-test-${process.pid}`
+    const h = await run(Host.use((host) => host.start(new SessionSpec({
+      name,
+      cwd: process.cwd(),
+      command: ["sh", "-c", "sleep 20"],
+      prompt: "unused",
+      env: { AB_HOSTS_TEST: "1" },
+    }))))
+    started.push(h)
+    expect(h.host).toBe("herdr")
+    expect(await run(Host.use((host) => host.status(h)))).toEqual({ _tag: "Running" })
+    await run(Host.use((host) => host.stop(h)))
+    const after = await run(pollUntil(Host.use((host) => host.status(h)), (s) => s._tag === "Exited"))
+    expect(after._tag).toBe("Exited")
+  }, 15_000)
+})

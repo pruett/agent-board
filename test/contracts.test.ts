@@ -34,8 +34,6 @@ import {
   type SettingKey,
 } from "@agent-board/protocol"
 import { Host, HostError, SessionHandle, SessionSpec } from "@agent-board/runner"
-import { layer as headless } from "@agent-board/host-headless"
-import { layer as herdr } from "@agent-board/host-herdr"
 
 const t0 = DateTime.makeUnsafe(0)
 const id = (s: string) => TaskId.make(s)
@@ -434,14 +432,6 @@ describe("Host", () => {
       yield* host.stop(handle)
     })
     await Effect.runPromise(program.pipe(Effect.provide(hostStub)))
-  })
-
-  test("the headless and herdr placeholders fail every call with HostError", async () => {
-    for (const [name, layer] of [["headless", headless], ["herdr", herdr]] as const) {
-      const error = await Effect.runPromise(Host.use((h) => h.start(spec)).pipe(Effect.flip, Effect.provide(layer)))
-      expect(error).toBeInstanceOf(HostError)
-      expect(error).toMatchObject({ host: name, operation: "start", reason: "not implemented" })
-    }
   })
 })
 

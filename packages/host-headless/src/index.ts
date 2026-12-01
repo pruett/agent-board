@@ -1,17 +1,163 @@
-/** The headless host: a placeholder that fails every call until it is built. */
-import { Effect, Layer } from "effect"
-import { Host, HostError } from "@agent-board/runner"
+/**
+ * The headless host: the agent as a plain child process in its own process group, detached so it
+ * outlives the runner. Output goes to `<logDir>/<name>.log`; a small `sh` wrapper writes the exit
+ * code to `<logDir>/<name>.exit` when the agent ends, so a restarted runner can still read it.
+ */
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
+import { Duration, Effect, Layer } from "effect"
+import { Host, HostError, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
 
-const notImplemented = (operation: string) =>
-  Effect.fail(new HostError({ host: "headless", operation, reason: "not implemented" }))
+export interface HeadlessConfig {
+  /** Put between the command and the prompt. Default `-p`. */
+  readonly printFlag?: string
+  /** Where `<name>.log` and `<name>.exit` go. Default `~/.local/state/agent-board/sessions`. */
+  readonly logDir?: string
+  /** How long the process group gets after SIGTERM before SIGKILL. Default 10 seconds. */
+  readonly stopGrace?: Duration.Input
+}
 
-/** The headless Host; every call fails with HostError("not implemented") for now. */
-export const layer: Layer.Layer<Host> = Layer.succeed(
-  Host,
-  Host.of({
-    start: () => notImplemented("start"),
-    status: () => notImplemented("status"),
-    stop: () => notImplemented("stop"),
-    show: () => notImplemented("show"),
-  }),
-)
+export const defaults = {
+  printFlag: "-p",
+  logDir: join(homedir(), ".local", "state", "agent-board", "sessions"),
+  stopGrace: Duration.seconds(10),
+} as const
+
+/** The exit code reported when a session is gone and its code was never written. */
+export const unknownExitCode = -1
+
+const host = "headless"
+
+/** Runs the agent, then writes its exit code next to the log, atomically. `$1` is the exit file. */
+const wrapper = `exit_file=$1; shift; "$@"; code=$?; printf '%s\\n' "$code" > "$exit_file.tmp" && mv "$exit_file.tmp" "$exit_file"; exit "$code"`
+
+const fail = (operation: string, reason: string, cause?: unknown) =>
+  new HostError({ host, operation, reason, ...(cause === undefined ? {} : { cause }) })
+
+/** A file name made from the session name: no slashes or other surprises. */
+const fileStem = (name: string) => name.replace(/[^A-Za-z0-9._-]/g, "-") || "session"
+
+const exitFileFor = (logPath: string) => logPath.replace(/\.log$/, "") + ".exit"
+
+const whereOf = (pid: number, logPath: string) => `process ${pid}, log ${logPath}`
+
+/** Reads the pid and log path back out of a handle, so any process can act on it. */
+const parseHandle = (operation: string, handle: SessionHandle) =>
+  Effect.gen(function*() {
+    if (handle.host !== host) return yield* fail(operation, `not a headless session: host "${handle.host}"`)
+    const match = /^process (\d+), log (.+)$/.exec(handle.where)
+    const pid = Number(handle.id)
+    if (!match || !Number.isInteger(pid) || pid <= 1 || String(pid) !== match[1]) {
+      return yield* fail(operation, `not a headless handle: id "${handle.id}", where "${handle.where}"`)
+    }
+    return { pid, exitFile: exitFileFor(match[2]!) }
+  })
+
+/** Sends a signal to every process in the group; false when none is left. */
+const signalGroup = (pid: number, signal: NodeJS.Signals | 0) => {
+  try {
+    process.kill(-pid, signal)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const readExitCode = (exitFile: string): number | undefined => {
+  try {
+    const code = Number.parseInt(readFileSync(exitFile, "utf8").trim(), 10)
+    return Number.isInteger(code) ? code : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const writeExitCode = (exitFile: string, code: number) => {
+  try {
+    if (!existsSync(exitFile)) writeFileSync(exitFile, `${code}\n`)
+  } catch {
+    // The status falls back to the unknown code.
+  }
+}
+
+/** Builds the headless Host from a config. */
+export const make = (config: HeadlessConfig = {}): Host["Service"] => {
+  const printFlag = config.printFlag ?? defaults.printFlag
+  const logDir = config.logDir ?? defaults.logDir
+  const grace = Duration.fromInputUnsafe(config.stopGrace ?? defaults.stopGrace)
+
+  const start = Effect.fn("HeadlessHost.start")(function*(spec: SessionSpec) {
+    const isDir = (() => {
+      try {
+        return statSync(spec.cwd).isDirectory()
+      } catch {
+        return false
+      }
+    })()
+    if (!isDir) return yield* fail("start", `working directory does not exist: ${spec.cwd}`)
+    const logPath = join(logDir, `${fileStem(spec.name)}.log`)
+    const exitFile = exitFileFor(logPath)
+    const argv = [...spec.command, ...(printFlag === "" ? [] : [printFlag]), spec.prompt]
+    const pid = yield* Effect.try({
+      try: () => {
+        mkdirSync(logDir, { recursive: true })
+        for (const stale of [exitFile, `${exitFile}.tmp`]) if (existsSync(stale)) unlinkSync(stale)
+        const fd = openSync(logPath, "w")
+        try {
+          // Its own process group (detached), so stop reaches every process it started and it outlives us.
+          const proc = Bun.spawn(["sh", "-c", wrapper, "agent-board-session", exitFile, ...argv], {
+            cwd: spec.cwd,
+            env: { ...process.env, ...spec.env },
+            stdin: "ignore",
+            stdout: fd,
+            stderr: fd,
+            detached: true,
+          })
+          proc.unref()
+          return proc.pid
+        } finally {
+          closeSync(fd)
+        }
+      },
+      catch: (cause) => fail("start", `could not start ${spec.command[0] ?? "(no command)"}: ${String(cause)}`, cause),
+    })
+    return new SessionHandle({ host, id: String(pid), where: whereOf(pid, logPath) })
+  })
+
+  const status = Effect.fn("HeadlessHost.status")(function*(handle: SessionHandle) {
+    const { pid, exitFile } = yield* parseHandle("status", handle)
+    const code = readExitCode(exitFile)
+    if (code !== undefined) return { _tag: "Exited", code } satisfies SessionStatus
+    if (signalGroup(pid, 0)) return { _tag: "Running" } satisfies SessionStatus
+    return { _tag: "Exited", code: unknownExitCode } satisfies SessionStatus
+  })
+
+  const waitGone = (pid: number) =>
+    Effect.sync(() => signalGroup(pid, 0)).pipe(
+      Effect.flatMap((alive) => (alive ? Effect.sleep(Duration.millis(100)).pipe(Effect.as(true)) : Effect.succeed(false))),
+      Effect.repeat({ while: (alive) => alive }),
+      Effect.timeoutOption(grace),
+    )
+
+  const stop = Effect.fn("HeadlessHost.stop")(function*(handle: SessionHandle) {
+    const { pid, exitFile } = yield* parseHandle("stop", handle)
+    if (!signalGroup(pid, "SIGTERM")) return
+    const gone = yield* waitGone(pid)
+    if (gone._tag === "None") {
+      signalGroup(pid, "SIGKILL")
+      yield* Effect.sync(() => writeExitCode(exitFile, 128 + 9))
+    } else {
+      // The wrapper was terminated too, so it may not have written the code.
+      yield* Effect.sync(() => writeExitCode(exitFile, 128 + 15))
+    }
+  })
+
+  /** Nothing to bring forward: the output is in the log. */
+  const show = (_handle: SessionHandle) => Effect.void
+
+  return Host.of({ start, status, stop, show })
+}
+
+/** The headless Host. */
+export const layer = (config: HeadlessConfig = {}): Layer.Layer<Host> => Layer.succeed(Host, make(config))
