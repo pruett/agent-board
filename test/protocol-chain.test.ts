@@ -107,3 +107,57 @@ describe("chain: verbs", () => {
     }
   })
 })
+
+import { agentScope } from "@board/auth-token"
+import { Result } from "effect"
+import { contextRefusal, permissions } from "@agent-board/protocol"
+
+describe("chain: permissions", () => {
+  test("each role gets exactly its channels", () => {
+    expect(permissions("owner")).toEqual({ main: ["read", "post", "label"], "p/": ["read"], "context/": ["read", "post", "label"] })
+    expect(permissions("orchestrator", ["suppco"])).toEqual({
+      main: ["read", "post", "label", "manage"],
+      "p/suppco": ["read", "post", "label", "manage"],
+      "p/suppco/work": ["read"],
+      "context/": ["read", "post", "label"],
+    })
+    expect(permissions("lead", ["suppco"])).toEqual({
+      "p/suppco": ["read", "post", "label", "manage"],
+      "p/suppco/work": ["read", "post", "label", "manage"],
+      "context/suppco": ["read", "post", "label"],
+      "context/org": ["read"],
+    })
+    for (const c of contributors) {
+      expect(permissions(c, ["suppco"])).toEqual({
+        "p/suppco/work": ["read", "post", "label"],
+        "context/suppco": ["read", "post", "label"],
+        "context/org": ["read"],
+      })
+    }
+  })
+
+  test("manage only on the two links below a parent: where it parks its own task, and where it parks a question from below", () => {
+    for (const role of roles) {
+      const managed = Object.entries(permissions(role, ["a", "b"])).filter(([, p]) => p.includes("manage")).map(([c]) => c).sort()
+      expect(managed).toEqual(
+        role === "orchestrator" ? ["main", "p/a", "p/b"] : role === "lead" ? ["p/a", "p/a/work", "p/b", "p/b/work"] : [],
+      )
+    }
+  })
+
+  test("no role reaches main but the owner and the orchestrator; no token gets *", () => {
+    for (const role of roles) {
+      const can = permissions(role, ["suppco"])
+      expect("*" in can).toBe(false)
+      expect("main" in can).toBe(role === "owner" || role === "orchestrator")
+    }
+  })
+
+  test("every grant is one the token adapter accepts as `can`", () => {
+    for (const role of roles) expect(Result.isSuccess(agentScope(permissions(role, ["suppco", "other"])))).toBe(true)
+  })
+
+  test("only contributors are refused changing context", () => {
+    for (const role of roles) expect(Option.isSome(contextRefusal(role))).toBe(isContributor(role))
+  })
+})

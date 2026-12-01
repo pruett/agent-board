@@ -1,0 +1,213 @@
+/**
+ * The talking verbs over the board. Each checks the chain and the text first and refuses before
+ * touching VB; a write that fails after an earlier one undoes what it can, so no refusal leaves a
+ * half-made question or a leaked claim. The caller's role and current task decide every channel,
+ * label and recipient.
+ */
+import { Effect, Layer, Option } from "effect"
+import { Board, type BoardTask, type TaskId } from "./Board.ts"
+import { Caller } from "./Caller.ts"
+import { channelAbove, channelBelow, childrenOf, mainChannel, parentOf, refusal, type Verb } from "./chain.ts"
+import { type BoardError, NoCurrentTask, NotAllowed } from "./errors.ts"
+import {
+  aboutOf,
+  allProjects,
+  failAndRaise,
+  fits,
+  label,
+  protocolTasks,
+  resultReply,
+  summary,
+  taskLabels,
+  toTask,
+} from "./internal.ts"
+import { TaskRef } from "./Read.ts"
+import { type Assignment, Talk } from "./Talk.ts"
+
+/** A task that is over: nothing more can be assigned from it or waited on. */
+const finished = (t: BoardTask) => t.state === "completed" || t.state === "failed" || t.state === "canceled"
+
+/** Run `undo` when `effect` fails, keeping the original failure. */
+const orUndo = <A, E, R, R2>(effect: Effect.Effect<A, E, R>, undo: Effect.Effect<unknown, BoardError, R2>) =>
+  effect.pipe(Effect.tapError(() => Effect.ignore(undo)))
+
+/** Talk over Board, for the Caller. */
+export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
+  Talk,
+  Effect.gen(function*() {
+    const board = yield* Board
+    const caller = yield* Caller
+    const role = caller.role
+    const a = role === "lead" ? "a lead" : "the orchestrator"
+
+    const allowed = (verb: Verb) =>
+      Option.match(refusal(role, verb), {
+        onNone: () => Effect.void,
+        onSome: (reason) => Effect.fail(new NotAllowed({ role, verb, reason })),
+      })
+    const refuse = (verb: Verb, reason: string) => Effect.fail(new NotAllowed({ role, verb, reason }))
+    const current = (verb: Verb) =>
+      Option.match(caller.task, {
+        onNone: () =>
+          Effect.fail(
+            new NoCurrentTask({ role, verb, reason: `${verb} acts on your current task, and this session has none (no BOARD_TASK)` }),
+          ),
+        onSome: (task) => Effect.succeed(task),
+      })
+    const ref = (t: { readonly id: TaskId; readonly channel: string }) => new TaskRef({ id: t.id, channel: t.channel })
+
+    /** The open tasks assigned from `parent`, failed ones included: they wait to be reopened. */
+    const openChildren = (parent: TaskId) => {
+      const below = channelBelow(role, Option.getOrUndefined(caller.project)).pipe(Option.getOrElse(() => allProjects))
+      return board.listTasks(below, { state: "all", labels: { [label.parent]: parent } }).pipe(
+        Effect.flatMap((all) => protocolTasks("wait", all)),
+        Effect.map((all) => all.filter((t) => t.kind === "assign" && t.state !== "completed" && t.state !== "canceled")),
+      )
+    }
+
+    const request = Effect.fn("Talk.request")(function*(text: string) {
+      yield* allowed("request")
+      yield* fits("request", text)
+      const made = yield* board.createTask({
+        channel: mainChannel,
+        text,
+        labels: taskLabels({ for: "orchestrator", from: role, kind: "request", project: Option.none(), parent: Option.none() }),
+      })
+      return ref(made)
+    })
+
+    const assign = Effect.fn("Talk.assign")(function*(input: Assignment) {
+      yield* allowed("assign")
+      const parentId = yield* current("assign")
+      if (!childrenOf(role).includes(input.to)) {
+        return yield* refuse("assign", `${a} assigns to ${childrenOf(role).join(", ")}, not ${input.to}`)
+      }
+      yield* fits("assign", input.brief)
+      const project = Option.fromNullishOr(input.project).pipe(Option.orElse(() => caller.project))
+      const channel = channelBelow(role, Option.getOrUndefined(project))
+      if (Option.isNone(channel)) return yield* refuse("assign", `${a} assigns within a project: name one`)
+      const parent = yield* board.task(parentId)
+      if (finished(parent)) return yield* refuse("assign", `#${parentId} is ${parent.state}: nothing more is assigned from it`)
+      const made = yield* board.createTask({
+        channel: channel.value,
+        text: input.brief,
+        labels: taskLabels({ for: input.to, from: role, kind: "assign", project, parent: Option.some(parentId) }),
+        ...(input.after ? { needs: input.after } : {}),
+      })
+      // A parent that already waits (no one holds it) waits for this child too.
+      if (parent.state !== "claimed") {
+        yield* orUndo(
+          board.task(parentId).pipe(
+            Effect.flatMap((now) => board.setNeeds(parentId, [...now.needs.filter((n) => n !== made.id), made.id])),
+          ),
+          board.cancel(made.id, "could not add it to its parent's needs"),
+        )
+      }
+      return ref(made)
+    })
+
+    const ask = Effect.fn("Talk.ask")(function*(question: string) {
+      yield* allowed("ask")
+      const id = yield* current("ask")
+      yield* fits("ask", question)
+      const mine = yield* board.task(id)
+      const task = yield* toTask("ask", mine)
+      const parent = Option.getOrThrow(parentOf(role))
+      const channel = channelAbove(role, Option.getOrUndefined(caller.project)).pipe(Option.getOrElse(() => mine.channel))
+      const made = yield* board.createTask({
+        channel,
+        text: question,
+        labels: taskLabels({ for: parent, from: role, kind: "ask", project: caller.project, parent: Option.some(id), about: id }),
+      })
+      const undo = board.cancel(made.id, "the question could not be raised")
+      if (task.kind === "ask" || task.kind === "failed") {
+        // A question I hold came from below and isn't mine to unblock later from above: it waits on
+        // my question through needs, so the answer up there only completes its own task.
+        yield* orUndo(board.block(id, summary(question)), undo)
+        yield* orUndo(
+          board.setNeeds(id, [...mine.needs.filter((n) => n !== made.id), made.id]).pipe(Effect.andThen(board.unblock(id))),
+          undo.pipe(Effect.andThen(board.unblock(id))),
+        )
+      } else {
+        yield* orUndo(board.block(id, summary(question)), undo)
+      }
+      yield* board.reply(id, `ask #${made.id} → ${parent}: ${summary(question)}`)
+      return ref(made)
+    })
+
+    const answer = Effect.fn("Talk.answer")(function*(id: TaskId, text: string) {
+      yield* allowed("answer")
+      yield* fits("answer", text, "answer: ")
+      const root = yield* board.task(id)
+      const question = yield* toTask("answer", root)
+      if (question.kind !== "ask" && question.kind !== "failed") {
+        return yield* refuse("answer", `#${id} is ${question.kind === "assign" ? "an assignment" : "a request"}, not a question`)
+      }
+      if (question.for !== role) return yield* refuse("answer", `#${id} is a question for the ${question.for}`)
+      if (root.state !== "ready" && root.state !== "claimed") {
+        return yield* refuse("answer", `#${id} is ${root.state}, not waiting for an answer`)
+      }
+      if (root.state === "ready") {
+        const claim = yield* board.claim(id)
+        yield* orUndo(board.complete(id, summary(text)), board.release(claim))
+      } else {
+        yield* board.complete(id, summary(text))
+      }
+      yield* resultReply(board, id, "answer", text)
+      // The task it is about: let it go, unless it waits on this question through needs (it is then
+      // ready by itself, and may be in a channel this caller can't write).
+      const about = aboutOf(root)
+      if (Option.isSome(about)) {
+        const asker = yield* board.task(about.value)
+        if (!asker.needs.includes(id)) {
+          yield* board.reply(about.value, `answer: ${text}`)
+          if (question.kind === "failed") yield* board.reopen(about.value)
+          else yield* board.unblock(about.value)
+        }
+      }
+    })
+
+    const done = Effect.fn("Talk.done")(function*(result: string) {
+      yield* allowed("done")
+      const task = yield* current("done")
+      yield* fits("done", result, "done: ")
+      yield* board.complete(task, summary(result))
+      yield* resultReply(board, task, "done", result)
+    })
+
+    const fail = Effect.fn("Talk.fail")(function*(reason: string) {
+      yield* allowed("fail")
+      const task = yield* current("fail")
+      yield* failAndRaise(board, task, reason)
+    })
+
+    const wait = Effect.fn("Talk.wait")(function*() {
+      yield* allowed("wait")
+      const task = yield* current("wait")
+      const children = yield* openChildren(task)
+      if (children.length === 0) {
+        return yield* refuse("wait", `nothing to wait for: no open task was assigned from #${task}; assign one, or finish with done`)
+      }
+      const needs = children.map((t) => t.id)
+      const now = yield* board.task(task)
+      const same = now.needs.length === needs.length && needs.every((n) => now.needs.includes(n))
+      if (now.state !== "claimed" && same) return
+      if (now.state === "claimed") yield* board.block(task, `waiting on ${needs.map((n) => `#${n}`).join(" ")}`)
+      yield* board.setNeeds(task, needs)
+      if (now.state === "claimed") yield* board.unblock(task)
+    })
+
+    const cancel = Effect.fn("Talk.cancel")(function*(id: TaskId, reason: string) {
+      yield* allowed("cancel")
+      const child = yield* board.task(id).pipe(Effect.flatMap((t) => toTask("cancel", t)))
+      if (child.kind !== "assign" || child.from !== role) return yield* refuse("cancel", `#${id} was not assigned by ${a}`)
+      yield* board.cancel(id, summary(reason))
+      if (Option.isSome(child.parent)) {
+        const parent = yield* board.task(child.parent.value)
+        if (parent.needs.includes(id)) yield* board.setNeeds(parent.id, parent.needs.filter((n) => n !== id))
+      }
+    })
+
+    return Talk.of({ request, assign, ask, answer, done, fail, wait, cancel })
+  }),
+)

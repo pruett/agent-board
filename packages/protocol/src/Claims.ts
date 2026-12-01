@@ -20,10 +20,15 @@ export class ClaimState extends Schema.Class<ClaimState>("@agent-board/protocol/
   held: Schema.Boolean,
 }) {}
 
+/** Narrows `next`: only these projects' tasks (absent: every project). The orchestrator's tasks in main are never narrowed. */
+export interface NextOptions {
+  readonly projects?: ReadonlyArray<string>
+}
+
 /** The runner's verbs: next, renew, release, state, fail, started. */
 export class Claims extends Context.Service<Claims, {
   /** The oldest ready task for any of these roles; waits a while, then none. */
-  next(roles: ReadonlyArray<Role>): Effect.Effect<Option.Option<Claim>, BoardError>
+  next(roles: ReadonlyArray<Role>, options?: NextOptions): Effect.Effect<Option.Option<Claim>, BoardError>
   /** Keep the lease while the session runs. */
   renew(claim: Claim): Effect.Effect<void, BoardError>
   /** Give the task back; it is ready again. */
