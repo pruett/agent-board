@@ -4,7 +4,7 @@
  *   boards list         every board, its age and URL; `*` marks the one this command would use
  * Both use OPS_TOKEN (the Worker's `/_ops/` secret). Every board takes the same BOARD_TOKEN.
  */
-import { DEFAULT_BOARD } from "../hosts/cloudflare/src/boards.ts"
+import { DEFAULT_BOARD } from "../worker/src/boards.ts"
 
 type Board = { name: string; createdAt: string; url: string }
 export const boardsUsage = "usage: bun run vb boards new <name> | boards list"

@@ -9,7 +9,7 @@
  */
 import { join } from "node:path"
 import { parseEnv } from "node:util"
-import { boardSite, DEFAULT_BOARD } from "../hosts/cloudflare/src/boards.ts"
+import { boardSite, DEFAULT_BOARD } from "../worker/src/boards.ts"
 
 export const repoRoot = join(import.meta.dir, "..")
 
