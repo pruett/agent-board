@@ -1,0 +1,80 @@
+/** The prompt builder and the pure pieces of a session's spec. */
+import { describe, expect, test } from "bun:test"
+import { DateTime, Option } from "effect"
+import { Thread, ThreadMessage, type Resolved } from "@agent-board/protocol"
+import { agentCommand, buildPrompt, sessionEnv, sessionName, workingDirectory } from "@agent-board/runner"
+import { makeTask, note } from "./support/runner/fakes.ts"
+
+const at = DateTime.makeUnsafe("2026-12-01T10:00:00Z")
+const resolved = (over: Partial<Resolved> = {}): Resolved => ({
+  settings: {},
+  workingDirectory: Option.none(),
+  roleDescription: Option.none(),
+  notes: [],
+  ...over,
+})
+
+describe("buildPrompt", () => {
+  const task = makeTask("412", "implementer", "suppco", "Add retry to the export job.")
+  const thread = new Thread({
+    task,
+    messages: [
+      new ThreadMessage({ from: "implementer", at, text: "ask 415 → lead: retry 3 times?" }),
+      new ThreadMessage({ from: "lead", at, text: "answer: 3 times, 2 s apart" }),
+    ],
+  })
+
+  test("manual, role, notes, then the thread with brief first and messages in order", () => {
+    const prompt = buildPrompt({
+      manual: "THE MANUAL",
+      role: "implementer",
+      roleDescription: "THE ROLE",
+      notes: [note("n1", "Run the full suite.", "implementer"), note("n2", "Never test against prod.")],
+      thread,
+    })
+    const order = ["## Manual", "THE MANUAL", "## Your role: implementer", "THE ROLE", "## Notes", "Run the full suite.",
+      "Never test against prod.", "## Task 412", "Add retry to the export job.", "retry 3 times?", "3 times, 2 s apart"]
+    const positions = order.map((s) => prompt.indexOf(s))
+    expect(positions.every((p) => p >= 0)).toBe(true)
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions)
+  })
+
+  test("a note aimed at another role is left out; no notes means no notes section", () => {
+    const prompt = buildPrompt({
+      manual: "M",
+      role: "implementer",
+      roleDescription: "R",
+      notes: [note("n1", "for reviewers only", "reviewer")],
+      thread,
+    })
+    expect(prompt).not.toContain("for reviewers only")
+    expect(prompt).not.toContain("## Notes")
+  })
+})
+
+describe("session spec pieces", () => {
+  test("name: project-id-role, or main for the orchestrator", () => {
+    expect(sessionName(makeTask("412", "implementer", "suppco"))).toBe("suppco-412-implementer")
+    expect(sessionName(makeTask("7", "orchestrator", undefined))).toBe("main-7-orchestrator")
+  })
+
+  test("working directory: the machine's setting, else the default root", () => {
+    const task = makeTask("1", "lead", "suppco")
+    expect(workingDirectory(task, resolved({ workingDirectory: Option.some("/srv/suppco") }), "/root"))
+      .toEqual({ path: "/srv/suppco", isDefault: false })
+    expect(workingDirectory(task, resolved(), "/root/")).toEqual({ path: "/root/suppco", isDefault: true })
+  })
+
+  test("command: claude by default, with --model when the role's model is set", () => {
+    expect(agentCommand("implementer", resolved())).toEqual(["claude"])
+    expect(agentCommand("implementer", resolved({ settings: { "implementer.model": "opus" } })))
+      .toEqual(["claude", "--model", "opus"])
+    expect(agentCommand("reviewer", resolved({ settings: { "implementer.model": "opus" } }), { reviewer: ["codex"] }))
+      .toEqual(["codex"])
+  })
+
+  test("env: no BOARD_PROJECT without a project", () => {
+    const env = sessionEnv({ task: makeTask("7", "orchestrator", undefined), machine: "m", boardUrl: "u", token: "t" })
+    expect(env).toEqual({ BOARD_URL: "u", BOARD_TOKEN: "t", BOARD_ROLE: "orchestrator", BOARD_TASK: "7", BOARD_MACHINE: "m" })
+  })
+})
