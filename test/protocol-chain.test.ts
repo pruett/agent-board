@@ -117,13 +117,13 @@ describe("chain: permissions", () => {
     expect(permissions("owner")).toEqual({ main: ["read", "post", "label"], "p/": ["read"], "context/": ["read", "post", "label"] })
     expect(permissions("orchestrator", ["suppco"])).toEqual({
       main: ["read", "post", "label", "manage"],
-      "p/suppco": ["read", "post", "label"],
+      "p/suppco": ["read", "post", "label", "manage"],
       "p/suppco/work": ["read"],
       "context/": ["read", "post", "label"],
     })
     expect(permissions("lead", ["suppco"])).toEqual({
       "p/suppco": ["read", "post", "label", "manage"],
-      "p/suppco/work": ["read", "post", "label"],
+      "p/suppco/work": ["read", "post", "label", "manage"],
       "context/suppco": ["read", "post", "label"],
       "context/org": ["read"],
     })
@@ -136,10 +136,12 @@ describe("chain: permissions", () => {
     }
   })
 
-  test("manage only where a parent parks a task it doesn't own: main for the orchestrator, the project's channel for a lead", () => {
+  test("manage only on the two links below a parent: where it parks its own task, and where it parks a question from below", () => {
     for (const role of roles) {
-      const managed = Object.entries(permissions(role, ["a", "b"])).filter(([, p]) => p.includes("manage")).map(([c]) => c)
-      expect(managed).toEqual(role === "orchestrator" ? ["main"] : role === "lead" ? ["p/a", "p/b"] : [])
+      const managed = Object.entries(permissions(role, ["a", "b"])).filter(([, p]) => p.includes("manage")).map(([c]) => c).sort()
+      expect(managed).toEqual(
+        role === "orchestrator" ? ["main", "p/a", "p/b"] : role === "lead" ? ["p/a", "p/a/work", "p/b", "p/b/work"] : [],
+      )
     }
   })
 

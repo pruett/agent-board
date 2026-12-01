@@ -3,8 +3,8 @@ import { Effect, Layer, Option } from "effect"
 import { Board, type TaskId } from "./Board.ts"
 import { Caller } from "./Caller.ts"
 import { projectChannel, workChannel } from "./chain.ts"
-import { protocolTasks, readyFor, toTask } from "./internal.ts"
-import { Read, type Task, type TaskTree, Thread, ThreadMessage } from "./Read.ts"
+import { label, protocolTasks, readyFor, toTask } from "./internal.ts"
+import { Read, Task, type TaskTree, Thread, ThreadMessage } from "./Read.ts"
 
 /** Read over Board, for the Caller. */
 export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
@@ -35,13 +35,29 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
       return tasks.filter((t) => Option.match(t.parent, { onNone: () => true, onSome: (p) => !ids.has(p) })).map(node)
     })
 
+    /**
+     * The task and its thread, oldest first. The result is the full text its labelled result reply
+     * holds (VB keeps a summary when it is long). A question this task waits on through needs (an
+     * ask passed up the chain) shows here too, with its answer, so the next session sees it.
+     */
     const thread = Effect.fn("Read.thread")(function*(id: TaskId) {
-      const task = yield* board.task(id).pipe(Effect.flatMap((t) => toTask("thread", t)))
+      const root = yield* board.task(id)
+      const task = yield* toTask("thread", root)
       const found = yield* board.thread(id)
-      const messages = [found.root, ...found.replies].map((m) =>
-        new ThreadMessage({ from: m.author, at: m.at, text: m.text })
-      )
-      return new Thread({ task, messages })
+      const asked = yield* Effect.forEach(root.needs, (need) =>
+        board.task(need).pipe(
+          Effect.flatMap((t) => toTask("thread", t)),
+          Effect.flatMap((t) => (t.kind === "ask" ? board.thread(need).pipe(Effect.map((th) => [th.root, ...th.replies])) : Effect.succeed([]))),
+          Effect.orElseSucceed(() => []),
+        ))
+      const messages = [found.root, ...found.replies, ...asked.flat()]
+        .sort((a, b) => a.at.epochMilliseconds - b.at.epochMilliseconds)
+        .map((m) => new ThreadMessage({ from: m.author, at: m.at, text: m.text }))
+      const full = found.replies.findLast((m) => m.labels[label.result] !== undefined)
+      const result = full === undefined
+        ? task.result
+        : Option.some(full.text.slice(`${full.labels[label.result]}: `.length))
+      return new Thread({ task: new Task({ ...task, result }), messages })
     })
 
     return Read.of({ inbox, tree, thread })

@@ -109,20 +109,48 @@ export const readyFor = (
     }),
   )
 
+/** VB's limits: a task's result or a hold's reason, and a message's text. */
+export const RESULT_MAX = 1_000
+export const MESSAGE_MAX = 10_000
+
+/** What VB keeps as a result or reason: the text when it fits, else its first line cut to fit. */
+export const summary = (text: string): string => {
+  if (text.length <= RESULT_MAX) return text
+  const first = text.split("\n").find((line) => line.trim() !== "")?.trim() ?? text.trim()
+  return first.length <= RESULT_MAX ? first : `${first.slice(0, RESULT_MAX - 1)}…`
+}
+
+/** Refuses, before any write, text that won't fit in one message after `prefix`. */
+export const fits = (operation: string, text: string, prefix = "") =>
+  prefix.length + text.length <= MESSAGE_MAX
+    ? Effect.void
+    : Effect.fail(
+      new BoardError({
+        operation,
+        reason: `the text is ${text.length} characters; at most ${MESSAGE_MAX - prefix.length} fit in one message`,
+        code: "text_too_long",
+      }),
+    )
+
+/** The reply that records a task's full result: `<kind>: <text>`, labelled so Read.thread finds it. */
+export const resultReply = (board: Board["Service"], thread: TaskId, kind: "done" | "answer" | "failed", text: string) =>
+  board.reply(thread, `${kind}: ${text}`, { [label.result]: kind })
+
 /**
  * Give up a task the caller holds and tell its parent: fail it with the reason, note it in its
  * thread, and raise an ask of kind `failed` in the channel above, about the failed task.
  */
 export const failAndRaise = Effect.fnUntraced(function*(board: Board["Service"], id: TaskId, reason: string) {
+  yield* fits("fail", reason, "failed: ")
   const root = yield* board.task(id)
   const failed = yield* toTask("fail", root)
-  yield* board.fail(id, reason)
-  yield* board.reply(id, `failed: ${reason}`)
+  yield* board.fail(id, summary(reason))
+  yield* resultReply(board, id, "failed", reason)
   const parent = parentOf(failed.for)
   if (Option.isNone(parent)) return
   yield* board.createTask({
     channel: root.channel,
-    text: `#${id} failed: ${reason}`,
+    text: `#${id} failed: ${summary(reason)}`,
     labels: taskLabels({
       for: parent.value,
       from: failed.for,

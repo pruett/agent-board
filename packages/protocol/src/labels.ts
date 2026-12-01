@@ -21,6 +21,8 @@ export const label = {
   role: "ab.role",
   /** Context entry root: set when the entry was removed; its history stays. */
   retired: "ab.retired",
+  /** Reply: the full text of a task's result (`done`, `answer` or `failed`), as `<value>: <text>`. */
+  result: "ab.result",
   /** Task root: the claim that holds it now, as `<epoch>.<nonce>`; the secret is derived from the token and the nonce. */
   claim: "ab.claim",
 } as const

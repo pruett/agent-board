@@ -1,0 +1,398 @@
+/**
+ * Regression tests from an outside check of the protocol (each once a demonstrated defect), plus
+ * escalation and long-text cases, each on a fresh real VB board.
+ */
+import { expect, test } from "bun:test"
+import { Effect, Exit, Option } from "effect"
+import { Board, Caller, Claims, Entries, Read, Talk, type Role, type TaskId } from "@agent-board/protocol"
+import { startBoard, type TestBoard } from "./support/protocol-board.ts"
+
+type Services = Board | Caller | Claims | Entries | Read | Talk
+function session(tb: TestBoard) {
+  const run = <A, E>(role: Role, effect: Effect.Effect<A, E, Services>, opts: { task?: TaskId; project?: string } = {}) =>
+    Effect.runPromise(effect.pipe(Effect.provide(tb.as(role, {
+      project: role === "owner" || role === "orchestrator" ? undefined : "a", ...opts,
+    }))))
+  const talk = <A, E>(role: Role, task: TaskId, f: (t: Talk["Service"]) => Effect.Effect<A, E>) =>
+    run(role, Talk.use(f), { task })
+  const claim = async (role: Role, projects?: string[]) => Option.getOrThrow(await run(role,
+    Claims.use((c) => c.next([role], projects ? { projects } : undefined))))
+  const state = (id: TaskId) => run("owner", Board.use((b) => b.task(id)).pipe(Effect.map((t) => t.state)))
+  const lead = async (project = "a") => {
+    const root = await run("owner", Talk.use((t) => t.request("owner request")))
+    expect((await claim("orchestrator")).task.id).toBe(root.id)
+    const parent = await talk("orchestrator", root.id, (t) => t.assign({ to: "lead", project, brief: "lead task" }))
+    await talk("orchestrator", root.id, (t) => t.wait())
+    const held = await claim("lead", [project])
+    expect(held.task.id).toBe(parent.id)
+    return { root, parent, held }
+  }
+  const child = (parent: TaskId, to: "implementer" | "reviewer" | "researcher" = "implementer") =>
+    talk("lead", parent, (t) => t.assign({ to, brief: `${to} task` }))
+  return { run, talk, claim, state, lead, child }
+}
+
+function check(name: string, f: (s: ReturnType<typeof session>, tb: TestBoard) => Promise<void>, projects = ["a", "ab"]) {
+  test(name, async () => {
+    const tb = await startBoard(projects)
+    try { await f(session(tb), tb) } finally { tb.close() }
+  })
+}
+
+check("full request result and ordered reviewer", async (s) => {
+  const { root, parent } = await s.lead()
+  const impl = await s.child(parent.id)
+  const rev = await s.talk("lead", parent.id, (t) => t.assign({ to: "reviewer", brief: "review", after: [impl.id] }))
+  await s.talk("lead", parent.id, (t) => t.wait())
+  expect(Option.isNone(await s.run("reviewer", Claims.use((c) => c.next(["reviewer"]))))).toBe(true)
+  await s.claim("implementer")
+  await s.talk("implementer", impl.id, (t) => t.done("implemented"))
+  expect(await s.state(parent.id)).toBe("waiting")
+  await s.claim("reviewer")
+  await s.talk("reviewer", rev.id, (t) => t.done("reviewed"))
+  expect(await s.state(parent.id)).toBe("ready")
+  expect((await s.claim("lead")).task.id).toBe(parent.id)
+  await s.talk("lead", parent.id, (t) => t.done("shipped"))
+  expect(await s.state(root.id)).toBe("ready")
+  await s.claim("orchestrator")
+  await s.talk("orchestrator", root.id, (t) => t.done("result"))
+  const thread = await s.run("owner", Read.use((r) => r.thread(root.id)))
+  expect(thread.task.result).toEqual(Option.some("result"))
+  expect(thread.messages.at(-1)?.text).toBe("done: result")
+})
+
+check("wait twice still releases only after last child", async (s) => {
+  const { parent } = await s.lead()
+  const one = await s.child(parent.id)
+  const two = await s.child(parent.id, "reviewer")
+  await s.talk("lead", parent.id, (t) => t.wait())
+  await s.talk("lead", parent.id, (t) => t.wait())
+  await s.claim("implementer")
+  await s.talk("implementer", one.id, (t) => t.done("one"))
+  expect(await s.state(parent.id)).toBe("waiting")
+  await s.claim("reviewer")
+  await s.talk("reviewer", two.id, (t) => t.done("two"))
+  expect(await s.state(parent.id)).toBe("ready")
+})
+
+check("wait after child completed leaves parent able to finish", async (s) => {
+  const { parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.claim("implementer")
+  await s.talk("implementer", one.id, (t) => t.done("done"))
+  const result = await s.talk("lead", parent.id, (t) => Effect.exit(t.wait()))
+  expect(Exit.isFailure(result)).toBe(true)
+  expect(await s.state(parent.id)).toBe("claimed")
+  await s.talk("lead", parent.id, (t) => t.done("done"))
+})
+
+check("adding child after wait cannot release parent early", async (s) => {
+  const { parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.talk("lead", parent.id, (t) => t.wait())
+  const two = await s.child(parent.id, "reviewer")
+  await s.claim("implementer")
+  await s.talk("implementer", one.id, (t) => t.done("one"))
+  expect(await s.state(parent.id)).toBe("waiting")
+  await s.claim("reviewer")
+  await s.talk("reviewer", two.id, (t) => t.done("two"))
+  expect(await s.state(parent.id)).toBe("ready")
+})
+
+check("adding child then waiting again tracks both", async (s) => {
+  const { parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.talk("lead", parent.id, (t) => t.wait())
+  const two = await s.child(parent.id, "reviewer")
+  await s.talk("lead", parent.id, (t) => t.wait())
+  await s.claim("implementer")
+  await s.talk("implementer", one.id, (t) => t.done("one"))
+  expect(await s.state(parent.id)).toBe("waiting")
+  await s.claim("reviewer")
+  await s.talk("reviewer", two.id, (t) => t.done("two"))
+  expect(await s.state(parent.id)).toBe("ready")
+})
+
+check("cancel final child readies waiting parent", async (s) => {
+  const { parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.talk("lead", parent.id, (t) => t.wait())
+  await s.run("lead", Talk.use((t) => t.cancel(one.id, "no longer needed")))
+  expect(await s.state(parent.id)).toBe("ready")
+})
+
+check("failure answer then completion readies parent", async (s) => {
+  const { parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.talk("lead", parent.id, (t) => t.wait())
+  const claim = await s.claim("implementer")
+  await s.run("implementer", Claims.use((c) => c.fail(claim, "failed")))
+  const failed = await s.claim("lead")
+  expect(failed.task.kind).toBe("failed")
+  await s.talk("lead", failed.task.id, (t) => t.answer(failed.task.id, "retry"))
+  expect(await s.state(one.id)).toBe("ready")
+  await s.claim("implementer")
+  await s.talk("implementer", one.id, (t) => t.done("done"))
+  expect(await s.state(parent.id)).toBe("ready")
+})
+
+check("nested ask answer must unblock the ask in the lower channel", async (s) => {
+  const { root, parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.talk("lead", parent.id, (t) => t.wait())
+  await s.claim("implementer")
+  const question = await s.talk("implementer", one.id, (t) => t.ask("which strategy?"))
+  expect(await s.state(one.id)).toBe("blocked")
+  expect((await s.run("lead", Read.use((r) => r.inbox()))).map((t) => t.id)).toContain(question.id)
+  await s.claim("lead")
+  const upstream = await s.talk("lead", question.id, (t) => t.ask("need orchestrator input"))
+  const outcome = await s.run("orchestrator", Talk.use((t) => Effect.exit(t.answer(upstream.id, "yes"))))
+  expect(await s.state(question.id)).toBe("ready")
+  await s.claim("lead")
+  await s.talk("lead", question.id, (t) => t.answer(question.id, "yes"))
+  await s.claim("implementer")
+  await s.talk("implementer", one.id, (t) => t.done("yes"))
+  expect(await s.state(parent.id)).toBe("ready")
+  expect(await s.state(root.id)).toBe("waiting")
+})
+
+check("concurrent entries.set creates one key with full history", async (s) => {
+  await Promise.all([
+    s.run("owner", Entries.use((e) => e.set("org", "repo", "repo-one"))),
+    s.run("owner", Entries.use((e) => e.set("org", "repo", "repo-two"))),
+  ])
+  const entries = await s.run("owner", Entries.use((e) => e.show("org")))
+  expect(entries.filter((e) => e.kind === "setting" && e.key === "repo")).toHaveLength(1)
+  expect(await s.run("owner", Entries.use((e) => e.history("org", "repo")))).toHaveLength(2)
+})
+
+check("an ask over the message limit is refused before any write: no orphan question, the task still held", async (s) => {
+  const { parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.claim("implementer")
+  const before = await s.run("lead", Read.use((r) => r.inbox()))
+  const outcome = await s.talk("implementer", one.id, (t) => Effect.exit(t.ask("q".repeat(10_001))))
+  expect(Option.getOrThrow(Exit.findErrorOption(outcome))).toMatchObject({ _tag: "BoardError", code: "text_too_long" })
+  const after = await s.run("lead", Read.use((r) => r.inbox()))
+  expect(after.map((t) => t.id)).toEqual(before.map((t) => t.id))
+  expect(await s.state(one.id)).toBe("claimed")
+})
+
+check("an answer over the message limit is refused before any write: the ask stays ready, the asker blocked", async (s) => {
+  const { parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.talk("lead", parent.id, (t) => t.wait())
+  await s.claim("implementer")
+  const question = await s.talk("implementer", one.id, (t) => t.ask("question"))
+  const outcome = await s.run("lead", Talk.use((t) => Effect.exit(t.answer(question.id, "a".repeat(10_001)))))
+  expect(Option.getOrThrow(Exit.findErrorOption(outcome))).toMatchObject({ _tag: "BoardError", code: "text_too_long" })
+  expect(await s.state(question.id)).toBe("ready")
+  expect(await s.state(one.id)).toBe("blocked")
+})
+
+check("done over the message limit is refused before any write: the task stays held", async (s) => {
+  const { parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.claim("implementer")
+  const outcome = await s.talk("implementer", one.id, (t) => Effect.exit(t.done("d".repeat(10_001))))
+  expect(Option.getOrThrow(Exit.findErrorOption(outcome))).toMatchObject({ code: "text_too_long" })
+  expect(await s.state(one.id)).toBe("claimed")
+})
+
+check("5,000-character ask, answer and done: VB keeps a first-line summary, the thread keeps the full text", async (s) => {
+  const long = (head: string) => `${head}\n${"x".repeat(5_000 - head.length - 1)}`
+  const { parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.talk("lead", parent.id, (t) => t.wait())
+  await s.claim("implementer")
+  const q = long("which retry strategy?")
+  const question = await s.talk("implementer", one.id, (t) => t.ask(q))
+  expect(await s.state(one.id)).toBe("blocked")
+  const asked = await s.run("lead", Read.use((r) => r.thread(question.id)))
+  expect(asked.task.brief).toBe(q)
+
+  const a = long("three times, two seconds apart")
+  await s.run("lead", Talk.use((t) => t.answer(question.id, a)))
+  expect(await s.state(one.id)).toBe("ready")
+  const answered = await s.run("lead", Read.use((r) => r.thread(question.id)))
+  expect(answered.task.result).toEqual(Option.some(a))
+  const kept = await s.run("owner", Board.use((b) => b.task(question.id)))
+  expect(kept.result).toEqual(Option.some("three times, two seconds apart"))
+  expect((await s.run("implementer", Read.use((r) => r.thread(one.id)))).messages.map((m) => m.text)).toContain(`answer: ${a}`)
+
+  await s.claim("implementer")
+  const d = long("retry shipped")
+  await s.talk("implementer", one.id, (t) => t.done(d))
+  const thread = await s.run("lead", Read.use((r) => r.thread(one.id)))
+  expect(thread.task.state).toBe("completed")
+  expect(thread.task.result).toEqual(Option.some(d))
+  expect((await s.run("owner", Board.use((b) => b.task(one.id)))).result).toEqual(Option.some("retry shipped"))
+  expect(await s.state(parent.id)).toBe("ready")
+})
+
+check("a single line over 1,000 characters is cut to fit as the summary", async (s) => {
+  const { parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.claim("implementer")
+  await s.talk("implementer", one.id, (t) => t.done("z".repeat(1_500)))
+  const kept = Option.getOrThrow((await s.run("owner", Board.use((b) => b.task(one.id)))).result)
+  expect(kept.length).toBe(1_000)
+  expect(kept.endsWith("…")).toBe(true)
+  expect((await s.run("lead", Read.use((r) => r.thread(one.id)))).task.result).toEqual(Option.some("z".repeat(1_500)))
+})
+
+check("a two-level escalation reaches the owner's inbox and comes all the way back down", async (s) => {
+  const { root, parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.talk("lead", parent.id, (t) => t.wait())
+  await s.claim("implementer")
+
+  // implementer → lead
+  const q1 = await s.talk("implementer", one.id, (t) => t.ask("which bucket?"))
+  expect((await s.claim("lead")).task.id).toBe(q1.id)
+  // lead → orchestrator: the lead's question waits on it
+  const q2 = await s.talk("lead", q1.id, (t) => t.ask("staging or prod bucket for suppco?"))
+  expect(q2.channel).toBe("p/a")
+  expect(await s.state(q1.id)).toBe("waiting")
+  expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
+  // orchestrator → owner
+  const q3 = await s.talk("orchestrator", q2.id, (t) => t.ask("the bucket for suppco: staging or prod?"))
+  expect(q3.channel).toBe("main")
+  expect(await s.state(q2.id)).toBe("waiting")
+  const inbox = await s.run("owner", Read.use((r) => r.inbox()))
+  expect(inbox.map((t) => t.id)).toContain(q3.id)
+
+  // The owner answers in main only; the orchestrator's question is ready again.
+  await s.run("owner", Talk.use((t) => t.answer(q3.id, "staging")))
+  expect(await s.state(q2.id)).toBe("ready")
+  expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
+  const seen2 = await s.run("orchestrator", Read.use((r) => r.thread(q2.id)), { task: q2.id })
+  expect(seen2.messages.map((m) => m.text)).toContain("answer: staging")
+  await s.talk("orchestrator", q2.id, (t) => t.answer(q2.id, "staging, per the owner"))
+
+  // The lead's question is ready; a new lead session sees the answer and answers its implementer.
+  expect(await s.state(q1.id)).toBe("ready")
+  expect((await s.claim("lead")).task.id).toBe(q1.id)
+  const seen1 = await s.run("lead", Read.use((r) => r.thread(q1.id)), { task: q1.id })
+  expect(seen1.messages.map((m) => m.text)).toContain("answer: staging, per the owner")
+  await s.talk("lead", q1.id, (t) => t.answer(q1.id, "staging"))
+  expect(await s.state(one.id)).toBe("ready")
+
+  await s.claim("implementer")
+  await s.talk("implementer", one.id, (t) => t.done("used staging"))
+  expect(await s.state(parent.id)).toBe("ready")
+  expect(await s.state(root.id)).toBe("waiting")
+})
+
+check("1000 character failure raises failed ask", async (s) => {
+  const { parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.talk("lead", parent.id, (t) => t.wait())
+  const claimed = await s.claim("implementer")
+  const outcome = await s.run("implementer", Claims.use((c) => Effect.exit(c.fail(claimed, "f".repeat(1000)))))
+  const inbox = await s.run("lead", Read.use((r) => r.inbox()))
+  expect(Exit.isSuccess(outcome)).toBe(true)
+  expect(inbox.some((t) => t.kind === "failed")).toBe(true)
+})
+
+check("1000 character done completes and records result", async (s) => {
+  const { parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.claim("implementer")
+  const outcome = await s.talk("implementer", one.id, (t) => Effect.exit(t.done("d".repeat(1000))))
+  expect(Exit.isSuccess(outcome)).toBe(true)
+})
+
+check("wrong role answer and non-ask answer leave tasks intact", async (s) => {
+  const { parent } = await s.lead()
+  const one = await s.child(parent.id)
+  await s.claim("implementer")
+  const question = await s.talk("implementer", one.id, (t) => t.ask("question"))
+  const wrong = await s.run("orchestrator", Talk.use((t) => Effect.exit(t.answer(question.id, "wrong"))))
+  expect(Option.getOrThrow(Exit.findErrorOption(wrong))).toMatchObject({ _tag: "NotAllowed" })
+  expect(await s.state(question.id)).toBe("ready")
+  const nonAsk = await s.run("lead", Talk.use((t) => Effect.exit(t.answer(parent.id, "wrong"))))
+  expect(Option.getOrThrow(Exit.findErrorOption(nonAsk))).toMatchObject({ _tag: "NotAllowed" })
+  expect(await s.state(parent.id)).toBe("claimed")
+})
+
+check("done and ask without current task are refused", async (s) => {
+  for (const effect of [Talk.use((t) => t.done("done")), Talk.use((t) => t.ask("question"))]) {
+    const outcome = await s.run("implementer", Effect.exit(effect))
+    expect(Option.getOrThrow(Exit.findErrorOption(outcome))).toMatchObject({ _tag: "NoCurrentTask" })
+  }
+})
+
+check("prefix projects do not leak inbox tasks claims or context", async (s) => {
+  const { parent, held } = await s.lead("ab")
+  await s.run("lead", Claims.use((c) => c.release(held)))
+  expect(await s.state(parent.id)).toBe("ready")
+  const aInbox = await s.run("lead", Read.use((r) => r.inbox()), { project: "a" })
+  expect(aInbox.map((t) => t.id)).not.toContain(parent.id)
+  expect(Option.isNone(await s.run("lead", Claims.use((c) => c.next(["lead"], { projects: ["a"] }))))).toBe(true)
+  expect((await s.claim("lead", ["ab"])).task.id).toBe(parent.id)
+  await s.run("owner", Entries.use((e) => e.set({ project: "ab" }, "repo", "ab-secret")))
+  const context = await s.run("implementer", Entries.use((e) => e.resolve({ project: Option.some("a"), role: "implementer", machine: "mac-1" })))
+  expect(context.settings.repo).toBeUndefined()
+})
+
+check("single-project tokens cannot read or write other project context", async (s) => {
+  await s.run("owner", Entries.use((e) => e.remember({ project: "b" }, "private note")))
+  for (const role of ["implementer", "reviewer", "researcher"] satisfies Role[]) {
+    const read = await s.run(role, Entries.use((e) => e.show({ project: "b" })))
+    expect(read).toEqual([])
+    const write = await s.run(role, Entries.use((e) => Effect.exit(e.remember({ project: "b" }, "sneaky"))))
+    expect(Option.getOrThrow(Exit.findErrorOption(write))).toMatchObject({ _tag: "BoardError", status: 403 })
+  }
+}, ["a"])
+
+check("every role token is denied writes outside its links and context", async (s) => {
+  const denied: ReadonlyArray<readonly [Role, string]> = [
+    ["owner", "p/a"], ["owner", "p/a/work"], ["owner", "foreign"],
+    ["orchestrator", "p/a/work"], ["orchestrator", "p/b"], ["orchestrator", "foreign"],
+    ["lead", "main"], ["lead", "p/b"], ["lead", "context/b"], ["lead", "context/org"],
+    ["implementer", "main"], ["implementer", "p/a"], ["implementer", "p/b/work"], ["implementer", "context/b"],
+    ["reviewer", "main"], ["reviewer", "p/a"], ["reviewer", "context/b"],
+    ["researcher", "main"], ["researcher", "p/a"], ["researcher", "context/b"],
+  ]
+  for (const [role, channel] of denied) {
+    const outcome = await s.run(role, Board.use((b) => Effect.exit(b.post(channel, "no access"))))
+    expect(Option.getOrThrow(Exit.findErrorOption(outcome))).toMatchObject({ _tag: "BoardError", status: 403 })
+  }
+}, ["a"])
+
+check("role notes in org and project both resolve only for that role", async (s) => {
+  await s.run("owner", Entries.use((e) => e.remember("org", "org implementer note", "implementer")))
+  await s.run("lead", Entries.use((e) => e.remember({ project: "a" }, "project implementer note", "implementer")))
+  for (const role of ["implementer", "reviewer"] satisfies Role[]) {
+    const resolved = await s.run(role, Entries.use((e) => e.resolve({ project: Option.some("a"), role, machine: "mac-1" })))
+    expect(resolved.notes.map((n) => n.text)).toEqual(role === "implementer" ? ["org implementer note", "project implementer note"] : [])
+  }
+})
+
+check("invalid project channel assignment has no task side effects", async (s) => {
+  const root = await s.run("owner", Talk.use((t) => t.request("invalid projects")))
+  await s.claim("orchestrator")
+  for (const project of ["has space", "UPPER", "a=ab", "a/../b", "a//b"]) {
+    const outcome = await s.talk("orchestrator", root.id, (t) => Effect.exit(t.assign({ to: "lead", project, brief: "invalid" })))
+    expect(Exit.isFailure(outcome)).toBe(true)
+    expect(await s.state(root.id)).toBe("claimed")
+  }
+  expect(await s.run("owner", Board.use((b) => b.listTasks("p/", { state: "all" })))).toHaveLength(0)
+})
+
+check("labels preserve spaces and equals", async (s) => {
+  const message = await s.run("owner", Board.use((b) => b.post("context/org", "labeled", { custom: "a=b c=d" })))
+  const found = await s.run("owner", Board.use((b) => b.threads("context/org", { custom: "a=b c=d" })))
+  expect(found.map((t) => t.root.id)).toEqual([message.id])
+})
+
+check("brief and note above board limit refuse without changing parent", async (s) => {
+  const { parent } = await s.lead()
+  const assign = await s.talk("lead", parent.id, (t) => Effect.exit(t.assign({ to: "implementer", brief: "x".repeat(10001) })))
+  expect(Exit.isFailure(assign)).toBe(true)
+  expect(await s.state(parent.id)).toBe("claimed")
+  const note = await s.run("implementer", Entries.use((e) => Effect.exit(e.remember({ project: "a" }, "x".repeat(10001)))))
+  expect(Exit.isFailure(note)).toBe(true)
+  expect(await s.run("owner", Entries.use((e) => e.show({ project: "a" })))).toHaveLength(0)
+})

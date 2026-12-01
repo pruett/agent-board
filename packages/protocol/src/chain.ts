@@ -155,10 +155,12 @@ const read: ReadonlyArray<Permission> = ["read"]
 /**
  * The VB permissions a role's token needs, for the projects it serves, and nothing wider:
  * - owner: write in main (requests, answers to the orchestrator), read every project, write context.
- * - orchestrator: manage in main (it parks the owner's request on its leads' tasks), write in each
- *   project's channel, read each work channel, write context.
- * - lead: manage in its project's channel (it parks the orchestrator's task on its contributors'),
- *   write in the work channel, read org context, write its project's context.
+ * - orchestrator: manage in main (it parks the owner's request on its leads' tasks) and in each
+ *   project's channel (it parks a lead's question on its own question to the owner), read each
+ *   work channel, write context.
+ * - lead: manage in its project's channel (it parks the orchestrator's task on its contributors')
+ *   and in the work channel (it parks a contributor's question on its own question upward), read
+ *   org context, write its project's context.
  * - contributor: write in the work channel, read org context, write its project's context (remember).
  */
 export const permissions = (role: Role, projects: ReadonlyArray<string> = []): Permissions => {
@@ -172,7 +174,7 @@ export const permissions = (role: Role, projects: ReadonlyArray<string> = []): P
     case "orchestrator":
       out[mainChannel] = manage
       for (const p of projects) {
-        out[projectChannel(p)] = write
+        out[projectChannel(p)] = manage
         out[workChannel(p)] = read
       }
       out["context/"] = write
@@ -180,7 +182,7 @@ export const permissions = (role: Role, projects: ReadonlyArray<string> = []): P
     case "lead":
       for (const p of projects) {
         out[projectChannel(p)] = manage
-        out[workChannel(p)] = write
+        out[workChannel(p)] = manage
         out[projectContextChannel(p)] = write
       }
       out[orgContextChannel] = read

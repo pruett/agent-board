@@ -128,10 +128,13 @@ export class Board extends Context.Service<Board, {
   reopen(id: TaskId): Effect.Effect<void, BoardError>
   /** Close a task without a result, with why. */
   cancel(id: TaskId, reason?: string): Effect.Effect<void, BoardError>
-  /** Post a root message in a channel. */
-  post(channel: string, text: string, labels?: Labels): Effect.Effect<Message, BoardError>
-  /** Reply in a thread. */
-  reply(thread: MessageId, text: string): Effect.Effect<Message, BoardError>
+  /**
+   * Post a root message in a channel. With `id`, an idempotency key: the same caller posting
+   * under it again gets the first message back; another caller gets `duplicate_id`.
+   */
+  post(channel: string, text: string, labels?: Labels, id?: string): Effect.Effect<Message, BoardError>
+  /** Reply in a thread, with labels on the reply if given. */
+  reply(thread: MessageId, text: string, labels?: Labels): Effect.Effect<Message, BoardError>
   /** Replace a message's labels (the board's own, under `board.`, stay). */
   setLabels(message: MessageId, labels: Labels): Effect.Effect<void, BoardError>
   /** The tasks in a channel matching the filter, oldest first. */
@@ -431,13 +434,17 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     yield* call("cancel", OneTask, post(`/tasks/${at(id)}/cancel`, { reason }))
   })
 
-  const postMessage = Effect.fn("Board.post")(function*(channel: string, text: string, labels?: Labels) {
-    const { message } = yield* call("post", OneMessage, post("/messages", { channel, text, ...(labels ? { labels } : {}) }))
+  const postMessage = Effect.fn("Board.post")(function*(channel: string, text: string, labels?: Labels, id?: string) {
+    const { message } = yield* call(
+      "post",
+      OneMessage,
+      post("/messages", { channel, text, ...(labels ? { labels } : {}), ...(id ? { id } : {}) }),
+    )
     return toMessage(message)
   })
 
-  const reply = Effect.fn("Board.reply")(function*(thread: MessageId, text: string) {
-    const { message } = yield* call("reply", OneMessage, post("/messages", { re: thread, text }))
+  const reply = Effect.fn("Board.reply")(function*(thread: MessageId, text: string, labels?: Labels) {
+    const { message } = yield* call("reply", OneMessage, post("/messages", { re: thread, text, ...(labels ? { labels } : {}) }))
     return toMessage(message)
   })
 

@@ -20,7 +20,7 @@ import {
   SettingKey,
 } from "./Entries.ts"
 import { BoardError, NotAllowed, UnknownSetting } from "./errors.ts"
-import { label } from "./internal.ts"
+import { fits, label } from "./internal.ts"
 
 type Kind = Entry["kind"]
 
@@ -67,8 +67,23 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
     /** Every entry thread in a scope of one kind, retired ones included. */
     const threadsOf = (scope: Scope, kind: Kind) => board.threads(channelOf(scope), { [label.entry]: kind })
 
-    const current = (t: ThreadSummary): Message => Option.getOrElse(t.last, () => t.root)
+    /** A keyed entry (setting, role) has a header root and one reply per value; a note is its root. */
+    const keyed = (root: Message) => root.labels[label.entry] !== "note"
+    /** The current value's message: the newest reply of a keyed entry (none before its first value lands), a note's root. */
+    const current = (t: ThreadSummary): Option.Option<Message> => (keyed(t.root) ? t.last : Option.some(t.root))
     const live = (t: ThreadSummary) => t.root.labels[label.retired] === undefined
+    /** Oldest root first, then by id: the order that picks one thread when a key ever has two. */
+    const canonical = (a: ThreadSummary, b: ThreadSummary) =>
+      a.root.at.epochMilliseconds - b.root.at.epochMilliseconds || a.root.id.localeCompare(b.root.id)
+    /** One thread per key, the canonical one; notes are each their own. */
+    const oncePerKey = (all: ReadonlyArray<ThreadSummary>) => {
+      const seen = new Set<string>()
+      return [...all].sort(canonical).filter((t) => {
+        if (!keyed(t.root)) return true
+        const key = `${t.root.labels[label.entry]}:${t.root.labels[label.key]}`
+        return seen.has(key) ? false : (seen.add(key), true)
+      })
+    }
 
     /** An entry thread as the entry it holds, with this text as its value. */
     const entryOf = (root: Message, text: string): Option.Option<Entry> => {
@@ -97,34 +112,49 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
     const show = Effect.fn("Entries.show")(function*(scope: Scope) {
       const found: Array<ScopedEntry> = []
       for (const kind of ["setting", "note", "role"] as const) {
-        for (const t of (yield* threadsOf(scope, kind)).filter(live)) {
-          const entry = entryOf(t.root, current(t).text)
+        for (const t of oncePerKey(yield* threadsOf(scope, kind)).filter(live)) {
+          const value = current(t)
+          if (Option.isNone(value)) continue
+          const entry = entryOf(t.root, value.value.text)
           if (Option.isSome(entry)) found.push({ ...entry.value, from: scope })
         }
       }
       return found
     })
 
-    /** The thread for a setting key or role (newest if there are several), or a note by id. */
+    /** The thread for a setting key or role (the canonical one), or a note by id. */
     const find = (scope: Scope, kind: Kind, key: string) =>
       threadsOf(scope, kind).pipe(
         Effect.map((all) =>
           Option.fromNullishOr(
-            all.filter((t) => (kind === "note" ? t.root.id === key : t.root.labels[label.key] === key)).at(-1),
+            oncePerKey(all).find((t) => (kind === "note" ? t.root.id === key : t.root.labels[label.key] === key)),
           )
         ),
       )
 
-    /** Write a new value for a keyed entry: a reply in its thread (brought back if retired), or a new thread. */
+    /**
+     * Write a new value for a keyed entry: make its thread once (its header root is posted under an
+     * id derived from scope, kind and key, so concurrent writers share one root), then reply the
+     * value and bring it back if it was retired.
+     */
     const write = Effect.fnUntraced(function*(scope: Scope, kind: "setting" | "role", key: string, text: string) {
+      yield* fits(kind, text)
+      const channel = channelOf(scope)
       const found = yield* find(scope, kind, key)
-      if (Option.isNone(found)) {
-        yield* board.post(channelOf(scope), text, { [label.entry]: kind, [label.key]: key })
-        return
-      }
-      const root = found.value.root
+      const root = Option.isSome(found)
+        ? found.value.root
+        : yield* board.post(channel, `${kind} ${key}`, { [label.entry]: kind, [label.key]: key }, `ab:${channel}:${kind}:${key}`).pipe(
+          // Another principal made it first: theirs is the one.
+          Effect.catchIf((e) => e.code === "duplicate_id", () =>
+            find(scope, kind, key).pipe(
+              Effect.flatMap(Option.match({
+                onNone: () => Effect.fail(new BoardError({ operation: kind, reason: `no ${kind} ${key} in ${channel}` })),
+                onSome: (t) => Effect.succeed(t.root),
+              })),
+            )),
+        )
       yield* board.reply(root.id, text)
-      if (!live(found.value)) {
+      if (root.labels[label.retired] !== undefined) {
         const { [label.retired]: _, ...rest } = root.labels
         yield* board.setLabels(root.id, rest)
       }
@@ -143,7 +173,7 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
       if (Option.isNone(found)) return yield* new BoardError({ operation, reason: `no ${kind} ${key} in ${channelOf(scope)}` })
       const thread = yield* board.thread(found.value.root.id)
       const out: Array<EntryVersion> = []
-      for (const m of [thread.root, ...thread.replies]) {
+      for (const m of keyed(thread.root) ? thread.replies : [thread.root]) {
         const entry = entryOf(found.value.root, m.text)
         if (Option.isSome(entry)) out.push({ ...entry.value, at: m.at, by: m.author })
       }
@@ -160,6 +190,7 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
     const remember = Effect.fn("Entries.remember")(function*(scope: Scope, text: string, aimed?: Role) {
       const refused = refusal(role, "remember")
       if (Option.isSome(refused)) return yield* new NotAllowed({ role, verb: "remember", reason: refused.value })
+      yield* fits("remember", text)
       yield* board.post(channelOf(scope), text, { [label.entry]: "note", ...(aimed ? { [label.role]: aimed } : {}) })
     })
 
@@ -177,7 +208,8 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
     const roleShow = Effect.fn("Entries.roleShow")(function*(of: Role) {
       const found = yield* find("org", "role", of)
       return Option.filter(found, live).pipe(
-        Option.map((t): RoleDescription => ({ kind: "role", role: of, text: current(t).text })),
+        Option.flatMap(current),
+        Option.map((m): RoleDescription => ({ kind: "role", role: of, text: m.text })),
       )
     })
 
