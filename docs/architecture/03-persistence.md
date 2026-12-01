@@ -27,8 +27,8 @@ flowchart TB
 
 ## SQLite in the object
 
-The object class is a SQLite-backed Durable Object (`hosts/cloudflare/wrangler.jsonc:9`,
-`hosts/cloudflare/wrangler.jsonc:11`). Three sets of tables share its one database:
+The object class is a SQLite-backed Durable Object (`worker/wrangler.jsonc:9`,
+`worker/wrangler.jsonc:11`). Three sets of tables share its one database:
 
 | Tables | Created by | Source |
 |---|---|---|
@@ -39,7 +39,7 @@ The object class is a SQLite-backed Durable Object (`hosts/cloudflare/wrangler.j
 All are `create table if not exists`, so a restarted object reopens the same data.
 
 a2's store was written for `node:sqlite` on a file. The host aliases `node:sqlite` to our
-stand-in (`hosts/cloudflare/wrangler.jsonc:7-8`), which opens the driver registered for that
+stand-in (`worker/wrangler.jsonc:7-8`), which opens the driver registered for that
 path (`packages/sql/src/node-sqlite.ts:9-15`, `packages/sql/src/node-sqlite.ts:29-35`). The
 stand-in quietly skips the `pragma journal_mode | synchronous | busy_timeout` settings a2 sends,
 since the object's SQLite owns them (`packages/sql/src/node-sqlite.ts:17-18`,
@@ -51,8 +51,8 @@ Transactions go through `transactionSync` instead: see
 
 ## Attachments in R2
 
-- Binding `FILES` → bucket `board-files` (`hosts/cloudflare/wrangler.jsonc:10`), passed to
-  `makeR2Blob` as the `R2` service (`hosts/cloudflare/src/host.ts:31`, `hosts/cloudflare/src/host.ts:62`).
+- Binding `FILES` → bucket `board-files` (`worker/wrangler.jsonc:10`), passed to
+  `makeR2Blob` as the `R2` service (`worker/src/host.ts:31`, `worker/src/host.ts:62`).
 - Every key is put under `files/` (`adapters/blob-r2/src/index.ts:36`,
   `adapters/blob-r2/src/index.ts:46`), so the bucket can hold other things later, like backups
   (`adapters/blob-r2/src/index.ts:21-22`).
@@ -72,8 +72,8 @@ Transactions go through `transactionSync` instead: see
 ## Bookmarks and point-in-time restore
 
 A **bookmark** is Cloudflare's name for one moment in the object's SQLite history. Only code
-inside the object can use them (`hosts/cloudflare/src/ops.ts:1-3`). The routes are an Effect
-`HttpRouter` running on the object's runtime (`hosts/cloudflare/src/ops.ts:57-80`).
+inside the object can use them (`worker/src/ops.ts:1-3`). The routes are an Effect
+`HttpRouter` running on the object's runtime (`worker/src/ops.ts:57-80`).
 
 ```mermaid
 sequenceDiagram
@@ -94,26 +94,26 @@ sequenceDiagram
 ```
 
 - `GET /_ops/bookmark` answers `getCurrentBookmark()` and the time
-  (`hosts/cloudflare/src/ops.ts:34-38`).
+  (`worker/src/ops.ts:34-38`).
 - `POST /_ops/restore` decodes its body with a Schema union, `{"bookmark"}` or `{"at"}`, and
-  answers 400 otherwise (`hosts/cloudflare/src/ops.ts:23-32`, `hosts/cloudflare/src/ops.ts:41-42`).
-  It turns a time into a bookmark (`hosts/cloudflare/src/ops.ts:46-48`), asks Cloudflare to open
-  that bookmark on the next start (`hosts/cloudflare/src/ops.ts:49`), then resets the object 50 ms
-  after answering (`hosts/cloudflare/src/ops.ts:50-52`). The reset disposes the runtime, so its
+  answers 400 otherwise (`worker/src/ops.ts:23-32`, `worker/src/ops.ts:41-42`).
+  It turns a time into a bookmark (`worker/src/ops.ts:46-48`), asks Cloudflare to open
+  that bookmark on the next start (`worker/src/ops.ts:49`), then resets the object 50 ms
+  after answering (`worker/src/ops.ts:50-52`). The reset disposes the runtime, so its
   finalizers run (the `do:<id>` driver is unregistered), then calls `ctx.abort`
-  (`hosts/cloudflare/src/index.ts:66-74`).
+  (`worker/src/index.ts:66-74`).
 - Any other `/_ops/` path or method answers 404 `{"error": "no such operation"}`
-  (`hosts/cloudflare/src/ops.ts:55`); a storage call that throws answers 500
-  `{"error": "operation failed"}` and logs the cause (`hosts/cloudflare/src/ops.ts:68-72`).
+  (`worker/src/ops.ts:55`); a storage call that throws answers 500
+  `{"error": "operation failed"}` and logs the cause (`worker/src/ops.ts:68-72`).
   Local `wrangler dev` has no point-in-time recovery, so restore answers that 500 there.
 - The Worker checks a separate `OPS_TOKEN` secret (at least 32 characters) for these routes, in
   constant time. The board token answers 401; with `OPS_TOKEN` unset every `/_ops/` path
   answers 404, so the surface does not exist until it is configured
-  (`hosts/cloudflare/src/index.ts:87-92`, `hosts/cloudflare/src/ops.ts:82-96`).
+  (`worker/src/index.ts:87-92`, `worker/src/ops.ts:82-96`).
 - Restore rolls back messages, tasks, claims and schedules, because they are all in SQLite. It
   does not touch R2, so files uploaded after the restore point stay in the bucket with nothing
   pointing at them (`README.md:47-48`).
-- History reaches back 30 days (`README.md:45`, `hosts/cloudflare/src/ops.ts:6`).
+- History reaches back 30 days (`README.md:45`, `worker/src/ops.ts:6`).
 
 ## What is not there yet
 

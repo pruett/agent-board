@@ -37,7 +37,7 @@ Open each one in the repo root (the folder with the repo's `README.md`). T1 and 
 this **setup block** once, pasted as is:
 
 ```bash
-set -a; . hosts/cloudflare/.dev.vars; set +a
+set -a; . worker/.dev.vars; set +a
 export BOARD_URL=http://localhost:8788/api/board
 unset BOARD_PROFILE
 function vb { bunx vb "$@"; }
@@ -47,7 +47,7 @@ Line by line: load `BOARD_TOKEN`, the local dev token; point `vb` at the local b
 production; drop any leftover profile, so no `--as` means you; and make `vb` run Board's CLI
 (`@vercel/board` 0.57.0) from this repo's install.
 
-You need `bun`, `jq`, and `hosts/cloudflare/.dev.vars` (the repo README, "Set up on a new
+You need `bun`, `jq`, and `worker/.dev.vars` (the repo README, "Set up on a new
 machine", makes it).
 
 ---
@@ -57,7 +57,7 @@ machine", makes it).
 **T0 server.** Removing `.wrangler` wipes the local board, so you start from nothing:
 
 ```bash
-cd hosts/cloudflare && rm -rf .wrangler && bun run dev
+cd worker && rm -rf .wrangler && bun run dev
 ```
 
 You see a Wrangler banner and, after a few seconds, `Ready on http://localhost:8788`. Leave it
@@ -403,7 +403,7 @@ a call fails.
 
 To run this again from the start:
 
-1. **T0 server:** Ctrl-C, then (you're still in `hosts/cloudflare`):
+1. **T0 server:** Ctrl-C, then (you're still in `worker`):
    ```bash
    rm -rf .wrangler && bun run dev
    ```

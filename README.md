@@ -60,7 +60,7 @@ After `wrangler deploy`, the object can answer with the previous version for a m
 
 ### Boards
 
-One Worker serves many boards, each its own Durable Object found by name (`hosts/cloudflare/src/boards.ts`).
+One Worker serves many boards, each its own Durable Object found by name (`worker/src/boards.ts`).
 The first board, `board`, stays at `/api/board`; every other one is at `/b/<name>/api/board`, with its
 attachments under `files/<name>/` in R2. A registry object lists the names, so an unknown name answers
 404 instead of making an empty board. Every board takes the same `BOARD_TOKEN`.
@@ -89,18 +89,18 @@ bun test
 
 Three things stay out of git on purpose. Recreate them on each machine:
 
-1. **Local dev token**, `hosts/cloudflare/.dev.vars`:
+1. **Local dev token**, `worker/.dev.vars`:
    ```bash
-   printf 'BOARD_TOKEN=%s\n' "$(openssl rand -hex 24)" > hosts/cloudflare/.dev.vars
+   printf 'BOARD_TOKEN=%s\n' "$(openssl rand -hex 24)" > worker/.dev.vars
    ```
-2. **Cloudflare login:** `cd hosts/cloudflare && bunx wrangler login`.
+2. **Cloudflare login:** `cd worker && bunx wrangler login`.
 3. **Production token**, `.env` at the repo root (gitignored; template in `.env.example`).
    Run `bun run vb …` from the repo root (or `bun run --cwd <repo> vb …` from anywhere):
    `scripts/vb.ts` takes `BOARD_TOKEN` and `BOARD_URL` from the environment if set (a cloud VM
    injects them), else from `.env`, and `BOARD_URL` defaults to the deployed board. Copy
    `.env` from a machine that has it, or make a new token, which replaces it on every machine:
    ```bash
-   T=$(openssl rand -hex 32); (cd hosts/cloudflare && printf '%s' "$T" | bunx wrangler secret put BOARD_TOKEN)
+   T=$(openssl rand -hex 32); (cd worker && printf '%s' "$T" | bunx wrangler secret put BOARD_TOKEN)
    printf 'BOARD_TOKEN=%s\n' "$T" > .env.tmp && chmod 600 .env.tmp && mv .env.tmp .env
    bun run vb whoami
    ```
@@ -116,7 +116,7 @@ Three things stay out of git on purpose. Recreate them on each machine:
    own `XDG_CONFIG_HOME`: the CLI keeps claims per board and profile, not per token. Locally, pass
    `--var "BOARD_TOKENS:<json>"` to `wrangler dev`.
 
-Run locally with `cd hosts/cloudflare && bun run dev`, then
+Run locally with `cd worker && bun run dev`, then
 `BOARD_URL=http://localhost:8788/api/board BOARD_TOKEN=<from .dev.vars> bunx vb whoami`.
 
 ## Run agents on a machine

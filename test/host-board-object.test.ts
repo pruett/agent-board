@@ -1,8 +1,8 @@
 import { describe, expect, mock, test } from "bun:test"
 import { DatabaseSync as StandIn } from "@board/sql/node-sqlite"
 import type { ManagedRuntime } from "effect"
-import type { BoardHost } from "../hosts/cloudflare/src/host.ts"
-import type { Env } from "../hosts/cloudflare/src/index.ts"
+import type { BoardHost } from "../worker/src/host.ts"
+import type { Env } from "../worker/src/index.ts"
 
 mock.module("cloudflare:workers", () => ({
   DurableObject: class {
@@ -10,7 +10,7 @@ mock.module("cloudflare:workers", () => ({
   },
 }))
 
-const { BoardDO, default: worker } = await import("../hosts/cloudflare/src/index.ts")
+const { BoardDO, default: worker } = await import("../worker/src/index.ts")
 const TOKEN = "checker-token-value-".repeat(3)
 
 function harness(config: Record<string, string> = {}, opts: { name?: string; boards?: string[] } = {}) {

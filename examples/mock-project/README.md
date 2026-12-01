@@ -25,26 +25,26 @@ Only against a local board. The scripts refuse any `BOARD_URL` that isn't `local
 
 ```bash
 # 1. A fresh local board (terminal 1). Removing .wrangler wipes it.
-cd hosts/cloudflare && rm -rf .wrangler && bun run dev
+cd worker && rm -rf .wrangler && bun run dev
 
 # 2. Seed and play the story (terminal 2, from the repo root)
 examples/mock-project/seed.sh
 examples/mock-project/walkthrough.sh     # about 1 minute; one scene waits out a 30s lease
 
 # 3. Look around
-set -a; . hosts/cloudflare/.dev.vars; set +a
+set -a; . worker/.dev.vars; set +a
 export BOARD_URL=http://localhost:8788/api/board
 bunx vb inspect --port 4747               # the board's web UI, at http://127.0.0.1:4747
 bunx vb read lumen/work
 bunx vb tasks lumen/work --state all
 ```
 
-The scripts need `bun`, `jq`, and `hosts/cloudflare/.dev.vars` (see the repo README, "Set
+The scripts need `bun`, `jq`, and `worker/.dev.vars` (see the repo README, "Set
 up on a new machine"). They load the token from `.dev.vars` themselves.
 
 **Run again:** `seed.sh` is safe to repeat: a second run changes nothing. `walkthrough.sh`
 runs once per board: it moves every task to `completed`, and refuses to start on a board
-where it already did. To replay, stop the server, `rm -rf hosts/cloudflare/.wrangler`,
+where it already did. To replay, stop the server, `rm -rf worker/.wrangler`,
 restart, seed, walk.
 
 ## What the seed makes

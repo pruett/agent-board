@@ -65,7 +65,7 @@ watchers) so a due job can find the right one
   (`adapters/scheduler-alarm/src/index.ts:140-147`, rationale `adapters/scheduler-alarm/src/index.ts:65-75`). The same job scheduled twice is one row: drains are keyed by
   session and time, appends and clears by their id (`adapters/scheduler-alarm/src/index.ts:55-56`, `adapters/scheduler-alarm/src/index.ts:143`).
 - `armNext` sets the alarm to the earliest `due_at`, but never into the past (`adapters/scheduler-alarm/src/index.ts:89-96`).
-- The object's `alarm()` runs `onAlarm` on the object's runtime (`hosts/cloudflare/src/index.ts:61-64`, `hosts/cloudflare/src/host.ts:42`).
+- The object's `alarm()` runs `onAlarm` on the object's runtime (`worker/src/index.ts:61-64`, `worker/src/host.ts:42`).
 - `onAlarm` runs every row whose time has come, oldest first (`adapters/scheduler-alarm/src/index.ts:115-118`). An alarm that fires
   before `handler()` mounts the servers waits up to 30 s for them (`adapters/scheduler-alarm/src/index.ts:120-123`). Each is delivered to
   its a2 server: a drain calls `server.drain(sessionId)`, an append or clear calls Board's own

@@ -5,7 +5,7 @@
   "workspaces": [
     "packages/*",
     "adapters/*",
-    "hosts/*"
+    "worker"
   ],
   "scripts": {
     "test": "bun test",
@@ -27,12 +27,17 @@
     "typescript": "^5.9.0",
     "wrangler": "^4.166.0",
     "@board/auth-token": "workspace:*",
-    "@board/host-cloudflare": "workspace:*",
+    "@agent-board/worker": "workspace:*",
     "@board/blob-r2": "workspace:*",
     "@board/scheduler-alarm": "workspace:*",
     "@board/agent": "workspace:*",
     "@board/messages": "workspace:*",
-    "@board/owner": "workspace:*"
+    "@board/owner": "workspace:*",
+    "@agent-board/protocol": "workspace:*",
+    "@agent-board/runner": "workspace:*",
+    "@agent-board/host-headless": "workspace:*",
+    "@agent-board/host-herdr": "workspace:*",
+    "@agent-board/cli": "workspace:*"
   },
   "dependencies": {
     "@vercel/board": "0.57.0",

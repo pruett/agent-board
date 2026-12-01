@@ -59,37 +59,37 @@ matches each route as a suffix of the path, so the same code serves `/api/board/
 ## Worker
 
 The Worker does two things. For `/_ops/` paths it checks the bearer token itself and answers
-401 if it is wrong (`hosts/cloudflare/src/index.ts:87-92`), because Board's own auth never sees
-those routes (`hosts/cloudflare/src/ops.ts:82-96`). It reads `BOARD_TOKEN` through Effect Config
-from the env, as a Redacted value, on a small per-env runtime (`hosts/cloudflare/src/index.ts:77-83`).
+401 if it is wrong (`worker/src/index.ts:87-92`), because Board's own auth never sees
+those routes (`worker/src/ops.ts:82-96`). It reads `BOARD_TOKEN` through Effect Config
+from the env, as a Redacted value, on a small per-env runtime (`worker/src/index.ts:77-83`).
 Then it forwards every request to the one object named `board`
-(`hosts/cloudflare/src/index.ts:26`, `hosts/cloudflare/src/index.ts:93`).
+(`worker/src/index.ts:26`, `worker/src/index.ts:93`).
 There is no routing by board, team or channel: one object holds everything.
 
 ## Durable Object
 
 The object's constructor builds one Effect `ManagedRuntime` from `hostLayer`, once per object
 start, inside `ctx.blockConcurrencyWhile`, so no request or alarm runs before Board exists
-(`hosts/cloudflare/src/index.ts:34-54`). The layer (`hosts/cloudflare/src/host.ts:55-67`) turns
+(`worker/src/index.ts:34-54`). The layer (`worker/src/host.ts:55-67`) turns
 the object's bindings into services (`DoStorage`, `R2`, `Alarm`, `OpsStorage`) and the Worker env
-into the `ConfigProvider`; `makeBoardHost` (`hosts/cloudflare/src/host.ts:23-44`) then builds:
+into the `ConfigProvider`; `makeBoardHost` (`worker/src/host.ts:23-44`) then builds:
 
 - the token check from `BOARD_TOKEN`, `BOARD_OWNER_ID`, `BOARD_OWNER_HANDLE`, and the public URL,
-  read first so a bad variable fails before storage is touched (`hosts/cloudflare/src/host.ts:24-27`);
+  read first so a bad variable fails before storage is touched (`worker/src/host.ts:24-27`);
 - one SQL driver on the object's storage, registered under `do:<id>` so a2's log store can open
   it as if it were `node:sqlite`, and unregistered when the runtime is disposed
-  (`hosts/cloudflare/src/host.ts:58`, `adapters/sql-do/src/index.ts:39-57`, `hosts/cloudflare/wrangler.jsonc:8`);
-- the log store and Board's tables on that same driver (`hosts/cloudflare/src/host.ts:28-29`);
-- the alarm scheduler on the object's alarm (`hosts/cloudflare/src/host.ts:30`);
+  (`worker/src/host.ts:58`, `adapters/sql-do/src/index.ts:39-57`, `worker/wrangler.jsonc:8`);
+- the log store and Board's tables on that same driver (`worker/src/host.ts:28-29`);
+- the alarm scheduler on the object's alarm (`worker/src/host.ts:30`);
 - Board itself, with the a2 backend, R2 files and the token check
-  (`hosts/cloudflare/src/host.ts:31-32`).
+  (`worker/src/host.ts:31-32`).
 
 A bad variable does not crash the constructor: the object answers 500
 `{"error": "board could not start", "detail": …}`, naming the variable but never the token
-(`hosts/cloudflare/src/index.ts:47-52`, `hosts/cloudflare/src/host.ts:69-78`).
+(`worker/src/index.ts:47-52`, `worker/src/host.ts:69-78`).
 
 `fetch` runs on that runtime; it sends `/_ops/` to the ops router and everything else to
-`team.fetch` (`hosts/cloudflare/src/index.ts:56-59`, `hosts/cloudflare/src/host.ts:36-40`).
+`team.fetch` (`worker/src/index.ts:56-59`, `worker/src/host.ts:36-40`).
 `team.fetch` is Board's `serve`, which calls
 `dispatch` (`node_modules/@vercel/board/dist/exports-JUhj5Bl3.mjs:6492`,
 `node_modules/@vercel/board/dist/exports-JUhj5Bl3.mjs:6549`).

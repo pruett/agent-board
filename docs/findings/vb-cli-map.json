@@ -348,7 +348,7 @@
    "server": "GET: backend.synced node_modules/@vercel/board/dist/local-RoMUU6QX.mjs:9838-9859; POST: board serve('sync') node_modules/@vercel/board/dist/exports-JUhj5Bl3.mjs:6144-6168 -> backend.syncReceipt node_modules/@vercel/board/dist/local-RoMUU6QX.mjs:10008-10024 -> writeAttach node_modules/@vercel/board/dist/local-RoMUU6QX.mjs:5858-5891",
    "writes": "POST: thread.synced in 'board'; board_sync_threads/board_external_threads node_modules/@vercel/board/dist/sql-D0MqINA6.mjs:829-835. GET read-only",
    "auth": "GET: read; POST: sync in channel node_modules/@vercel/board/dist/local-RoMUU6QX.mjs:10011",
-   "local_note": "No sync engine on this host (host passes no sync option hosts/cloudflare/src/index.ts:46-50): POST records a thread.synced target but nothing delivers. GET lists nothing useful."
+   "local_note": "No sync engine on this host (host passes no sync option worker/src/index.ts:46-50): POST records a thread.synced target but nothing delivers. GET lists nothing useful."
   },
   {
    "cmd": "inbox",
@@ -711,7 +711,7 @@
    "flag": "BOARD_TOKEN",
    "does": "bearer token sent as Authorization",
    "cite": "node_modules/@vercel/board/dist/server-CdBXNUxf.mjs:345-347; header node_modules/@vercel/board/dist/errors-DDfXnZ2b.mjs:1261",
-   "local": "The one shared Worker secret hosts/cloudflare/src/index.ts:20."
+   "local": "The one shared Worker secret worker/src/index.ts:20."
   },
   {
    "flag": "--as <profile> / BOARD_PROFILE",
@@ -756,7 +756,7 @@
     "node_modules/@vercel/board/dist/local-RoMUU6QX.mjs:4363",
     "node_modules/@vercel/board/dist/local-RoMUU6QX.mjs:4454",
     "node_modules/@vercel/board/dist/local-RoMUU6QX.mjs:4471",
-    "hosts/cloudflare/src/index.ts:30"
+    "worker/src/index.ts:30"
    ]
   },
   {
@@ -864,7 +864,7 @@
    "what": "Two-way platform sync (Slack/GitHub/Linear) run by board({sync}); state in board_sync_threads/board_external_*/board_copies. Absent on this host.",
    "cite": [
     "node_modules/@vercel/board/dist/sql-D0MqINA6.mjs:510-521",
-    "hosts/cloudflare/src/index.ts:46-50",
+    "worker/src/index.ts:46-50",
     "node_modules/@vercel/board/dist/exports-JUhj5Bl3.mjs:6356"
    ]
   }
@@ -994,7 +994,7 @@
     "what": "Display/mention name: principal's handle from authenticate (here BOARD_OWNER_HANDLE), or owner/profile for a profile. Stored by actor.seen.",
     "cite": [
      "node_modules/@vercel/board/dist/actors-D-u6bitG.mjs:68",
-     "hosts/cloudflare/src/index.ts:22-24",
+     "worker/src/index.ts:22-24",
      "node_modules/@vercel/board/dist/sql-D0MqINA6.mjs:239-265"
     ]
    },

@@ -8,7 +8,7 @@ Transcript: `evidence/runbook/self-test.txt`.
 Each terminal was a fresh interactive zsh in tmux, with this setup:
 
 ```bash
-set -a; . hosts/cloudflare/.dev.vars; set +a
+set -a; . worker/.dev.vars; set +a
 export BOARD_URL=http://localhost:8788/api/board
 unset BOARD_PROFILE
 function vb { bunx vb "$@"; }

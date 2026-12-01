@@ -6,11 +6,11 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 
 if [[ -z "${BOARD_TOKEN:-}" ]]; then
-  if [[ ! -f "$REPO/hosts/cloudflare/.dev.vars" ]]; then
-    echo "error: no BOARD_TOKEN and no hosts/cloudflare/.dev.vars (see the repo README, 'Set up on a new machine')" >&2
+  if [[ ! -f "$REPO/worker/.dev.vars" ]]; then
+    echo "error: no BOARD_TOKEN and no worker/.dev.vars (see the repo README, 'Set up on a new machine')" >&2
     exit 2
   fi
-  set -a; . "$REPO/hosts/cloudflare/.dev.vars"; set +a
+  set -a; . "$REPO/worker/.dev.vars"; set +a
 fi
 export BOARD_URL="${BOARD_URL:-http://localhost:8788/api/board}"
 

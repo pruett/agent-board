@@ -6,7 +6,7 @@ Cloudflare host (`wrangler dev`, port 8788), `@vercel/board` 0.54.0, 2026-11-24.
 Env for every command below:
 
 ```bash
-set -a; . hosts/cloudflare/.dev.vars; set +a; export BOARD_URL=http://localhost:8788/api/board
+set -a; . worker/.dev.vars; set +a; export BOARD_URL=http://localhost:8788/api/board
 ```
 
 Severity: **high** = blocks a primitive or gives wrong results silently; **med** = costs a
@@ -288,7 +288,7 @@ Channels are `/c/<channel>` (`/c/lumen/work?thread=29`); `/lumen/decisions` rend
 ### 21. Wiping the board means stopping the server (low)
 
 There is no "reset" route; a clean seed run is `kill wrangler; rm -rf
-hosts/cloudflare/.wrangler; bun run dev`. Fine for local, but every replay of the
+worker/.wrangler; bun run dev`. Fine for local, but every replay of the
 walkthrough costs a restart.
 
 ### 22. `wrangler dev` banner noise (low)

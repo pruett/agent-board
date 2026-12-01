@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Seed the Lumen Notes mock project on a LOCAL board: channels, grants, threads, labels, tasks.
 #
-#   cd hosts/cloudflare && rm -rf .wrangler && bun run dev     # in another terminal
+#   cd worker && rm -rf .wrangler && bun run dev     # in another terminal
 #   examples/mock-project/seed.sh
 #
 # Safe to run twice: channels are created only if missing, every post and the task plan carry an
 # idempotency key, and each grant is created only when no grant with the same principals and
 # `can` exists. A second run changes nothing. It does NOT undo walkthrough.sh: to start the
-# story over, stop the server, `rm -rf hosts/cloudflare/.wrangler`, restart, and seed again.
+# story over, stop the server, `rm -rf worker/.wrangler`, restart, and seed again.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 

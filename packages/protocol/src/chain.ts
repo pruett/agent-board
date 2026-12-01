@@ -1,0 +1,139 @@
+/**
+ * The chain of command and its channels: who sits above whom, which channel each neighbouring
+ * pair shares, and which verbs a role may use. Pure functions; nothing here touches the board.
+ */
+import { Option, Schema } from "effect"
+
+/** Every role on the board, top to bottom. */
+export const roles = ["owner", "orchestrator", "lead", "implementer", "reviewer", "researcher"] as const
+
+/** A role: who a caller is speaking as. */
+export const Role = Schema.Literals(roles)
+export type Role = typeof Role.Type
+
+/** The roles at the bottom of the chain; a lead assigns work to these. */
+export const contributors = ["implementer", "reviewer", "researcher"] as const satisfies ReadonlyArray<Role>
+
+/** A contributor role: implementer, reviewer or researcher. */
+export type Contributor = (typeof contributors)[number]
+
+/** Whether a role is one of the contributors. */
+export const isContributor = (role: Role): role is Contributor => (contributors as ReadonlyArray<Role>).includes(role)
+
+/** The verbs of the protocol that a role may or may not use. Reads (inbox, tree, thread) are open to all. */
+export const verbs = ["request", "assign", "ask", "answer", "done", "fail", "wait", "cancel", "remember"] as const
+
+/** One protocol verb. */
+export const Verb = Schema.Literals(verbs)
+export type Verb = typeof Verb.Type
+
+/** The channel the owner and the orchestrator share. */
+export const mainChannel = "main"
+
+/** The channel the orchestrator and a project's lead share. */
+export const projectChannel = (project: string): string => `p/${project}`
+
+/** The channel a project's lead and its contributors share. */
+export const workChannel = (project: string): string => `p/${project}/work`
+
+/** The channel holding the org's context entries (settings, notes, role descriptions). */
+export const orgContextChannel = "context/org"
+
+/** The channel holding one project's context entries. */
+export const projectContextChannel = (project: string): string => `context/${project}`
+
+/** The role one step up the chain; none for the owner. */
+export const parentOf = (role: Role): Option.Option<Role> => {
+  switch (role) {
+    case "owner":
+      return Option.none()
+    case "orchestrator":
+      return Option.some("owner")
+    case "lead":
+      return Option.some("orchestrator")
+    default:
+      return Option.some("lead")
+  }
+}
+
+/** The roles one step down the chain; empty for a contributor. */
+export const childrenOf = (role: Role): ReadonlyArray<Role> => {
+  switch (role) {
+    case "owner":
+      return ["orchestrator"]
+    case "orchestrator":
+      return ["lead"]
+    case "lead":
+      return contributors
+    default:
+      return []
+  }
+}
+
+/**
+ * The channel a role shares with its parent, where its tasks arrive and its questions go.
+ * None for the owner, and for a lead or contributor without a project.
+ */
+export const channelAbove = (role: Role, project?: string): Option.Option<string> => {
+  switch (role) {
+    case "owner":
+      return Option.none()
+    case "orchestrator":
+      return Option.some(mainChannel)
+    case "lead":
+      return Option.fromNullishOr(project).pipe(Option.map(projectChannel))
+    default:
+      return Option.fromNullishOr(project).pipe(Option.map(workChannel))
+  }
+}
+
+/**
+ * The channel a role shares with its children, where it assigns work and answers questions.
+ * None for a contributor, and for an orchestrator or lead without a project.
+ */
+export const channelBelow = (role: Role, project?: string): Option.Option<string> => {
+  const child = childrenOf(role)[0]
+  return child === undefined ? Option.none() : channelAbove(child, project)
+}
+
+/** The roles that run as agents: everyone but the owner. */
+const agents: ReadonlyArray<Role> = ["orchestrator", "lead", ...contributors]
+
+/** Which roles may use each verb. */
+const allowed: Record<Verb, ReadonlyArray<Role>> = {
+  request: ["owner"],
+  assign: ["orchestrator", "lead"],
+  ask: agents,
+  answer: ["owner", "orchestrator", "lead"],
+  done: agents,
+  fail: agents,
+  wait: ["orchestrator", "lead"],
+  cancel: ["orchestrator", "lead"],
+  remember: roles,
+}
+
+/** Why a role may not use a verb; none when it may. The text is what the CLI prints. */
+export const refusal = (role: Role, verb: Verb): Option.Option<string> => {
+  if (allowed[verb].includes(role)) return Option.none()
+  switch (verb) {
+    case "request":
+      return Option.some(`only the owner requests; ${a(role)} assigns or asks`)
+    case "assign":
+    case "cancel":
+    case "wait":
+      return Option.some(role === "owner" ? `the owner requests; the orchestrator ${verb}s` : `${a(role)} has no role below it`)
+    case "answer":
+      return Option.some(`${a(role)} has no role below it`)
+    default:
+      return Option.some("the owner has no role above it")
+  }
+}
+
+/** Whether a role may use a verb. */
+export const mayUse = (role: Role, verb: Verb): boolean => Option.isNone(refusal(role, verb))
+
+/** The verbs a role may use. */
+export const allowedVerbs = (role: Role): ReadonlyArray<Verb> => verbs.filter((verb) => mayUse(role, verb))
+
+/** "an implementer", "a lead". */
+const a = (role: Role): string => (/^[aeiou]/.test(role) ? `an ${role}` : `a ${role}`)

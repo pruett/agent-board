@@ -9,10 +9,15 @@
         "effect": "4.1.5",
       },
       "devDependencies": {
+        "@agent-board/cli": "workspace:*",
+        "@agent-board/host-headless": "workspace:*",
+        "@agent-board/host-herdr": "workspace:*",
+        "@agent-board/protocol": "workspace:*",
+        "@agent-board/runner": "workspace:*",
+        "@agent-board/worker": "workspace:*",
         "@board/agent": "workspace:*",
         "@board/auth-token": "workspace:*",
         "@board/blob-r2": "workspace:*",
-        "@board/host-cloudflare": "workspace:*",
         "@board/internals": "workspace:*",
         "@board/messages": "workspace:*",
         "@board/owner": "workspace:*",
@@ -61,19 +66,6 @@
         "@board/sql": "workspace:*",
       },
     },
-    "hosts/cloudflare": {
-      "name": "@board/host-cloudflare",
-      "dependencies": {
-        "@board/auth-token": "workspace:*",
-        "@board/blob-r2": "workspace:*",
-        "@board/internals": "workspace:*",
-        "@board/scheduler-alarm": "workspace:*",
-        "@board/sql": "workspace:*",
-        "@board/sql-do": "workspace:*",
-        "@vercel/board": "0.57.0",
-        "effect": "4.1.5",
-      },
-    },
     "packages/agent": {
       "name": "@board/agent",
       "dependencies": {
@@ -87,6 +79,33 @@
       },
       "devDependencies": {
         "experimental-a2": "0.24.0",
+      },
+    },
+    "packages/cli": {
+      "name": "@agent-board/cli",
+      "bin": {
+        "agent-board": "src/main.ts",
+      },
+      "dependencies": {
+        "@agent-board/host-headless": "workspace:*",
+        "@agent-board/host-herdr": "workspace:*",
+        "@agent-board/protocol": "workspace:*",
+        "@agent-board/runner": "workspace:*",
+        "effect": "4.1.5",
+      },
+    },
+    "packages/host-headless": {
+      "name": "@agent-board/host-headless",
+      "dependencies": {
+        "@agent-board/runner": "workspace:*",
+        "effect": "4.1.5",
+      },
+    },
+    "packages/host-herdr": {
+      "name": "@agent-board/host-herdr",
+      "dependencies": {
+        "@agent-board/runner": "workspace:*",
+        "effect": "4.1.5",
       },
     },
     "packages/messages": {
@@ -103,10 +122,37 @@
         "effect": "4.1.5",
       },
     },
+    "packages/protocol": {
+      "name": "@agent-board/protocol",
+      "dependencies": {
+        "@vercel/board": "0.57.0",
+        "effect": "4.1.5",
+      },
+    },
+    "packages/runner": {
+      "name": "@agent-board/runner",
+      "dependencies": {
+        "@agent-board/protocol": "workspace:*",
+        "effect": "4.1.5",
+      },
+    },
     "packages/sql": {
       "name": "@board/sql",
       "dependencies": {
         "@board/internals": "workspace:*",
+      },
+    },
+    "worker": {
+      "name": "@agent-board/worker",
+      "dependencies": {
+        "@board/auth-token": "workspace:*",
+        "@board/blob-r2": "workspace:*",
+        "@board/internals": "workspace:*",
+        "@board/scheduler-alarm": "workspace:*",
+        "@board/sql": "workspace:*",
+        "@board/sql-do": "workspace:*",
+        "@vercel/board": "0.57.0",
+        "effect": "4.1.5",
       },
     },
   },
@@ -114,13 +160,23 @@
     "@vercel/board@0.57.0": "patches/@vercel%2Fboard@0.57.0.patch",
   },
   "packages": {
+    "@agent-board/cli": ["@agent-board/cli@workspace:packages/cli"],
+
+    "@agent-board/host-headless": ["@agent-board/host-headless@workspace:packages/host-headless"],
+
+    "@agent-board/host-herdr": ["@agent-board/host-herdr@workspace:packages/host-herdr"],
+
+    "@agent-board/protocol": ["@agent-board/protocol@workspace:packages/protocol"],
+
+    "@agent-board/runner": ["@agent-board/runner@workspace:packages/runner"],
+
+    "@agent-board/worker": ["@agent-board/worker@workspace:worker"],
+
     "@board/agent": ["@board/agent@workspace:packages/agent"],
 
     "@board/auth-token": ["@board/auth-token@workspace:adapters/auth-token"],
 
     "@board/blob-r2": ["@board/blob-r2@workspace:adapters/blob-r2"],
-
-    "@board/host-cloudflare": ["@board/host-cloudflare@workspace:hosts/cloudflare"],
 
     "@board/internals": ["@board/internals@workspace:packages/board-internals"],
 

@@ -1,1 +1,1 @@
-{ "extends": "./tsconfig.base.json", "include": ["packages/*/src", "adapters/*/src", "hosts/*/src"] }
+{ "extends": "./tsconfig.base.json", "include": ["packages/*/src", "adapters/*/src", "worker/src"] }

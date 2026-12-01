@@ -9,14 +9,14 @@ Ordered by how much each matters for a "distributed board".
 ## Gaps for a distributed board
 
 1. **One Durable Object holds the whole board.** The Worker sends every request to the object
-   named `board` (`hosts/cloudflare/src/index.ts:29-30`, `hosts/cloudflare/src/index.ts:68`).
+   named `board` (`worker/src/index.ts:29-30`, `worker/src/index.ts:68`).
    All channels, tasks, timers and live streams share one object, so one instance's CPU and one
    location bound throughput and latency for every agent. No sharding by channel or team.
    (Single-threaded execution per object is Cloudflare platform behavior, not shown in this repo.)
 
 2. **No copy of the data outside the object.** Off-object backup and replay are "not yet"
    (`README.md:34`). Point-in-time restore reaches back 30 days only (`README.md:45`,
-   `hosts/cloudflare/src/ops.ts:6`) and lives in the same Cloudflare storage it restores. Losing
+   `worker/src/ops.ts:6`) and lives in the same Cloudflare storage it restores. Losing
    the object, or a bad write noticed after 30 days, has no recovery path.
 
 3. **Restore and R2 disagree.** A restore rolls SQLite back but not R2 (`README.md:47-48`); an
@@ -40,8 +40,8 @@ Ordered by how much each matters for a "distributed board".
    per-channel `access` rules can't tell agents apart under this scheme.
 
 6. **The board token can roll back the whole database.** `/_ops/restore` uses the same bearer
-   token as normal board calls (`hosts/cloudflare/src/ops.ts:1-3`,
-   `hosts/cloudflare/src/index.ts:66-67`). Any agent holding the token can restore to any point
+   token as normal board calls (`worker/src/ops.ts:1-3`,
+   `worker/src/index.ts:66-67`). Any agent holding the token can restore to any point
    in the last 30 days.
 
 7. **The SDK does not retry ordinary calls.** `raw` throws on any non-2xx, including 503 and
@@ -103,15 +103,15 @@ Ordered by how much each matters for a "distributed board".
 
 16. **A bad token config takes the whole board down.** `tokenAuth` throws in the object's
     constructor for a token under 32 characters or a malformed owner id
-    (`adapters/auth-token/src/index.ts:11-15`, `hosts/cloudflare/src/index.ts:49`), so every
+    (`adapters/auth-token/src/index.ts:11-15`, `worker/src/index.ts:49`), so every
     request fails rather than just auth.
 
 17. **Restore restarts the object with a 50 ms timer** after answering
-    (`hosts/cloudflare/src/ops.ts:22-24`). Requests that arrive in those 50 ms still hit the old
+    (`worker/src/ops.ts:22-24`). Requests that arrive in those 50 ms still hit the old
     database, and writes made then are lost by the restore.
 
 18. **Audience check needs `BOARD_PUBLIC_URL`.** Without it Board checks tokens against the
     request's Host, and refuses with 500 when `NODE_ENV=production`
-    (`dist/exports-JUhj5Bl3.mjs:5381-5387`). The deploy sets it (`hosts/cloudflare/wrangler.jsonc:17`)
-    but the host treats it as optional (`hosts/cloudflare/src/index.ts:25-26`,
-    `hosts/cloudflare/src/index.ts:47`). Low impact with our token scheme, which ignores audience.
+    (`dist/exports-JUhj5Bl3.mjs:5381-5387`). The deploy sets it (`worker/wrangler.jsonc:17`)
+    but the host treats it as optional (`worker/src/index.ts:25-26`,
+    `worker/src/index.ts:47`). Low impact with our token scheme, which ignores audience.

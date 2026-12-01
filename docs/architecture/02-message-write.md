@@ -111,4 +111,4 @@ from the first event and applies each one (`node_modules/@vercel/board/dist/loca
 message is not lost: the next catch-up writes it.
 
 Both the log and the tables share one SQLite connection
-(`packages/sql/src/driver.ts:4-8`, `hosts/cloudflare/src/host.ts:28-29`).
+(`packages/sql/src/driver.ts:4-8`, `worker/src/host.ts:28-29`).

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer, ManagedRuntime } from "effect"
-import { makeOpsHandler, ObjectReset, OpsStorage } from "../hosts/cloudflare/src/ops.ts"
+import { makeOpsHandler, ObjectReset, OpsStorage } from "../worker/src/ops.ts"
 
 async function withOps(check: (handler: (request: Request) => Promise<Response>, calls: string[]) => Promise<void>) {
   const calls: string[] = []

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { boardSite, makeRegistry, route } from "../hosts/cloudflare/src/boards.ts"
+import { boardSite, makeRegistry, route } from "../worker/src/boards.ts"
 
 describe("route", () => {
   test.each([

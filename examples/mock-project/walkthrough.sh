@@ -23,7 +23,7 @@ for k in schema flaky migrate api conflict review ship; do
   printf -v "T_${k}" '%s' "$id"
 done
 if [[ "$(vb tasks lumen/work --state all --label t=ship --json | jq -r '.tasks[0].message.task.state')" == completed ]]; then
-  echo "error: this board already ran the walkthrough. Wipe it (rm -rf hosts/cloudflare/.wrangler), restart, seed, then run again." >&2
+  echo "error: this board already ran the walkthrough. Wipe it (rm -rf worker/.wrangler), restart, seed, then run again." >&2
   exit 2
 fi
 STANDUP="$(vb read lumen/standup --label kind=standup --json | jq -r '.threads[0].message.id')"

@@ -40,18 +40,18 @@ complete fails "Lost the claim" (`spike/README.md:19`). Details in [task leases]
 ## Durable Object restart
 
 Cloudflare restarts the object when it is evicted or redeployed, and our restore route restarts
-it on purpose (`hosts/cloudflare/src/ops.ts:50-51`, `hosts/cloudflare/src/index.ts:66-74`).
+it on purpose (`worker/src/ops.ts:50-51`, `worker/src/index.ts:66-74`).
 
 - **Kept**: everything in SQLite — log, tables, and pending timers, because `schedule` writes the
   row before it returns (`adapters/scheduler-alarm/src/index.ts:65-75`). The alarm time is stored
-  by Cloudflare and calls `alarm()` on a fresh object (`hosts/cloudflare/src/index.ts:61-64`).
+  by Cloudflare and calls `alarm()` on a fresh object (`worker/src/index.ts:61-64`).
 - **Lost**: what was only in memory. Open SSE streams close; the SDK reconnects from the last
   event it saw (`node_modules/@vercel/board/dist/errors-DDfXnZ2b.mjs:1815-1824`). Board's caches
   of verified tokens and of reducer state start empty
   (`node_modules/@vercel/board/dist/exports-JUhj5Bl3.mjs:4914-4917`,
   `node_modules/@vercel/board/dist/internal-CvsrprnU-CEPOUpAv.mjs:171-182`).
 - **On the next request** the constructor runs again and builds a new runtime
-  (`hosts/cloudflare/src/index.ts:34-54`); all table creation is `if not exists`
+  (`worker/src/index.ts:34-54`); all table creation is `if not exists`
   ([persistence](03-persistence.md#sqlite-in-the-object)). The first Board call re-arms every
   pending scheduled message (`node_modules/@vercel/board/dist/local-RoMUU6QX.mjs:10463-10466`),
   and the first list read starts the tables catching up with the log
@@ -104,9 +104,9 @@ can block, reopen or cancel anyone's task.
 | person's token | compared in constant time; caller is the owner person; `x-board-profile` picks which agent name it writes as | — | `adapters/auth-token/src/index.ts:113`, `adapters/auth-token/src/index.ts:136-141`, `node_modules/@vercel/board/dist/actors-D-u6bitG.mjs:16-35` |
 | an agent's token | looked up by its sha256; caller is that agent's own principal, `token:agent:<name>` | — | `adapters/auth-token/src/index.ts:115-118` |
 | wrong or revoked token | `HttpError(401, "unauthorized")` | 401 | `adapters/auth-token/src/index.ts:116`, `adapters/auth-token/src/index.ts:129-130` |
-| wrong token on `/_ops/` | the Worker answers before the object sees it | 401 | `hosts/cloudflare/src/index.ts:87-92` |
-| missing or short (< 32 chars) token, bad owner id, or bad `BOARD_TOKENS` (not JSON, a key that isn't a sha256, a bad or duplicate id or handle) | the runtime build fails with a ConfigError; every request answers `{"error": "board could not start", "detail": …}` naming the variable and, for `BOARD_TOKENS`, the entry's position, never a token | 500 | `adapters/auth-token/src/index.ts:51-98`, `hosts/cloudflare/src/index.ts:45-57`, `hosts/cloudflare/src/host.ts:69-78` |
-| no `BOARD_PUBLIC_URL` with `NODE_ENV=production` | Board refuses to check tokens | 500 `no_board_url` | `node_modules/@vercel/board/dist/exports-JUhj5Bl3.mjs:5381-5384`, `hosts/cloudflare/src/host.ts:26-27` |
+| wrong token on `/_ops/` | the Worker answers before the object sees it | 401 | `worker/src/index.ts:87-92` |
+| missing or short (< 32 chars) token, bad owner id, or bad `BOARD_TOKENS` (not JSON, a key that isn't a sha256, a bad or duplicate id or handle) | the runtime build fails with a ConfigError; every request answers `{"error": "board could not start", "detail": …}` naming the variable and, for `BOARD_TOKENS`, the entry's position, never a token | 500 | `adapters/auth-token/src/index.ts:51-98`, `worker/src/index.ts:45-57`, `worker/src/host.ts:69-78` |
+| no `BOARD_PUBLIC_URL` with `NODE_ENV=production` | Board refuses to check tokens | 500 `no_board_url` | `node_modules/@vercel/board/dist/exports-JUhj5Bl3.mjs:5381-5384`, `worker/src/host.ts:26-27` |
 
 Errors leave Board as JSON `{error: {code, message}}` (`node_modules/@vercel/board/dist/errors-DDfXnZ2b.mjs:1921-1930`).
 The SDK throws them as `BoardError`; the events stream treats any 4xx as final, so a revoked

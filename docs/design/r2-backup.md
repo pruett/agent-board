@@ -99,9 +99,9 @@ per alarm (https://developers.cloudflare.com/durable-objects/platform/limits/):
 
 ## R2 key layout
 
-One bucket, `board-files` (`hosts/cloudflare/wrangler.jsonc:10`); `files/` was reserved for
+One bucket, `board-files` (`worker/wrangler.jsonc:10`); `files/` was reserved for
 exactly this (`adapters/blob-r2/src/index.ts:21-22`). `<board>` is the object's name,
-`board` today (`hosts/cloudflare/src/index.ts:26`), the URL segment later.
+`board` today (`worker/src/index.ts:26`), the URL segment later.
 
 | Key | Holds |
 |---|---|
@@ -124,7 +124,7 @@ inner `board/` is Board's own constant (`dist/local-RoMUU6QX.mjs:6626-6629`).
 ## Restore into a fresh object
 
 Operator only. `/_ops/` reads `OPS_TOKEN` instead of `BOARD_TOKEN`
-(`hosts/cloudflare/src/ops.ts:90-93`, `hosts/cloudflare/src/index.ts:87-92`), a second Worker
+(`worker/src/ops.ts:90-93`, `worker/src/index.ts:87-92`), a second Worker
 secret that agents never hold. Restore always targets a **new board name**: the broken object
 keeps its 30-day history, and no step is destructive.
 

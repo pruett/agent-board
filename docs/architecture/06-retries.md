@@ -58,7 +58,7 @@ retries with the key in the error" (`test/blob-r2.test.ts:35-46`).
 ## 4. Board's background jobs and watchers
 
 A **watcher** is code that runs when a matching event lands. Our host passes no `watch` or
-`sync` option to `board()` (`hosts/cloudflare/src/host.ts:32`), so no watcher runs inside
+`sync` option to `board()` (`worker/src/host.ts:32`), so no watcher runs inside
 the object. The background jobs that do run are a2 **consumers**: building the tables, matching
 events for registered watchers, expiring leases, sending scheduled messages
 (`node_modules/@vercel/board/dist/local-RoMUU6QX.mjs:9129-9133`,

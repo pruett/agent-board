@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect, Exit, Layer, ManagedRuntime } from "effect"
-import { BoardHost, hostLayer, startupError, type HostBindings } from "../hosts/cloudflare/src/host.ts"
-import { makeOpsHandler, ObjectReset, opsAuthorized, OpsStorage } from "../hosts/cloudflare/src/ops.ts"
+import { BoardHost, hostLayer, startupError, type HostBindings } from "../worker/src/host.ts"
+import { makeOpsHandler, ObjectReset, opsAuthorized, OpsStorage } from "../worker/src/ops.ts"
 
 const TOKEN = "t".repeat(40)
 
