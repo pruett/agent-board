@@ -14,5 +14,3 @@ tsconfig.tsbuildinfo
 .env.*
 !.env.example
 
-# bun run agent: one log per task run
-.agent/

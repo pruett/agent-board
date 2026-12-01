@@ -1,4 +1,0 @@
-# Settings every role gets unless its role file (or a project override) sets them.
-# Fields: agent, model, models_by_type, skills, context, metadata, tools_denied, effort.
-# See org/README.md for how they resolve.
-skills: [board]

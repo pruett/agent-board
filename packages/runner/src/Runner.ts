@@ -26,6 +26,11 @@ export interface RunnerConfig {
   readonly projects?: ReadonlyArray<string>
   /** How many sessions may run at once. Default 4. */
   readonly maxSessions?: number
+  /**
+   * The session slots, when several runners on one machine share the limit (one runner per role,
+   * each claiming with its role's token). Made from `maxSessions` when absent.
+   */
+  readonly slots?: Semaphore.Semaphore
   /** How often to check a running session. Default 15 seconds. */
   readonly checkEvery?: Duration.Input
   /** Where a project with no `working_directory.<machine>` runs: `<defaultRoot>/<project>`. */
@@ -72,19 +77,10 @@ const taskLog = (claim: Claim) => ({
   project: Option.getOrElse(claim.task.project, () => "-"),
 })
 
-/**
- * `Claims.next` with the served projects. The protocol is gaining this optional argument; until
- * this branch has it, the call goes through this wider signature.
- */
-type NextWithProjects = (
-  roles: ReadonlyArray<Role>,
-  options?: { readonly projects?: ReadonlyArray<string> },
-) => Effect.Effect<Option.Option<Claim>, BoardError>
-
 /** Wait for a ready task for these roles (and projects, when limited). None means try again after a pause. */
 const claimNext = (config: RunnerConfig) =>
   Claims.use((claims) =>
-    (claims.next as NextWithProjects)(config.roles, config.projects === undefined ? undefined : { projects: config.projects })
+    claims.next(config.roles, config.projects === undefined ? {} : { projects: config.projects })
   ).pipe(
     Effect.tapError((e) => Effect.logWarning("claim failed", { reason: e.reason })),
     Effect.flatMap(Effect.fromOption),
@@ -229,7 +225,7 @@ const launch = (config: RunnerConfig) =>
  */
 export const run: Effect.Effect<never, never, Runner | Claims | Read | Entries | Host> = Effect.gen(function*() {
   const config = yield* Runner
-  const slots = yield* Semaphore.make(config.maxSessions ?? 4)
+  const slots = config.slots ?? (yield* Semaphore.make(config.maxSessions ?? 4))
   const sessions = yield* FiberSet.make<void, never>()
   yield* Effect.logInfo("runner started").pipe(
     Effect.annotateLogs({ machine: config.machine, roles: config.roles.join(",") }),
