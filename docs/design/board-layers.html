@@ -67,7 +67,7 @@ pre.code .add { color: var(--add); } pre.code .del { color: var(--del); } pre.co
 
 <main>
 <header>
-  <span class="eyebrow">Architecture · agreed 2026-12-01 · no code yet</span>
+  <span class="eyebrow">Architecture · agreed 2026-12-01 · built on main the same day</span>
   <h1>Agent Board Layers</h1>
   <p class="lede">Agents and people talk only through the board. Every other part plugs into one of three small contracts, so a terminal, Slack, Herdr, Rex or a cloud machine can be added without touching the rest.</p>
   <p class="sub"><b>Agent Board</b> is our project. <b>Board (VB)</b> is Vercel's package it runs on.</p>
@@ -274,6 +274,9 @@ pre.code .add { color: var(--add); } pre.code .del { color: var(--del); } pre.co
     <li><b>Memory lives on the board.</b><span>As notes in context, not files in a repo.</span></li>
     <li><b>Role descriptions live on the board.</b><span>Edited with one command; the CLI ships only the manual and starting defaults.</span></li>
     <li><b>Skills and tools are open by default.</b><span>A limit is a setting that removes named things.</span></li>
+    <li><b>A session that cannot start fails its task.</b><span>The parent hears and can reopen it; the runner moves on to other work.</span></li>
+    <li><b>A restarted runner adopts running sessions.</b><span>The session is recorded on the task, so nothing runs twice.</span></li>
+    <li><b>Sessions have a time limit.</b><span>120 minutes by default, set per machine; past it the task fails and the parent hears.</span></li>
   </ul>
   <p class="sub">Not checked yet: Rex's commands for starting a tab, Grokbot, and whether VB's client runs unchanged in a browser. Slack is deferred: VB can mirror a Slack channel to <code>main</code> through its sync feature, but that needs a Slack app installed and is untested on our Worker.</p>
 </section>
