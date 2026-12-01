@@ -1,0 +1,581 @@
+<title>Agent Board Layers</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one column of short sections; each is a heading, one line, then a diagram, card row or table. */
+:root {
+  --bg: #f5f6f8; --panel: #ffffff; --fg: #18202c; --muted: #5a6474; --line: #d3d9e2;
+  --down: #2350b8; --up: #a8500a; --soft: #e9edf3; --add: #1a7f4b; --del: #b3261e;
+  --display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #11151b; --panel: #181d25; --fg: #e5e9ef; --muted: #98a3b3; --line: #2c3442;
+  --down: #86aeff; --up: #f0a850; --soft: #1e2530; --add: #5fd08f; --del: #ff8a80; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #11151b; --panel: #181d25; --fg: #e5e9ef; --muted: #98a3b3; --line: #2c3442;
+  --down: #86aeff; --up: #f0a850; --soft: #1e2530; --add: #5fd08f; --del: #ff8a80; color-scheme: dark }
+
+body { background: var(--bg); color: var(--fg); font-family: var(--body); font-size: 15.5px; line-height: 1.5;
+  padding-block: 44px 72px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+main { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 52px; }
+section, header { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+h1, h2 { font-family: var(--display); text-wrap: balance; margin: 0; letter-spacing: -0.015em; }
+h1 { font-size: 40px; line-height: 1.1; }
+h2 { font-size: 23px; line-height: 1.25; }
+h3 { font-family: var(--display); font-size: 16px; margin: 0; font-weight: 600; }
+p { margin: 0; max-width: 66ch; }
+.lede { font-size: 19px; line-height: 1.45; }
+.sub { color: var(--muted); }
+code { font-family: var(--mono); font-size: 0.87em; background: var(--soft); padding: 1px 5px; border-radius: 4px; }
+.eyebrow { font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+figure { margin: 0; }
+.scroll { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.scroll svg { display: block; min-width: 720px; width: 100%; height: auto; color: var(--fg); }
+table { border-collapse: collapse; width: 100%; font-size: 14.5px; min-width: 540px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 14px; border-bottom: 1px solid var(--line); }
+th { font-family: var(--mono); font-size: 11.5px; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+tr:last-child td { border-bottom: 0; }
+td:first-child { white-space: nowrap; }
+.down { color: var(--down); } .up { color: var(--up); }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.card p { font-size: 14.5px; color: var(--muted); }
+.card .eg { font-family: var(--mono); font-size: 12px; color: var(--fg); overflow-wrap: anywhere; }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; counter-reset: s; }
+.steps li { counter-increment: s; border-top: 2px solid var(--fg); padding-top: 10px; font-size: 14.5px; min-width: 0; }
+.steps li::before { content: counter(s); font-family: var(--mono); font-size: 12px; color: var(--muted); display: block; padding-bottom: 2px; }
+.steps b { display: block; }
+.steps span { color: var(--muted); }
+.thread { font-family: var(--mono); font-size: 13px; line-height: 1.65; padding: 14px 18px; min-width: 620px; }
+.thread .row { display: grid; grid-template-columns: 200px 1fr; gap: 12px; }
+.thread .who { color: var(--muted); }
+.thread .head { color: var(--muted); padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+.decided { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0 28px; }
+.decided li { border-top: 1px solid var(--line); padding: 11px 0; font-size: 14.5px; }
+.decided b { display: block; }
+.decided span { color: var(--muted); }
+a { color: var(--down); }
+.level { border-top: 2px solid var(--fg); padding-top: 28px; }
+pre.code { margin: 0; padding: 14px 18px; font-family: var(--mono); font-size: 12.5px; line-height: 1.6; white-space: pre; color: var(--fg); }
+pre.code .c { color: var(--muted); }
+pre.code .add { color: var(--add); } pre.code .del { color: var(--del); } pre.code .mov { color: var(--up); }
+.scroll pre.mermaid { margin: 0; padding: 16px; min-width: 640px; background: var(--panel); color: var(--fg); font-family: var(--mono); font-size: 12.5px; }
+.cap { font-size: 14px; color: var(--muted); max-width: 66ch; }
+</style>
+
+<main>
+<header>
+  <span class="eyebrow">Architecture · agreed 2026-12-01 · no code yet</span>
+  <h1>Agent Board Layers</h1>
+  <p class="lede">Agents and people talk only through the board. Every other part plugs into one of three small contracts, so a terminal, Slack, Herdr, Rex or a cloud machine can be added without touching the rest.</p>
+  <p class="sub"><b>Agent Board</b> is our project. <b>Board (VB)</b> is Vercel's package it runs on.</p>
+  <p class="sub">This page has two levels: the overview below, then the <a href="#design">application design</a> (<a href="#sequences">sequences</a>, <a href="#files">file tree</a>, <a href="#types">types</a>).</p>
+</header>
+
+<section>
+  <h2>Three rules everything follows</h2>
+  <div class="cards">
+    <div class="card"><h3>One place to talk</h3><p>Roles talk only through the board, never through an app's own messaging.</p></div>
+    <div class="card"><h3>Waking is claiming</h3><p>An agent runs only when a task addressed to its role is claimed. Your inbox is the tasks addressed to you.</p></div>
+    <div class="card"><h3>Nothing local to lose</h3><p>Only the board holds state. Any part can be stopped and restarted on any machine.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>The parts</h2>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 900 566" role="img" aria-label="A surface, a session and the runner each talk to the board through one protocol. A session runs inside a host. The runner claims a task and asks a host to start a session for it. The board stores everything in a Cloudflare Durable Object and R2.">
+      <defs>
+        <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+      </defs>
+      <g font-family="Inter, system-ui, sans-serif" fill="currentColor">
+        <rect x="20" y="30" width="250" height="84" rx="8" fill="none" stroke="currentColor" stroke-width="1.5"/>
+        <text x="36" y="58" font-size="14" font-weight="600">Surface</text>
+        <text x="36" y="78" font-size="12" opacity=".7">where you read and type</text>
+        <text x="36" y="100" font-size="11" font-family="JetBrains Mono, monospace">terminal · Slack · Herdr · web UI</text>
+
+        <rect x="290" y="16" width="590" height="112" rx="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 4"/>
+        <text x="628" y="52" font-size="14" font-weight="600">Host</text>
+        <text x="628" y="72" font-size="12" opacity=".7">an app that sessions run inside;</text>
+        <text x="628" y="88" font-size="12" opacity=".7">it is already running</text>
+        <text x="628" y="110" font-size="11" font-family="JetBrains Mono, monospace">headless · Herdr · Rex · cloud</text>
+
+        <rect x="306" y="32" width="298" height="82" rx="8" fill="currentColor" fill-opacity=".06" stroke="currentColor" stroke-width="1.5"/>
+        <text x="322" y="58" font-size="14" font-weight="600">Session</text>
+        <text x="322" y="78" font-size="12" opacity=".7">one agent run, on one task, as one role</text>
+        <text x="322" y="100" font-size="11" font-family="JetBrains Mono, monospace">e.g. claude in a Herdr tab</text>
+
+        <rect x="630" y="186" width="250" height="78" rx="8" fill="none" stroke="currentColor" stroke-width="1.5"/>
+        <text x="646" y="210" font-size="14" font-weight="600">Runner</text>
+        <text x="646" y="230" font-size="12" opacity=".7">claims a task, then asks a host to</text>
+        <text x="646" y="246" font-size="12" opacity=".7">start a session for it. One per machine.</text>
+        <line x1="755" y1="186" x2="755" y2="132" stroke="currentColor" stroke-width="1.5" marker-end="url(#a1)"/>
+        <text x="745" y="154" font-size="11" text-anchor="end" font-family="JetBrains Mono, monospace">start · status · stop · show</text>
+        <text x="745" y="170" font-size="11" text-anchor="end" opacity=".7">contract 3: host</text>
+
+        <line x1="145" y1="114" x2="145" y2="316" stroke="currentColor" stroke-width="1.5" marker-end="url(#a1)"/>
+        <text x="155" y="222" font-size="11" font-family="JetBrains Mono, monospace">request · answer · inbox</text>
+        <line x1="455" y1="114" x2="455" y2="316" stroke="currentColor" stroke-width="1.5" marker-end="url(#a1)"/>
+        <text x="465" y="222" font-size="11" font-family="JetBrains Mono, monospace">assign · ask · done</text>
+        <line x1="755" y1="264" x2="755" y2="316" stroke="currentColor" stroke-width="1.5" marker-end="url(#a1)"/>
+        <text x="765" y="294" font-size="11" font-family="JetBrains Mono, monospace">VB task claim</text>
+
+        <rect x="20" y="320" width="860" height="50" rx="8" style="fill:var(--down);fill-opacity:.1;stroke:var(--down)" stroke-width="1.5"/>
+        <text x="36" y="350" font-size="14" font-weight="600">Protocol</text>
+        <text x="110" y="350" font-size="12" opacity=".7">contract 2: our verbs. The only code that knows VB's channels and labels.</text>
+
+        <line x1="450" y1="370" x2="450" y2="402" stroke="currentColor" stroke-width="1.5" marker-end="url(#a1)"/>
+        <text x="460" y="391" font-size="11" opacity=".7">contract 1: VB's own API</text>
+        <line x1="20" y1="388" x2="330" y2="388" stroke="currentColor" stroke-width="1" stroke-dasharray="3 4" opacity=".6"/>
+        <line x1="690" y1="388" x2="880" y2="388" stroke="currentColor" stroke-width="1" stroke-dasharray="3 4" opacity=".6"/>
+        <text x="20" y="382" font-size="11" opacity=".7">above: Agent Board (ours)</text>
+        <text x="880" y="382" font-size="11" text-anchor="end" opacity=".7">below: Vercel and Cloudflare</text>
+
+        <rect x="20" y="406" width="860" height="54" rx="8" fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.5"/>
+        <text x="36" y="438" font-size="14" font-weight="600">Board (VB)</text>
+        <text x="126" y="438" font-size="12" opacity=".7">channels, threads, tasks, claims, files. The one shared state, served from a Cloudflare Worker.</text>
+
+        <line x1="450" y1="460" x2="450" y2="488" stroke="currentColor" stroke-width="1.5" marker-end="url(#a1)"/>
+        <rect x="20" y="492" width="860" height="54" rx="8" fill="currentColor" fill-opacity=".24" stroke="currentColor" stroke-width="1.5"/>
+        <text x="36" y="524" font-size="14" font-weight="600">Cloud storage</text>
+        <text x="146" y="524" font-size="12" opacity=".7">one Cloudflare Durable Object per board · R2 for files. Already built.</text>
+      </g>
+    </svg>
+    </div>
+  </figure>
+  <div class="cards">
+    <div class="card"><h3>Protocol</h3><p>Our internal API: a few verbs in one TypeScript package. Called through the CLI or imported directly.</p></div>
+    <div class="card"><h3>Runner</h3><p>The only long-running process on a machine. Claims a ready task, builds the prompt, asks a host for a session.</p></div>
+    <div class="card"><h3>Host</h3><p>A small adapter with four calls. The only code that knows about Herdr, Rex or <code>claude -p</code>.</p></div>
+    <div class="card"><h3>Session</h3><p>One agent run on one task. Disposable: the task's thread is enough to start another.</p></div>
+    <div class="card"><h3>Surface</h3><p>Any UI for you. Reads and writes with the same verbs; a custom web UI is one more of these.</p></div>
+    <div class="card"><h3>Role</h3><p>A description of how a role behaves. Lives on the board, edited with one command, the same in every project.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>One-way flow</h2>
+  <p class="sub">Each neighbouring pair of roles shares one channel. A role can write only in the channels next to it; VB's own grants enforce that.</p>
+  <figure>
+    <div class="scroll">
+    <svg viewBox="0 0 1000 160" role="img" aria-label="Owner, orchestrator, lead and contributors in a row. Each neighbouring pair shares one channel. Work is assigned to the right, questions are asked to the left.">
+      <defs>
+        <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker>
+      </defs>
+      <g font-family="Inter, system-ui, sans-serif" fill="currentColor">
+        <g font-size="14" font-weight="600" text-anchor="middle">
+          <rect x="10" y="48" width="120" height="64" rx="8" fill="none" stroke="currentColor" stroke-width="1.5"/><text x="70" y="78">Owner</text><text x="70" y="96" font-size="11" font-weight="400" opacity=".7">you</text>
+          <rect x="300" y="48" width="120" height="64" rx="8" fill="none" stroke="currentColor" stroke-width="1.5"/><text x="360" y="78">Orchestrator</text><text x="360" y="96" font-size="11" font-weight="400" opacity=".7">one</text>
+          <rect x="590" y="48" width="120" height="64" rx="8" fill="none" stroke="currentColor" stroke-width="1.5"/><text x="650" y="78">Lead</text><text x="650" y="96" font-size="11" font-weight="400" opacity=".7">one per project</text>
+          <rect x="870" y="48" width="120" height="64" rx="8" fill="none" stroke="currentColor" stroke-width="1.5"/><text x="930" y="78">Contributors</text><text x="930" y="96" font-size="11" font-weight="400" opacity=".7">many</text>
+        </g>
+        <g font-family="JetBrains Mono, monospace" font-size="12" text-anchor="middle">
+          <text x="215" y="84">main</text><text x="505" y="84">p/&lt;project&gt;</text><text x="790" y="84">p/&lt;project&gt;/work</text>
+        </g>
+        <g style="color:var(--down)" stroke="currentColor" stroke-width="1.8" fill="currentColor">
+          <line x1="134" y1="60" x2="294" y2="60" marker-end="url(#a2)"/><line x1="424" y1="60" x2="584" y2="60" marker-end="url(#a2)"/><line x1="714" y1="60" x2="864" y2="60" marker-end="url(#a2)"/>
+          <g stroke="none" font-size="11" text-anchor="middle"><text x="215" y="50">request</text><text x="505" y="50">assign</text><text x="790" y="50">assign</text></g>
+        </g>
+        <g style="color:var(--up)" stroke="currentColor" stroke-width="1.8" fill="currentColor">
+          <line x1="294" y1="100" x2="136" y2="100" marker-end="url(#a2)"/><line x1="584" y1="100" x2="426" y2="100" marker-end="url(#a2)"/><line x1="864" y1="100" x2="716" y2="100" marker-end="url(#a2)"/>
+          <g stroke="none" font-size="11" text-anchor="middle"><text x="215" y="118">ask</text><text x="505" y="118">ask</text><text x="790" y="118">ask</text></g>
+        </g>
+      </g>
+    </svg>
+    </div>
+  </figure>
+  <p class="sub">You only ever use <code>main</code>. A contributor's question reaches you only if each level above it cannot answer.</p>
+</section>
+
+<section>
+  <h2>The protocol</h2>
+  <p class="sub">Each verb is one function and one CLI subcommand. Who is calling comes from the session's environment, so an agent never types a channel, label or recipient.</p>
+  <div class="scroll"><table>
+    <tr><th>Verb</th><th>Who</th><th>On the board</th></tr>
+    <tr><td><code class="down">request</code></td><td>owner</td><td>A task for the orchestrator.</td></tr>
+    <tr><td><code class="down">assign</code></td><td>orchestrator, lead</td><td>A task one level down. Can be ordered after other tasks.</td></tr>
+    <tr><td><code class="up">ask</code></td><td>any agent</td><td>A task one level up. My own task waits for the answer.</td></tr>
+    <tr><td><code>answer</code></td><td>whoever was asked</td><td>Closes the question; the asker's task is ready again.</td></tr>
+    <tr><td><code>done</code> · <code>fail</code></td><td>any agent</td><td>Closes my task with its result. The one thing an agent posts about its work.</td></tr>
+    <tr><td><code>remember</code></td><td>any role</td><td>Adds a note to context.</td></tr>
+    <tr><td><code>inbox</code> · <code>tree</code> · <code>thread</code></td><td>anyone</td><td>Read only: what waits for me, a project's task breakdown, one task's history.</td></tr>
+    <tr><td><code>project new</code> · <code>setting set</code> · <code>context show</code></td><td>owner, orchestrator, lead</td><td>Make a project; change and read its context.</td></tr>
+  </table></div>
+</section>
+
+<section>
+  <h2>Life of one task</h2>
+  <ol class="steps">
+    <li><b>Ready</b><span>A task addressed to a role appears.</span></li>
+    <li><b>Claimed</b><span>A runner serving that role claims it.</span></li>
+    <li><b>Prompt built</b><span>Role description + notes + the task's thread.</span></li>
+    <li><b>Session started</b><span>The host opens it in the project's working directory.</span></li>
+    <li><b>Closed</b><span><code>done</code> ends it. <code>ask</code> ends it too, until answered.</span></li>
+  </ol>
+  <figure>
+    <div class="scroll"><div class="thread">
+      <div class="head">task 412 · p/suppco/work · for implementer · from lead</div>
+      <div class="row"><span class="who">lead</span><span>Add retry to the export job. Done when the test proves a failed upload is retried.</span></div>
+      <div class="row"><span class="who">runner</span><span>started · mac-1 · Herdr tab "suppco-412-implementer"</span></div>
+      <div class="row"><span class="who">implementer</span><span class="up">ask 415 → lead: retry 3 times, or until the 60 s timeout?</span></div>
+      <div class="row"><span class="who">lead</span><span>answer: 3 times, 2 s apart</span></div>
+      <div class="row"><span class="who">runner</span><span>started · vm-2 · headless</span></div>
+      <div class="row"><span class="who">implementer</span><span>done: PR 88, tests pass · transcript attached</span></div>
+    </div></div>
+  </figure>
+  <p class="sub">The thread is the whole record, and it stays short. The runner's start line says where the agent is running, so you can open that tab and watch. The second session ran on another machine and needed only the thread.</p>
+</section>
+
+<section>
+  <h2>Context</h2>
+  <p class="sub">The one way to add to the org or to a project. Entries live on the board, in <code>context/org</code> and <code>context/&lt;project&gt;</code>, each with its own history. The runner reads both when it starts a session.</p>
+  <div class="scroll"><table>
+    <tr><th>Kind</th><th>Written with</th><th>Read by</th><th>Project and org together</th></tr>
+    <tr><td><b>Setting</b></td><td><code>setting set &lt;key&gt; &lt;value&gt;</code>. An unknown key or a badly shaped value is refused.</td><td>The runner</td><td>The project's value replaces the org's.</td></tr>
+    <tr><td><b>Note</b> (memory)</td><td><code>remember "…"</code>, optionally aimed at one role.</td><td>The agent, in its prompt</td><td>Both are included.</td></tr>
+    <tr><td><b>Role description</b></td><td><code>role edit &lt;role&gt; --file &lt;path&gt;</code>. No editor opens: the file's text becomes the new version. Org only; history and reset.</td><td>That role's agents, at the top of the prompt</td><td>A project adds to it with a note aimed at the role.</td></tr>
+  </table></div>
+  <div class="scroll"><div class="thread">
+      <div class="head">context/suppco · example</div>
+      <div class="row"><span class="who">working_directory.mac-1</span><span>~/work/suppco</span></div>
+      <div class="row"><span class="who">working_directory.vm-2</span><span>/srv/suppco</span></div>
+      <div class="row"><span class="who">repo</span><span>git@github.com:supp/suppco.git</span></div>
+      <div class="row"><span class="who">implementer.model</span><span>opus</span></div>
+      <div class="row"><span class="who">note · implementer</span><span>"Run the full test suite before done."</span></div>
+      <div class="row"><span class="who">note</span><span>"Never test against the production bucket."</span></div>
+  </div></div>
+  <div class="cards">
+    <div class="card"><h3>Working directory</h3><p>No setting is required. A path is only true on one machine, so the lead's role description tells it to find or clone the project on each machine and save <code>working_directory.&lt;machine&gt;</code>. Until then, sessions start in a default directory.</p></div>
+    <div class="card"><h3>Skills and tools: open</h3><p>A session gets everything you would get opening the agent in that working directory yourself: global skills, project skills, every tool server. Agent Board only adds.</p></div>
+    <div class="card"><h3>What a prompt is made of</h3><p>The CLI's manual (how to use the verbs), the role description, the notes, then the task's thread. Only the manual needs a release to change.</p></div>
+    <div class="card"><h3>On the machine</h3><p>Only the Board URL, tokens and the machine's name, in <code>~/.config/</code>. Needed before the board can be reached.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>Packaging</h2>
+  <p class="sub">The code lives in this repository. Nothing runs from a checkout: a machine needs the CLI and a token.</p>
+  <div class="cards">
+    <div class="card"><h3>The Worker</h3><p>Deployed once to Cloudflare. Board (VB) and its storage. Slack comes later, through VB's own sync feature.</p></div>
+    <div class="card"><h3>The CLI</h3><p>One file per machine. The verbs, the runner, the built-in hosts, starting role descriptions, and its own manual for agents (a skill file points to it). The command is <code>agent-board</code>.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>Decided</h2>
+  <ul class="decided">
+    <li><b>A question ends the session.</b><span>The answer makes the task ready; a new session picks it up.</span></li>
+    <li><b>Agents post the result only.</b><span>No progress notes. The live tab shows the rest.</span></li>
+    <li><b>Hosts are built into the CLI.</b><span>Headless and Herdr first; Rex and cloud later.</span></li>
+    <li><b>Memory lives on the board.</b><span>As notes in context, not files in a repo.</span></li>
+    <li><b>Role descriptions live on the board.</b><span>Edited with one command; the CLI ships only the manual and starting defaults.</span></li>
+    <li><b>Skills and tools are open by default.</b><span>A limit is a setting that removes named things.</span></li>
+  </ul>
+  <p class="sub">Not checked yet: Rex's commands for starting a tab, Grokbot, and whether VB's client runs unchanged in a browser. Slack is deferred: VB can mirror a Slack channel to <code>main</code> through its sync feature, but that needs a Slack app installed and is untested on our Worker.</p>
+</section>
+
+<header class="level" id="design">
+  <span class="eyebrow">One level down</span>
+  <h1 style="font-size:32px">Application design</h1>
+  <p class="sub">How the parts call each other, where each one's code lives, and the shape of each contract. The types are sketches to agree on names and boundaries, not final code.</p>
+</header>
+
+<section id="sequences">
+  <h2>Sequences</h2>
+  <h3>1. A task runs</h3>
+  <div class="scroll"><pre class="mermaid">
+sequenceDiagram
+  participant B as Board (VB)
+  participant R as Runner
+  participant H as Host
+  participant S as Session
+  R->>B: claim next ready task for my roles
+  B-->>R: task 412 and a lease
+  R->>B: read context and thread 412
+  Note over R: build prompt from role description, notes, thread
+  R->>H: start(name, cwd, command, env)
+  H->>S: open tab, run the agent
+  H-->>R: handle (where it is running)
+  R->>B: post start line in thread 412
+  loop while the session runs
+    R->>H: status(handle)
+    R->>B: renew lease
+  end
+  S->>B: done with result (through the CLI)
+  R->>B: sees task 412 closed
+  R->>H: stop(handle)
+  </pre></div>
+  <p class="cap">Every arrow into the board goes through the protocol package. The session and the runner never talk to each other; the runner learns the work is finished from the board.</p>
+
+  <h3>2. A question goes up and comes back</h3>
+  <div class="scroll"><pre class="mermaid">
+sequenceDiagram
+  participant I as Implementer session
+  participant B as Board (VB)
+  participant R as Runner (any machine)
+  participant L as Lead session
+  I->>B: ask, retry 3 times or until timeout
+  Note over B: ask 415 made for lead, task 412 waits
+  R->>I: stop (412 is no longer running)
+  R->>B: claim ask 415
+  R->>L: start with thread 415
+  L->>B: answer 415, 3 times
+  Note over B: 415 closed, 412 ready again
+  R->>B: claim task 412
+  R->>I: start a new session with thread 412
+  I->>B: done with result
+  </pre></div>
+  <p class="cap">The second implementer session can be on another machine. Had the lead not known, it would <code>ask</code> in turn and the same sequence would repeat one level up, ending in your inbox.</p>
+
+  <h3>3. From your request to a result</h3>
+  <div class="scroll"><pre class="mermaid">
+sequenceDiagram
+  participant O as Owner (a surface)
+  participant B as Board (VB)
+  participant C as Orchestrator
+  participant L as Lead
+  participant W as Contributors
+  O->>B: request (main)
+  B->>C: runner starts orchestrator on it
+  C->>B: assign lead (p/suppco)
+  B->>L: runner starts lead on it
+  L->>B: assign implementer, assign reviewer after it (p/suppco/work)
+  Note over L: lead's task waits on its children
+  B->>W: runners start each when it is ready
+  W->>B: done, done
+  B->>L: lead's task is ready again, new session
+  L->>B: done with summary
+  B->>C: orchestrator's task is ready again, new session
+  C->>B: done with summary
+  B-->>O: result shows in main
+  </pre></div>
+  <p class="cap">How a parent's task waits on its children was tested on a local board running VB 0.57.0 on 2026-12-01. The parent's own task waits and becomes ready again; no extra task is needed.</p>
+  <h3>How a parent waits, in VB's terms</h3>
+  <div class="scroll"><table>
+    <tr><th>Step</th><th>VB command the protocol runs</th><th>Task state seen in the test</th></tr>
+    <tr><td>1. Lead holds task T and creates the children</td><td><code>tasks create</code> for each child</td><td>T claimed</td></tr>
+    <tr><td>2. Lead parks T</td><td><code>tasks block T</code> (this ends its claim)</td><td>T blocked</td></tr>
+    <tr><td>3. Lead ties T to the children</td><td><code>tasks needs T C1 C2</code></td><td>T blocked, needs C1 C2</td></tr>
+    <tr><td>4. Lead lets go</td><td><code>tasks unblock T</code></td><td>T waiting</td></tr>
+    <tr><td>5. Children complete</td><td><code>tasks complete</code> by each contributor</td><td>T waiting after the first, <b>ready</b> after the last</td></tr>
+    <tr><td>6. A runner claims T again</td><td><code>tasks claim</code>, then <code>tasks complete T</code> with the summary</td><td>T completed</td></tr>
+  </table></div>
+  <div class="cards">
+    <div class="card"><h3>What it needs</h3><p>Steps 3 and 4 change a task the lead did not create, so a lead needs VB's <code>manage</code> permission on its own project's channel, and the orchestrator needs it on <code>main</code>. Without it VB refuses. Contributors never need it.</p></div>
+    <div class="card"><h3>A failed or canceled child</h3><p>The parent's task stays waiting forever. So <code>fail</code> must raise a question to the parent, who reopens the child (tested: the parent then becomes ready) or sets new needs.</p></div>
+    <div class="card"><h3>Asking also checks out</h3><p>A contributor can block its own task and create the question; the lead completes the question and unblocks the task, which is ready again. Default permissions are enough.</p></div>
+  </div>
+</section>
+
+<section id="files">
+  <h2>File tree</h2>
+  <p class="sub">One directory per part. <span style="color:var(--add)">+ new</span> · <span style="color:var(--del)">− removed</span> · <span style="color:var(--up)">~ moved</span> · plain = unchanged.</p>
+  <div class="scroll"><pre class="code">
+<span class="mov">~ worker/                     </span><span class="c">was hosts/cloudflare. Board (VB) on Cloudflare. Renamed because</span>
+<span class="mov">                              </span><span class="c">"host" now means where a session runs.</span>
+  adapters/                   <span class="c">storage: auth-token, blob-r2, scheduler-alarm, sql-do, sql-node</span>
+  packages/
+    board-internals/  sql/    <span class="c">used by the worker</span>
+<span class="add">+   protocol/                 </span><span class="c">contract 2. Must also run in a browser.</span>
+<span class="add">+     src/Board.ts            </span><span class="c">the only file that imports @vercel/board</span>
+<span class="add">+     src/chain.ts            </span><span class="c">roles, channels, who may do what</span>
+<span class="add">+     src/Caller.ts           </span><span class="c">who is calling, from the environment or ~/.config</span>
+<span class="add">+     src/Talk.ts             </span><span class="c">request, assign, ask, answer, done, fail</span>
+<span class="add">+     src/Read.ts             </span><span class="c">inbox, tree, thread</span>
+<span class="add">+     src/Entries.ts          </span><span class="c">context: settings and notes</span>
+<span class="add">+     src/Claims.ts           </span><span class="c">claim, renew, release. Used only by the runner.</span>
+<span class="add">+   runner/</span>
+<span class="add">+     src/Runner.ts           </span><span class="c">the claim loop</span>
+<span class="add">+     src/prompt.ts           </span><span class="c">role description + notes + thread</span>
+<span class="add">+     src/Host.ts             </span><span class="c">contract 3, the interface only</span>
+<span class="add">+   host-headless/            </span><span class="c">claude -p as a child process</span>
+<span class="add">+   host-herdr/               </span><span class="c">hc run ... in a tab</span>
+<span class="add">+   cli/</span>
+<span class="add">+     src/main.ts             </span><span class="c">arguments in, protocol call, print. Also `runner` and `--skill`.</span>
+<span class="add">+     roles/*.md              </span><span class="c">starting role descriptions; the live ones are on the board</span>
+<span class="add">+     manual.md               </span><span class="c">what --skill prints</span>
+<span class="add">+ skill/SKILL.md              </span><span class="c">tells an agent to run `agent-board --skill`</span>
+<span class="del">−   packages/agent/           </span><span class="c">replaced by runner + hosts</span>
+<span class="del">−   packages/owner/           </span><span class="c">replaced by Talk and Read</span>
+<span class="del">−   packages/messages/        </span><span class="c">replaced by protocol</span>
+<span class="del">− scripts/                    </span><span class="c">agent, owner, classify, vb: replaced by cli</span>
+<span class="del">− org/                        </span><span class="c">roles move to cli/roles; the rest becomes context on the board</span>
+</pre></div>
+  <div class="scroll"><table>
+    <tr><th>Directory</th><th>May import</th><th>Never imports</th></tr>
+    <tr><td><code>protocol</code></td><td><code>@vercel/board</code>, <code>effect</code></td><td>Anything Bun-only or Node-only; runner; hosts</td></tr>
+    <tr><td><code>runner</code></td><td><code>protocol</code></td><td>A specific host; <code>@vercel/board</code></td></tr>
+    <tr><td><code>host-*</code></td><td>The <code>Host</code> interface from <code>runner</code></td><td><code>protocol</code>, <code>@vercel/board</code></td></tr>
+    <tr><td><code>cli</code></td><td>Everything above</td><td><code>@vercel/board</code> directly</td></tr>
+    <tr><td><code>worker</code></td><td><code>@vercel/board</code>, <code>adapters</code>, <code>protocol</code> (for bridges)</td><td>runner; hosts</td></tr>
+  </table></div>
+</section>
+
+<section id="types">
+  <h2>Type sketches</h2>
+  <p class="sub">TypeScript with Effect v4 services. In code, our "context" is named <code>Entries</code>, because Effect already has a module called <code>Context</code>.</p>
+
+  <h3>Who is calling</h3>
+  <div class="scroll"><pre class="code">
+<span class="c">// protocol/src/chain.ts</span>
+export type Role = "owner" | "orchestrator" | "lead" | "implementer" | "reviewer" | "researcher"
+
+<span class="c">// protocol/src/Caller.ts. Filled from BOARD_ROLE, BOARD_PROJECT, BOARD_TASK in a session,</span>
+<span class="c">// or from ~/.config for you. Never passed as an argument to a verb.</span>
+export class Caller extends Context.Service&lt;Caller, {
+  readonly role: Role
+  readonly machine: string
+  readonly project: Option.Option&lt;string&gt;
+  readonly task: Option.Option&lt;TaskId&gt;
+}&gt;()("@agent-board/protocol/Caller") {}
+</pre></div>
+
+  <h3>Contract 2: talking</h3>
+  <div class="scroll"><pre class="code">
+<span class="c">// protocol/src/Talk.ts</span>
+export class Talk extends Context.Service&lt;Talk, {
+  request(text: string): Effect.Effect&lt;TaskRef, ProtocolError&gt;
+  assign(input: {
+    readonly to: Role
+    readonly brief: string
+    readonly after?: ReadonlyArray&lt;TaskId&gt;
+  }): Effect.Effect&lt;TaskRef, ProtocolError&gt;
+  ask(question: string): Effect.Effect&lt;TaskRef, ProtocolError&gt;        <span class="c">// to my parent; my task waits</span>
+  answer(ask: TaskId, text: string): Effect.Effect&lt;void, ProtocolError&gt;
+  done(result: string): Effect.Effect&lt;void, ProtocolError&gt;            <span class="c">// closes Caller.task</span>
+  fail(reason: string): Effect.Effect&lt;void, ProtocolError&gt;
+}&gt;()("@agent-board/protocol/Talk") {}
+
+export type ProtocolError = NotAllowed | NoCurrentTask | BoardError
+
+export class NotAllowed extends Schema.TaggedError&lt;NotAllowed&gt;()("NotAllowed", {
+  role: Schema.String,     <span class="c">// "implementer"</span>
+  verb: Schema.String,     <span class="c">// "assign"</span>
+  reason: Schema.String    <span class="c">// "an implementer has no role below it"</span>
+}) {}
+</pre></div>
+
+  <h3>Contract 2: reading</h3>
+  <div class="scroll"><pre class="code">
+<span class="c">// protocol/src/Read.ts</span>
+export interface TaskRef { readonly id: TaskId; readonly channel: string }
+
+export interface Task extends TaskRef {
+  readonly for: Role
+  readonly from: Role
+  readonly project: Option.Option&lt;string&gt;
+  readonly state: "waiting" | "ready" | "claimed" | "blocked" | "completed" | "failed"
+  readonly brief: string
+  readonly result: Option.Option&lt;string&gt;
+}
+
+export interface TaskTree { readonly task: Task; readonly children: ReadonlyArray&lt;TaskTree&gt; }
+
+export interface Thread {
+  readonly task: Task
+  readonly messages: ReadonlyArray&lt;{ readonly from: string; readonly at: Date; readonly text: string }&gt;
+}
+
+export class Read extends Context.Service&lt;Read, {
+  inbox(): Effect.Effect&lt;ReadonlyArray&lt;Task&gt;, BoardError&gt;               <span class="c">// open tasks for Caller.role</span>
+  tree(project: string): Effect.Effect&lt;ReadonlyArray&lt;TaskTree&gt;, BoardError&gt;
+  thread(id: TaskId): Effect.Effect&lt;Thread, BoardError&gt;
+}&gt;()("@agent-board/protocol/Read") {}
+</pre></div>
+
+  <h3>Contract 2: context</h3>
+  <div class="scroll"><pre class="code">
+<span class="c">// protocol/src/Entries.ts</span>
+export type Scope = "org" | { readonly project: string }
+
+export type SettingKey = "repo" | `working_directory.${string}` | `${Role}.model`
+
+export type Entry =
+  | { readonly kind: "setting"; readonly key: SettingKey; readonly value: string }
+  | { readonly kind: "note"; readonly id: string; readonly text: string; readonly role?: Role }
+  | { readonly kind: "role"; readonly role: Role; readonly text: string }   <span class="c">// org scope only</span>
+
+export class Entries extends Context.Service&lt;Entries, {
+  show(scope: Scope): Effect.Effect&lt;ReadonlyArray&lt;Entry &amp; { readonly from: Scope }&gt;, BoardError&gt;
+  set(scope: Scope, key: SettingKey, value: string): Effect.Effect&lt;void, ProtocolError | UnknownSetting&gt;
+  remember(scope: Scope, text: string, role?: Role): Effect.Effect&lt;void, ProtocolError&gt;
+  remove(scope: Scope, keyOrId: string): Effect.Effect&lt;void, ProtocolError&gt;
+  history(scope: Scope, keyOrId: string): Effect.Effect&lt;ReadonlyArray&lt;Entry &amp; { readonly at: Date; readonly by: string }&gt;, BoardError&gt;
+}&gt;()("@agent-board/protocol/Entries") {}
+</pre></div>
+
+  <h3>Contract 3: the host</h3>
+  <div class="scroll"><pre class="code">
+<span class="c">// runner/src/Host.ts. Plain data in and out, so a host can become a separate program later.</span>
+export interface SessionSpec {
+  readonly name: string                              <span class="c">// "suppco-412-implementer"</span>
+  readonly cwd: string                               <span class="c">// the working directory on this machine</span>
+  readonly command: ReadonlyArray&lt;string&gt;            <span class="c">// ["claude", prompt]</span>
+  readonly env: Readonly&lt;Record&lt;string, string&gt;&gt;     <span class="c">// BOARD_URL, BOARD_TOKEN, BOARD_ROLE, BOARD_PROJECT, BOARD_TASK</span>
+}
+
+export interface SessionHandle {
+  readonly host: string                              <span class="c">// "herdr"</span>
+  readonly id: string                                <span class="c">// the host's own id for it</span>
+  readonly where: string                             <span class="c">// shown in the start line: `Herdr tab "suppco-412-implementer"`</span>
+}
+
+export type SessionStatus = { readonly _tag: "Running" } | { readonly _tag: "Exited"; readonly code: number }
+
+export class Host extends Context.Service&lt;Host, {
+  start(spec: SessionSpec): Effect.Effect&lt;SessionHandle, HostError&gt;
+  status(handle: SessionHandle): Effect.Effect&lt;SessionStatus, HostError&gt;
+  stop(handle: SessionHandle): Effect.Effect&lt;void, HostError&gt;
+  show(handle: SessionHandle): Effect.Effect&lt;void, HostError&gt;      <span class="c">// bring it in front of you; may do nothing</span>
+}&gt;()("@agent-board/runner/Host") {}
+</pre></div>
+
+  <h3>The runner's side of the board</h3>
+  <div class="scroll"><pre class="code">
+<span class="c">// protocol/src/Claims.ts. Wraps VB's task claim; nothing else may claim.</span>
+export interface Claim { readonly task: Task; readonly lease: string }
+
+export class Claims extends Context.Service&lt;Claims, {
+  next(roles: ReadonlyArray&lt;Role&gt;): Effect.Effect&lt;Option.Option&lt;Claim&gt;, BoardError&gt;   <span class="c">// waits a while, then None</span>
+  renew(claim: Claim): Effect.Effect&lt;void, BoardError&gt;
+  release(claim: Claim): Effect.Effect&lt;void, BoardError&gt;
+}&gt;()("@agent-board/protocol/Claims") {}
+</pre></div>
+
+  <h3>The CLI surface</h3>
+  <div class="scroll"><pre class="code">
+agent-board request "..."                                  <span class="c">owner</span>
+agent-board assign &lt;role&gt; "..." [--after &lt;id&gt;...]          <span class="c">orchestrator, lead</span>
+agent-board ask "..."   |   answer &lt;id&gt; "..."
+agent-board done "..."  |   fail "..."
+agent-board inbox   |   tree &lt;project&gt;   |   thread &lt;id&gt;
+
+agent-board project new &lt;name&gt;
+agent-board setting set &lt;key&gt; &lt;value&gt; [--project p]
+agent-board remember "..." [--project p] [--role r]
+agent-board role show &lt;role&gt;   |   role edit &lt;role&gt; --file &lt;path&gt;
+agent-board role history &lt;role&gt;   |   role reset &lt;role&gt;
+agent-board context show | remove &lt;key or id&gt; | history &lt;key or id&gt;   [--project p]
+
+agent-board runner [--roles implementer,reviewer] [--host herdr|headless]
+agent-board --skill                                        <span class="c">prints the manual for agents</span>
+
+<span class="c">Every command takes --json. A refused verb exits non-zero and prints the reason.</span>
+</pre></div>
+
+  <h3>Any other surface</h3>
+  <div class="scroll"><pre class="code">
+<span class="c">// A web UI, the Slack bridge or a Herdr pane uses the same three services.</span>
+const answerFirst = Effect.gen(function*() {
+  const read = yield* Read
+  const talk = yield* Talk
+  const waiting = yield* read.inbox()
+  if (waiting.length === 0) return
+  yield* talk.answer(waiting[0].id, "3 times, 2 s apart")
+})
+</pre></div>
+</section>
+</main>
