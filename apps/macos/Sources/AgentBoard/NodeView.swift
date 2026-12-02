@@ -13,11 +13,10 @@ struct NodeView: View {
             ButtonNode(node: node).tag(node)
         case "field": FieldView(node: node).tag(node)
         case "list":
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) { children }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .tag(node)
+            // Sized to its content: the split column around it scrolls.
+            VStack(alignment: .leading, spacing: 6) { children }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .tag(node)
         case "row": RowView(node: node)
         case "badge": BadgeView(node: node)
         case "split": split
@@ -47,12 +46,20 @@ struct NodeView: View {
                 NodeView(node: sidebar).frame(width: 200).frame(maxHeight: .infinity, alignment: .top).padding(8)
                 Divider()
             }
+            // Only the columns fill the height; what is inside them sizes to its content and scrolls.
             if let main = node.main {
-                NodeView(node: main).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(8)
+                ScrollView {
+                    NodeView(node: main).frame(maxWidth: .infinity, alignment: .topLeading).padding(8)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             if let detail = node.detail {
                 Divider()
-                NodeView(node: detail).frame(width: 360).frame(maxHeight: .infinity, alignment: .top).padding(8)
+                ScrollView {
+                    NodeView(node: detail).frame(maxWidth: .infinity, alignment: .topLeading).padding(8)
+                }
+                .frame(width: 400)
+                .frame(maxHeight: .infinity, alignment: .top)
             }
         }
     }
