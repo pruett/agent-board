@@ -1,10 +1,13 @@
 /**
  * The root: the title, then Session around the screen: the request Composer on top, and a split of the
  * projects sidebar, the inbox or a project's tree, and the selected task's thread. Shell lists Live always
- * and turns each BoardChanged into invalidations, so the screens refetch only what the change touched.
+ * and turns each BoardChanged into invalidations, so the screens refetch only what the change touched. A burst
+ * costs one refetch: the first change of a quiet board invalidates at once, the changes in the next `quiet`
+ * are held and invalidated together when it ends.
  */
-import { Component, Message, type Node } from "@agent-board/ui-runtime"
-import { Option, Schema } from "effect"
+import { BoardChange } from "@agent-board/protocol"
+import { Command, Component, Message, type Node } from "@agent-board/ui-runtime"
+import { Effect, Option, Schema } from "effect"
 import { Composer } from "./Composer.ts"
 import { Inbox } from "./Inbox.ts"
 import { Live, liveCases, projectOf } from "./Live.ts"
@@ -65,27 +68,53 @@ export const Model = Schema.Struct({
   seen: Schema.Array(Schema.String),
   /** Why live updates stopped, when they did. */
   live: Schema.Option(Schema.String),
+  /** Changes held until the quiet period ends; none when the board is quiet. */
+  held: Schema.Option(Schema.Array(BoardChange)),
 })
 export type Model = typeof Model.Type
 
-export const Msg = Message.make(liveCases)
+export const Msg = Message.make({ ...liveCases, Quiet: {} })
 export type Msg = Message.Type<typeof Msg>
+
+/** How long after a refetch further changes are held, so a burst refetches once. */
+export const quiet = "150 millis"
+
+/** Ends the quiet period. */
+export const Wait = Command.make("ui-app/Shell/Wait", { overlap: "switch" }, () => Effect.as(Effect.sleep(quiet), Msg.Quiet()))
+
+/** Invalidates what these changes touched: the inbox, the requests, their projects' trees (every tree when one names no project) and their tasks' threads. */
+const invalidate = (ctx: Component.Update<Model, Msg, void>, changes: ReadonlyArray<BoardChange>): Component.Update<Model, Msg, void> => {
+  const projects = changes.map((change) => projectOf(change.channel))
+  let next = ctx.invalidate(InboxQuery).invalidate(RequestsQuery)
+  if (projects.includes(undefined)) next = next.invalidate(TreeQuery)
+  else for (const project of new Set(projects)) next = next.invalidate(TreeQuery, { project: project! })
+  for (const id of new Set(changes.flatMap((change) => Option.toArray(change.task)))) next = next.invalidate(ThreadQuery, { id })
+  return next
+}
 
 export const Shell = Component.make({
   name: "Shell",
   Model,
   Message: Msg,
-  init: (): Model => ({ seen: [], live: Option.none() }),
+  init: (): Model => ({ seen: [], live: Option.none(), held: Option.none() }),
   update: (ctx, message) => {
     switch (message._tag) {
       case "BoardChanged": {
-        const { change } = message
-        const project = projectOf(change.channel)
-        let next = ctx.invalidate(InboxQuery).invalidate(RequestsQuery)
-        next = project === undefined ? next.invalidate(TreeQuery) : next.invalidate(TreeQuery, { project })
-        next = Option.match(change.task, { onNone: () => next, onSome: (id) => next.invalidate(ThreadQuery, { id }) })
-        return project === undefined || ctx.model.seen.includes(project) ? next : next.evolve({ seen: (s) => [...s, project] })
+        const fresh = [...new Set(message.changes.flatMap((change) => projectOf(change.channel) ?? []))]
+          .filter((p) => !ctx.model.seen.includes(p))
+        const seen = fresh.length === 0 ? ctx : ctx.evolve({ seen: (s) => [...s, ...fresh] })
+        return Option.match(ctx.model.held, {
+          onNone: () => invalidate(seen, message.changes).evolve({ held: Option.some([]) }).run(Wait),
+          onSome: (held) => seen.evolve({ held: Option.some([...held, ...message.changes]) }),
+        })
       }
+      case "Quiet":
+        return Option.match(ctx.model.held, {
+          onNone: () => ctx,
+          onSome: (held) => held.length === 0
+            ? ctx.evolve({ held: Option.none() })
+            : invalidate(ctx, held).evolve({ held: Option.some([]) }).run(Wait),
+        })
       case "LiveFailed":
         return ctx.evolve({ live: Option.some(message.reason) })
     }

@@ -67,16 +67,20 @@ export const section = (
     ]
     : [h.text({ key: "title", role: "title", testId: `${options.testId}-title` }, options.title), rows as Node])
 
-/** The loading and error states of a result, or its value drawn by `onValue`. Old values stay on screen while refetching. */
+/**
+ * The loading and error states of a result, or its value drawn by `onValue`. Old values stay on screen while
+ * refetching, and after a failed refetch unless `staleOnFailure` is false (a thing the board no longer has).
+ */
 export const whenLoaded = <A>(
   h: H<any, any, any>,
   result: AsyncResult.AsyncResult<A, BoardError>,
   onValue: (value: A) => Node,
+  options: { readonly staleOnFailure?: boolean } = {},
 ): Node =>
   AsyncResult.match(result, {
     onInitial: () => h.empty({ key: "loading", text: "Loading…" }),
     onFailure: (failure) =>
-      Option.match(AsyncResult.value(failure), {
+      Option.match(options.staleOnFailure === false ? Option.none() : AsyncResult.value(failure), {
         onSome: onValue,
         onNone: () => h.text({ key: "error", role: "muted" }, `Could not load: ${Option.match(AsyncResult.error(failure), { onNone: () => "the board did not answer", onSome: (e) => e.reason })}`),
       }),

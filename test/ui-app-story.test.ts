@@ -114,7 +114,7 @@ describe("Shell", () => {
   })
 
   test("a change in a project invalidates the inbox, the requests, that project's tree and the task's thread", () => {
-    const s = Story.make(Shell).send(M.BoardChanged({ change: change("p/p/work", "31") }))
+    const s = Story.make(Shell).send(M.BoardChanged({ changes: [change("p/p/work", "31")] }))
     expect(invalidations(s)).toEqual([
       [InboxQuery.key, undefined],
       [RequestsQuery.key, undefined],
@@ -125,13 +125,31 @@ describe("Shell", () => {
   })
 
   test("a change naming no project invalidates every tree", () => {
-    const s = Story.make(Shell).send(M.BoardChanged({ change: change("main") }))
+    const s = Story.make(Shell).send(M.BoardChanged({ changes: [change("main")] }))
     expect(invalidations(s)).toEqual([
       [InboxQuery.key, undefined],
       [RequestsQuery.key, undefined],
       [TreeQuery.key, undefined],
     ])
     expect(s.model.seen).toEqual([])
+  })
+
+  test("changes during the quiet period are held, then invalidated together once", () => {
+    const first = Story.make(Shell).send(M.BoardChanged({ changes: [change("main", "1")] }))
+    first.expectCommand(ShellParts.Wait)
+    const held = first.send(M.BoardChanged({ changes: [change("p/p/work", "2")] })).send(M.BoardChanged({ changes: [change("p/q", "3")] }))
+    expect(invalidations(held)).toEqual([])
+    expect(held.model.seen).toEqual(["p", "q"])
+    const flushed = held.send(M.Quiet())
+    expect(invalidations(flushed)).toEqual([
+      [InboxQuery.key, undefined],
+      [RequestsQuery.key, undefined],
+      [TreeQuery.key, { project: "p" }],
+      [TreeQuery.key, { project: "q" }],
+      [ThreadQuery.key, { id: id("2") }],
+      [ThreadQuery.key, { id: id("3") }],
+    ])
+    expect(flushed.send(M.Quiet()).model.held).toEqual(Option.none())
   })
 
   test("LiveFailed keeps the reason to show", () => {
