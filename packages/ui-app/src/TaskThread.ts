@@ -2,6 +2,7 @@
 import type { TaskId, Thread } from "@agent-board/protocol"
 import { Component, type H, Message, type Node } from "@agent-board/ui-runtime"
 import { DateTime, Option, Schema } from "effect"
+import { authorName } from "./author.ts"
 import { Composer } from "./Composer.ts"
 import { badge, isClosed, whenLoaded } from "./parts.ts"
 import { ThreadQuery } from "./queries.ts"
@@ -26,9 +27,8 @@ const body = (h: H<any, any, any>, thread: Thread): Node => {
     thread.messages.length === 0
       ? h.empty({ key: "none", text: "No messages yet." })
       : h.list({ key: "messages", testId: "messages" }, thread.messages.map((m, i) =>
-        h.row({ key: `m${i}` }, [
-          h.text({ key: "from", role: "mono" }, m.from),
-          h.text({ key: "at", role: "muted" }, time(m.at)),
+        h.stack({ key: `m${i}`, gap: 2 }, [
+          h.text({ key: "who", role: "muted" }, `${authorName(m.from)} · ${time(m.at)}`),
           h.text({ key: "text" }, m.text),
         ]))),
     ...Option.match(task.result, {
