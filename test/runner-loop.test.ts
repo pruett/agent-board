@@ -52,12 +52,10 @@ describe("runner: one task", () => {
     expect(spec.cwd).toBe("/srv/suppco")
     expect(spec.command).toEqual(["claude", "--model", "opus"])
     expect(spec.env).toEqual({
-      BOARD_URL: "https://board.example",
-      BOARD_TOKEN: "token-for-implementer",
-      BOARD_ROLE: "implementer",
-      BOARD_PROJECT: "suppco",
-      BOARD_TASK: "412",
-      BOARD_MACHINE: "mac-1",
+      AGENT_BOARD_ROLE: "implementer",
+      AGENT_BOARD_PROJECT: "suppco",
+      AGENT_BOARD_TASK: "412",
+      AGENT_BOARD_MACHINE: "mac-1",
     })
     const order = ["MANUAL: use the verbs.", "ORG implementer description.", "Run the full test suite before done.",
       "Add retry to the export job.", "answer: 3 times, 2 s apart"].map((s) => spec.prompt.indexOf(s))
@@ -187,7 +185,7 @@ describe("runner: one task", () => {
 })
 
 describe("runner: races and partial failures", () => {
-  test("a host error that echoes the session env never puts the token in a log or on the board", async () => {
+  test("a host error that echoes the session env has no token to leak: the env carries none", async () => {
     const board = new FakeBoard()
     const host = new FakeHost()
     board.add(makeTask("1", "implementer", "p"))
@@ -200,7 +198,7 @@ describe("runner: races and partial failures", () => {
           ),
       }),
     })
-    expect(board.calls.fail[0]!.reason).toContain("[redacted]")
+    expect(board.calls.fail[0]!.reason).toContain("AGENT_BOARD_ROLE")
     expect(JSON.stringify(board.calls.fail)).not.toContain("token-for-")
     expect(JSON.stringify(lines)).not.toContain("token-for-")
   })
@@ -212,7 +210,7 @@ describe("runner: races and partial failures", () => {
     await withRunner(board, host, seconds(5), {}, {
       host: (s) => ({
         ...s,
-        start: (spec) => s.start(spec).pipe(Effect.map((h) => ({ ...h, where: `${h.where} ${spec.env.BOARD_TOKEN}` }))),
+        start: (spec) => s.start(spec).pipe(Effect.map((h) => ({ ...h, where: `${h.where} token-for-${spec.env.AGENT_BOARD_ROLE}` }))),
       }),
     })
     expect(board.calls.started[0]!.where).not.toContain("token-for-")

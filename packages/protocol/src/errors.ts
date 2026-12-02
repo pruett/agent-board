@@ -10,7 +10,7 @@ export class NotAllowed extends Schema.TaggedError<NotAllowed>()("NotAllowed", {
   reason: Schema.String,
 }) {}
 
-/** The verb acts on the caller's current task, and the caller has none (no BOARD_TASK in a session). */
+/** The verb acts on the caller's current task, and the caller has none (no AGENT_BOARD_TASK in a session). */
 export class NoCurrentTask extends Schema.TaggedError<NoCurrentTask>()("NoCurrentTask", {
   role: Schema.String,
   verb: Schema.String,

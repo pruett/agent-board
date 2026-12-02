@@ -35,17 +35,17 @@ export const agentCommand = (
   return model === undefined ? base : [...base, "--model", model]
 }
 
-/** The session's environment: who it runs as, where, and how to reach the board. */
+/**
+ * The session's environment: who it runs as and where. No URL and no token: the session's CLI
+ * reads both from this machine's settings file, so a shell profile cannot replace them and no
+ * command line carries the token.
+ */
 export const sessionEnv = (options: {
   readonly task: Task
   readonly machine: string
-  readonly boardUrl: string
-  readonly token: string
 }): Record<string, string> => ({
-  BOARD_URL: options.boardUrl,
-  BOARD_TOKEN: options.token,
-  BOARD_ROLE: options.task.for,
-  ...Option.match(options.task.project, { onNone: () => ({}), onSome: (project) => ({ BOARD_PROJECT: project }) }),
-  BOARD_TASK: options.task.id,
-  BOARD_MACHINE: options.machine,
+  AGENT_BOARD_ROLE: options.task.for,
+  ...Option.match(options.task.project, { onNone: () => ({}), onSome: (project) => ({ AGENT_BOARD_PROJECT: project }) }),
+  AGENT_BOARD_TASK: options.task.id,
+  AGENT_BOARD_MACHINE: options.machine,
 })

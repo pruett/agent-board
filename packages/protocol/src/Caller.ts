@@ -1,7 +1,7 @@
 /**
  * Who is calling: the role, the machine, and the project and task the session is on. Every verb
  * reads it from here, so an agent never types a channel, label or recipient. Filled from
- * BOARD_ROLE, BOARD_PROJECT and BOARD_TASK in a session, or from ~/.config for you; that reading
+ * AGENT_BOARD_ROLE, AGENT_BOARD_PROJECT and AGENT_BOARD_TASK in a session, or from ~/.config for you; that reading
  * belongs to the CLI, not here.
  */
 import { Context, Layer, type Option } from "effect"

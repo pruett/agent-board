@@ -62,9 +62,9 @@ export interface RunnerConfig {
   readonly manual: string
   /** The built-in role descriptions, used when the org has none for a role. */
   readonly defaultRoles: Partial<Record<Role, string>>
-  /** The board's URL, passed to sessions as BOARD_URL. */
+  /** The board's URL; kept out of what the runner logs and posts. */
   readonly boardUrl: string
-  /** The token a session of this role uses, passed as BOARD_TOKEN. Never logged. */
+  /** The token a session of this role uses (its CLI reads it from the settings file); kept out of what the runner logs and posts. */
   readonly token: (role: Role) => Redacted.Redacted<string>
 }
 
@@ -271,12 +271,7 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       cwd: dir.path,
       command: agentCommand(task.for, resolved, config.commands),
       prompt,
-      env: sessionEnv({
-        task,
-        machine: config.machine,
-        boardUrl: config.boardUrl,
-        token: Redacted.value(config.token(task.for)),
-      }),
+      env: sessionEnv({ task, machine: config.machine }),
     })
     const started = yield* Host.use((h) => h.start(spec)).pipe(Effect.result)
     if (Result.isFailure(started)) {

@@ -6,10 +6,11 @@ contributors (implementer, reviewer, researcher). You talk only through the boar
 
 ## Who you are
 
-The environment says who you are and what you are working on: `BOARD_ROLE` (your role),
-`BOARD_PROJECT` (your project, if any), `BOARD_TASK` (your current task), `BOARD_MACHINE` (this
-machine). You never name a channel, label or recipient: the command works them out from your role.
-Do not print `BOARD_TOKEN`.
+The environment says who you are and what you are working on: `AGENT_BOARD_ROLE` (your role),
+`AGENT_BOARD_PROJECT` (your project, if any), `AGENT_BOARD_TASK` (your current task),
+`AGENT_BOARD_MACHINE` (this machine). The command finds the board and your token itself, in this
+machine's settings; never read or print that file. You never name a channel, label or recipient:
+the command works them out from your role.
 
 ## Your task
 

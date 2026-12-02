@@ -427,7 +427,7 @@ sequenceDiagram
 <span class="c">// protocol/src/chain.ts</span>
 export type Role = "owner" | "orchestrator" | "lead" | "implementer" | "reviewer" | "researcher"
 
-<span class="c">// protocol/src/Caller.ts. Filled from BOARD_ROLE, BOARD_PROJECT, BOARD_TASK in a session,</span>
+<span class="c">// protocol/src/Caller.ts. Filled from AGENT_BOARD_ROLE, AGENT_BOARD_PROJECT, AGENT_BOARD_TASK in a session,</span>
 <span class="c">// or from ~/.config for you. Never passed as an argument to a verb.</span>
 export class Caller extends Context.Service&lt;Caller, {
   readonly role: Role
@@ -520,7 +520,7 @@ export interface SessionSpec {
   readonly name: string                              <span class="c">// "suppco-412-implementer"</span>
   readonly cwd: string                               <span class="c">// the working directory on this machine</span>
   readonly command: ReadonlyArray&lt;string&gt;            <span class="c">// ["claude", prompt]</span>
-  readonly env: Readonly&lt;Record&lt;string, string&gt;&gt;     <span class="c">// BOARD_URL, BOARD_TOKEN, BOARD_ROLE, BOARD_PROJECT, BOARD_TASK</span>
+  readonly env: Readonly&lt;Record&lt;string, string&gt;&gt;     <span class="c">// AGENT_BOARD_ROLE, _PROJECT, _TASK, _MACHINE; never a token (the CLI reads it from the settings file)</span>
 }
 
 export interface SessionHandle {

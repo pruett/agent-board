@@ -73,8 +73,8 @@ describe("session spec pieces", () => {
       .toEqual(["codex"])
   })
 
-  test("env: no BOARD_PROJECT without a project", () => {
-    const env = sessionEnv({ task: makeTask("7", "orchestrator", undefined), machine: "m", boardUrl: "u", token: "t" })
-    expect(env).toEqual({ BOARD_URL: "u", BOARD_TOKEN: "t", BOARD_ROLE: "orchestrator", BOARD_TASK: "7", BOARD_MACHINE: "m" })
+  test("env: no AGENT_BOARD_PROJECT without a project, and never a URL or token", () => {
+    const env = sessionEnv({ task: makeTask("7", "orchestrator", undefined), machine: "m" })
+    expect(env).toEqual({ AGENT_BOARD_ROLE: "orchestrator", AGENT_BOARD_TASK: "7", AGENT_BOARD_MACHINE: "m" })
   })
 })

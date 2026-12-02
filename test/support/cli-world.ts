@@ -250,12 +250,10 @@ export const childOf = (tasks: ReadonlyArray<TaskJson>, parent: string) =>
 
 /** The environment a session of `role` would get, for running a verb as that role. */
 export const sessionOf = (w: World, role: string, project?: string, task?: string): Record<string, string> => ({
-  BOARD_URL: w.board.url,
-  BOARD_TOKEN: w.settings().tokens[role]!,
-  BOARD_ROLE: role,
-  BOARD_MACHINE: w.settings().machine,
-  ...(project ? { BOARD_PROJECT: project } : {}),
-  ...(task ? { BOARD_TASK: task } : {}),
+  AGENT_BOARD_ROLE: role,
+  AGENT_BOARD_MACHINE: w.settings().machine,
+  ...(project ? { AGENT_BOARD_PROJECT: project } : {}),
+  ...(task ? { AGENT_BOARD_TASK: task } : {}),
 })
 
 /**

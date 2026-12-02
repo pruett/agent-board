@@ -50,7 +50,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       Option.match(caller.task, {
         onNone: () =>
           Effect.fail(
-            new NoCurrentTask({ role, verb, reason: `${verb} acts on your current task, and this session has none (no BOARD_TASK)` }),
+            new NoCurrentTask({ role, verb, reason: `${verb} acts on your current task, and this session has none (no AGENT_BOARD_TASK)` }),
           ),
         onSome: (task) => Effect.succeed(task),
       })

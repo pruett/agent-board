@@ -25,8 +25,8 @@ import { appendFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 const env = process.env
-const role = env.BOARD_ROLE ?? ""
-const task = env.BOARD_TASK ?? ""
+const role = env.AGENT_BOARD_ROLE ?? ""
+const task = env.AGENT_BOARD_TASK ?? ""
 const out = env.STANDIN_OUT!
 const prompt = process.argv.at(-1) ?? ""
 const AB: Array<string> = JSON.parse(env.STANDIN_AB!)
@@ -38,7 +38,7 @@ const event = (what: string, extra: Record<string, unknown> = {}) =>
   )
 
 writeFileSync(join(out, `${role}-${task}-${Date.now()}-${process.pid}.prompt`), prompt)
-event("start", { project: env.BOARD_PROJECT ?? null, envKeys: Object.keys(env).filter((k) => k.startsWith("BOARD_")).sort() })
+event("start", { project: env.AGENT_BOARD_PROJECT ?? null, envKeys: Object.keys(env).filter((k) => /^(AGENT_)?BOARD_/.test(k)).sort() })
 
 const ab = (...args: Array<string>): string => {
   const proc = Bun.spawnSync([...AB, ...args], { env: process.env, stdout: "pipe", stderr: "pipe" })
@@ -73,7 +73,7 @@ const brief = (me.task.kind === "ask" || me.task.kind === "failed") && me.task.p
   : me.task.brief
 const has = (m: string) => brief.includes(`[${m}`)
 const num = (m: string) => Number(new RegExp(`\\[${m}:(\\d+)\\]`).exec(brief)?.[1] ?? "0")
-const project = env.BOARD_PROJECT ?? env.STANDIN_PROJECT ?? "demo"
+const project = env.AGENT_BOARD_PROJECT ?? env.STANDIN_PROJECT ?? "demo"
 
 const myChildren = (projects: ReadonlyArray<string>): ReadonlyArray<TaskJson> => {
   const flat: Array<TaskJson> = []
@@ -132,8 +132,8 @@ switch (role) {
     }
     const children = myChildren([project])
     if (children.length === 0) {
-      if (has("badwd")) ab("setting", "set", `working_directory.${env.BOARD_MACHINE}`, join(out, "does-not-exist"))
-      else if (!has("nowd") && env.STANDIN_WORKDIR) ab("setting", "set", `working_directory.${env.BOARD_MACHINE}`, env.STANDIN_WORKDIR)
+      if (has("badwd")) ab("setting", "set", `working_directory.${env.AGENT_BOARD_MACHINE}`, join(out, "does-not-exist"))
+      else if (!has("nowd") && env.STANDIN_WORKDIR) ab("setting", "set", `working_directory.${env.AGENT_BOARD_MACHINE}`, env.STANDIN_WORKDIR)
       const impl = JSON.parse(ab("assign", "implementer", brief, "--json")) as { id: string }
       if (has("review")) ab("assign", "reviewer", `review #${impl.id}: ${brief}`, "--after", impl.id)
       ab("wait")

@@ -8,23 +8,26 @@ import { join, resolve } from "node:path"
 import { cleanEnv, runCli, tempDir } from "./support/cli-board.ts"
 
 const NOWHERE = "http://127.0.0.1:9/api/board"
-const TOKEN = "a-session-token-that-must-never-be-printed-anywhere"
 let dir: string
 let env: Record<string, string>
 
+/** A session's environment as the runner sets it; its board and token come from the settings file in `dir`. */
 const session = (extra: Record<string, string>) => ({
   ...cleanEnv(),
-  BOARD_URL: NOWHERE,
-  BOARD_TOKEN: TOKEN,
-  BOARD_MACHINE: "m1",
-  BOARD_PROJECT: "demo",
-  BOARD_TASK: "1",
+  XDG_CONFIG_HOME: join(dir, "cfg"),
+  AGENT_BOARD_MACHINE: "m1",
+  AGENT_BOARD_PROJECT: "demo",
+  AGENT_BOARD_TASK: "1",
   ...extra,
 })
 
+/** No token from the settings file appears in the output. */
 const noToken = (r: { stdout: string; stderr: string }) => {
-  expect(r.stdout).not.toContain(TOKEN)
-  expect(r.stderr).not.toContain(TOKEN)
+  const settings = JSON.parse(readFileSync(join(dir, "cfg", "agent-board", "config.json"), "utf8"))
+  for (const token of Object.values(settings.tokens as Record<string, string>)) {
+    expect(r.stdout).not.toContain(token)
+    expect(r.stderr).not.toContain(token)
+  }
 }
 
 beforeAll(async () => {
@@ -36,7 +39,7 @@ beforeAll(async () => {
 
 describe("agent-board refusals", () => {
   test("assign as an implementer exits non-zero with the reason", async () => {
-    const r = await runCli(["assign", "reviewer", "check it"], { env: session({ BOARD_ROLE: "implementer" }), cwd: dir })
+    const r = await runCli(["assign", "reviewer", "check it"], { env: session({ AGENT_BOARD_ROLE: "implementer" }), cwd: dir })
     expect(r.code).not.toBe(0)
     expect(r.stderr).toContain("assign refused: an implementer has no role below it")
     noToken(r)
@@ -55,31 +58,50 @@ describe("agent-board refusals", () => {
   })
 
   test("text from an argument and --file at once is a usage error", async () => {
-    const r = await runCli(["done", "x", "--file", join(dir, "nope")], { env: session({ BOARD_ROLE: "implementer" }), cwd: dir })
+    const r = await runCli(["done", "x", "--file", join(dir, "nope")], { env: session({ AGENT_BOARD_ROLE: "implementer" }), cwd: dir })
     expect(r.code).toBe(2)
     expect(r.stderr).toContain("not both")
   })
 
   test("a session missing a variable names it, and never prints the token", async () => {
-    const env = session({ BOARD_ROLE: "lead" })
-    delete (env as Record<string, string | undefined>).BOARD_MACHINE
+    const env = session({ AGENT_BOARD_ROLE: "lead" })
+    delete (env as Record<string, string | undefined>).AGENT_BOARD_MACHINE
     const r = await runCli(["inbox"], { env, cwd: dir })
     expect(r.code).not.toBe(0)
-    expect(r.stderr).toContain("BOARD_MACHINE")
+    expect(r.stderr).toContain("AGENT_BOARD_MACHINE")
     noToken(r)
   })
 
-  test("a malformed session token is named, not printed", async () => {
-    const r = await runCli(["inbox"], { env: session({ BOARD_ROLE: "lead", BOARD_TOKEN: "short-secret-xyz" }), cwd: dir })
+  test("a session ignores Board's own BOARD_URL and BOARD_TOKEN: a shell profile cannot point it at another board", async () => {
+    const hits: Array<string> = []
+    const other = Bun.serve({ port: 0, fetch: (req) => (hits.push(req.url), new Response("{}", { status: 500 })) })
+    try {
+      const r = await runCli(["inbox"], {
+        env: session({ AGENT_BOARD_ROLE: "lead", BOARD_URL: `http://127.0.0.1:${other.port}/api/board`, BOARD_TOKEN: "x".repeat(40) }),
+        cwd: dir,
+      })
+      expect(r.code).not.toBe(0)
+      expect(hits).toEqual([])
+      noToken(r)
+    } finally {
+      other.stop(true)
+    }
+  })
+
+  test("a session whose role has no token in the settings file is refused, naming the role", async () => {
+    const cfg = tempDir("ab-notoken")
+    const good = JSON.parse(readFileSync(join(dir, "cfg", "agent-board", "config.json"), "utf8"))
+    await Bun.write(join(cfg, "agent-board", "config.json"), JSON.stringify({ ...good, tokens: { owner: good.tokens.owner } }))
+    const r = await runCli(["inbox"], { env: { ...session({ AGENT_BOARD_ROLE: "lead" }), XDG_CONFIG_HOME: cfg }, cwd: dir })
     expect(r.code).not.toBe(0)
-    expect(r.stderr).toContain("BOARD_TOKEN")
-    expect(r.stderr).not.toContain("short-secret-xyz")
+    expect(r.stderr).toContain("no lead token")
+    noToken(r)
   })
 
   test("an unknown role in the session is named", async () => {
-    const r = await runCli(["inbox"], { env: session({ BOARD_ROLE: "captain" }), cwd: dir })
+    const r = await runCli(["inbox"], { env: session({ AGENT_BOARD_ROLE: "captain" }), cwd: dir })
     expect(r.code).not.toBe(0)
-    expect(r.stderr).toContain("BOARD_ROLE")
+    expect(r.stderr).toContain("AGENT_BOARD_ROLE")
   })
 
   test("a malformed settings file names the field", async () => {
@@ -106,31 +128,28 @@ describe("agent-board refusals", () => {
 
 describe("who is calling, and errors as JSON", () => {
   const withoutRole = (value: string | undefined) => {
-    const env = session({ BOARD_ROLE: value ?? "" })
-    if (value === undefined) delete (env as Record<string, string | undefined>).BOARD_ROLE
-    return { ...env, XDG_CONFIG_HOME: join(dir, "cfg") }
+    const env = session({ AGENT_BOARD_ROLE: value ?? "" })
+    if (value === undefined) delete (env as Record<string, string | undefined>).AGENT_BOARD_ROLE
+    return env
   }
 
-  test("session variables without BOARD_ROLE are an error naming BOARD_ROLE, never the owner", async () => {
+  test("session variables without AGENT_BOARD_ROLE are an error naming it, never the owner", async () => {
     for (const value of [undefined, ""]) {
       const r = await runCli(["request", "act as owner?"], { env: withoutRole(value), cwd: dir })
       expect(r.code).not.toBe(0)
-      expect(r.stderr).toContain("BOARD_ROLE")
+      expect(r.stderr).toContain("AGENT_BOARD_ROLE")
       noToken(r)
     }
-    // Only BOARD_PROJECT, even empty, is enough to make it a session.
-    const r = await runCli(["request", "x"], { env: { ...cleanEnv(), XDG_CONFIG_HOME: join(dir, "cfg"), BOARD_PROJECT: "" }, cwd: dir })
+    // Only AGENT_BOARD_PROJECT, even empty, is enough to make it a session.
+    const r = await runCli(["request", "x"], { env: { ...cleanEnv(), XDG_CONFIG_HOME: join(dir, "cfg"), AGENT_BOARD_PROJECT: "" }, cwd: dir })
     expect(r.code).not.toBe(0)
-    expect(r.stderr).toContain("BOARD_ROLE")
+    expect(r.stderr).toContain("AGENT_BOARD_ROLE")
   })
 
   test("a malformed board URL is refused, naming the field", async () => {
     const r = await runCli(["init", "--url", "http://%", "--host", "headless"], { env: cleanEnv({ XDG_CONFIG_HOME: tempDir("ab-url") }), cwd: dir })
     expect(r.code).not.toBe(0)
     expect(r.stdout + r.stderr).toContain("--url")
-    const s = await runCli(["inbox"], { env: session({ BOARD_ROLE: "lead", BOARD_URL: "http://%" }), cwd: dir })
-    expect(s.code).not.toBe(0)
-    expect(s.stderr).toContain("BOARD_URL")
     const cfg = tempDir("ab-badurl")
     await Bun.write(join(cfg, "agent-board", "config.json"), JSON.stringify({
       ...JSON.parse(readFileSync(join(dir, "cfg", "agent-board", "config.json"), "utf8")),
@@ -142,7 +161,7 @@ describe("who is calling, and errors as JSON", () => {
   })
 
   test("with --json, a refusal is one JSON object on stderr and nothing on stdout", async () => {
-    const r = await runCli(["assign", "reviewer", "check", "--json"], { env: session({ BOARD_ROLE: "implementer" }), cwd: dir })
+    const r = await runCli(["assign", "reviewer", "check", "--json"], { env: session({ AGENT_BOARD_ROLE: "implementer" }), cwd: dir })
     expect(r.code).not.toBe(0)
     expect(r.stdout).toBe("")
     expect(JSON.parse(r.stderr)).toEqual({ error: { tag: "NotAllowed", reason: "assign refused: an implementer has no role below it" } })
@@ -156,8 +175,8 @@ describe("who is calling, and errors as JSON", () => {
 
     const setting = await runCli(["setting", "set", "foldr.x", "y", "--json"], { env, cwd: dir })
     expect(JSON.parse(setting.stderr).error.tag).toBe("UnknownSetting")
-    const missing = await runCli(["inbox", "--json"], { env: session({ BOARD_ROLE: "captain" }), cwd: dir })
-    expect(JSON.parse(missing.stderr).error.reason).toContain("BOARD_ROLE")
+    const missing = await runCli(["inbox", "--json"], { env: session({ AGENT_BOARD_ROLE: "captain" }), cwd: dir })
+    expect(JSON.parse(missing.stderr).error.reason).toContain("AGENT_BOARD_ROLE")
     noToken(missing)
   })
 
@@ -191,14 +210,6 @@ describe("who is calling, and errors as JSON", () => {
 describe("tokens stay out of error messages", () => {
   const escaped = 'short-"secret\nend'
 
-  test("a malformed session token with characters JSON escapes is not printed, raw or escaped", async () => {
-    const r = await runCli(["inbox"], { env: session({ BOARD_ROLE: "lead", BOARD_TOKEN: escaped }), cwd: dir })
-    expect(r.code).not.toBe(0)
-    expect(r.stderr).toContain("BOARD_TOKEN")
-    expect(r.stdout + r.stderr).not.toContain(JSON.stringify(escaped).slice(1, -1))
-    expect(r.stdout + r.stderr).not.toContain("secret")
-  })
-
   test("a settings file with a bad token or a wrong field type names the field and prints no token", async () => {
     const cfg = tempDir("ab-badtoken")
     const good = JSON.parse(readFileSync(join(dir, "cfg", "agent-board", "config.json"), "utf8"))
@@ -215,7 +226,7 @@ describe("tokens stay out of error messages", () => {
   })
 
   test("an unreachable board's error carries no token", async () => {
-    const r = await runCli(["inbox", "--json"], { env: session({ BOARD_ROLE: "lead" }), cwd: dir })
+    const r = await runCli(["inbox", "--json"], { env: session({ AGENT_BOARD_ROLE: "lead" }), cwd: dir })
     expect(r.code).not.toBe(0)
     noToken(r)
   })
