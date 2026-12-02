@@ -255,10 +255,21 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     request: HttpClientRequest.HttpClientRequest,
   ): Effect.Effect<S["Type"], BoardError, S["DecodingServices"]> =>
     client.execute(request).pipe(
-      Effect.flatMap((response: HttpClientResponse.HttpClientResponse) =>
-        response.json.pipe(Effect.map((body) => ({ status: response.status, body })))
-      ),
       Effect.mapError((cause) => new BoardError({ operation, reason: cause.message, cause })),
+      Effect.flatMap((response: HttpClientResponse.HttpClientResponse) =>
+        response.json.pipe(
+          Effect.map((body) => ({ status: response.status, body })),
+          // A body that isn't JSON still has a status, which is what tells a refusal from trouble.
+          Effect.mapError((cause) =>
+            new BoardError({
+              operation,
+              reason: response.status >= 400 ? `HTTP ${response.status}` : cause.message,
+              status: response.status,
+              cause,
+            })
+          ),
+        )
+      ),
       Effect.flatMap(({ status, body }) => {
         if (status >= 400) {
           return Schema.decodeUnknownEffect(WireError)(body).pipe(
