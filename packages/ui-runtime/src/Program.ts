@@ -1,4 +1,4 @@
-import { Cause, Clock, Context, Duration, Effect, FiberMap, Layer, Option, PubSub, Queue, Semaphore, Stream } from "effect"
+import { Cause, Clock, Context, Duration, Effect, FiberMap, Hash, Layer, Option, PubSub, Queue, Semaphore, Stream } from "effect"
 import type { Scope } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import type { Command, Invocation } from "./Command.ts"
@@ -50,6 +50,8 @@ interface Entry {
   fetchedAt: number
   fetching: boolean
   stale: boolean
+  /** Bumped by every invalidate, so a run that was in flight when one arrived leaves the entry stale. */
+  version: number
 }
 
 /** A started program: `settle` waits until the mailbox is empty and the loop is idle (for tests). */
@@ -81,6 +83,19 @@ export const start = Effect.fnUntraced(function*<Props, R>(
   let handlers = new Map<HandlerId, { readonly target: string; readonly toMessage: (payload: unknown) => unknown }>()
   let busy = false
   let seq = 0
+  let unique = 0
+
+  // A message handler's id names the message it sends, so an id from an older tree never
+  // reaches a different message when auto keys shift; an unchanged handler keeps its id.
+  const fingerprint = (message: unknown): string => {
+    try {
+      const json = JSON.stringify(message)
+      if (json !== undefined) return (Hash.string(json) >>> 0).toString(36)
+    } catch {
+      // not JSON: fall through to an id that is never reused
+    }
+    return `u${unique++}`
+  }
 
   const publish = (event: TraceEvent) =>
     Option.match(tracer, { onNone: () => Effect.void, onSome: (pubsub) => PubSub.publish(pubsub, event) })
@@ -135,7 +150,7 @@ export const start = Effect.fnUntraced(function*<Props, R>(
         const k = cacheKey(spec.query, args)
         let entry = cache.get(k)
         if (!entry) {
-          entry = { query: spec.query, args, result: AsyncResult.initial(true), fetchedAt: now, fetching: false, stale: true }
+          entry = { query: spec.query, args, result: AsyncResult.initial(true), fetchedAt: now, fetching: false, stale: true, version: 0 }
           cache.set(k, entry)
         }
         const expired = entry.query.staleTime !== undefined && now - entry.fetchedAt >= Duration.toMillis(entry.query.staleTime)
@@ -158,7 +173,7 @@ export const start = Effect.fnUntraced(function*<Props, R>(
         text: ({ role = "body", ...spec }, text) => clean({ kind: "text", ...spec, key: key(spec, "text"), role, text }),
         button: ({ onPress, ...spec }) => {
           const k = key(spec, "button")
-          return clean({ kind: "button", ...spec, key: k, onPress: handle(k, "press", () => onPress) })
+          return clean({ kind: "button", ...spec, key: k, onPress: handle(k, `press:${fingerprint(onPress)}`, () => onPress) })
         },
         field: ({ onInput, onSubmit, ...spec }) => {
           const k = key(spec, "field")
@@ -167,13 +182,13 @@ export const start = Effect.fnUntraced(function*<Props, R>(
             ...spec,
             key: k,
             onInput: handle(k, "input", (payload) => onInput(String((payload as { value?: unknown } | undefined)?.value ?? ""))),
-            onSubmit: onSubmit === undefined ? undefined : handle(k, "submit", () => onSubmit)
+            onSubmit: onSubmit === undefined ? undefined : handle(k, `submit:${fingerprint(onSubmit)}`, () => onSubmit)
           })
         },
         list: (spec, children) => clean({ kind: "list", ...spec, key: key(spec, "list"), children }),
         row: ({ onPress, ...spec }, children) => {
           const k = key(spec, "row")
-          return clean({ kind: "row", ...spec, key: k, onPress: onPress === undefined ? undefined : handle(k, "press", () => onPress), children })
+          return clean({ kind: "row", ...spec, key: k, onPress: onPress === undefined ? undefined : handle(k, `press:${fingerprint(onPress)}`, () => onPress), children })
         },
         badge: (spec) => clean({ kind: "badge", ...spec, key: key(spec, "badge") }),
         split: (spec) => clean({ kind: "split", ...spec, key: key(spec, "split") }),
@@ -200,20 +215,22 @@ export const start = Effect.fnUntraced(function*<Props, R>(
     return { tree, seen, handlers: next, fetches, errors }
   }
 
-  const fetch = (entry: Entry) =>
-    entry.query.run(entry.args).pipe(
+  const fetch = (entry: Entry) => {
+    const version = entry.version
+    return entry.query.run(entry.args).pipe(
       Effect.exit,
       Effect.flatMap((exit) =>
         Effect.map(Clock.currentTimeMillis, (now) => {
           entry.result = AsyncResult.fromExitWithPrevious(exit, Option.some(entry.result))
           entry.fetchedAt = now
           entry.fetching = false
-          entry.stale = false
+          entry.stale = entry.version !== version
           Queue.offerUnsafe(mailbox, { _tag: "Refresh" })
         })
       ),
       FiberMap.run(fibers, `query:${cacheKey(entry.query, entry.args)}`)
     )
+  }
 
   const dropInstance = Effect.fnUntraced(function*(id: string) {
     instances.delete(id)
@@ -271,6 +288,7 @@ export const start = Effect.fnUntraced(function*<Props, R>(
         for (const [k, entry] of cache) {
           if (entry.query === effect.query && (effect.args === undefined || k === cacheKey(effect.query, effect.args))) {
             entry.stale = true
+            entry.version++
           }
         }
     }
@@ -326,10 +344,13 @@ export const start = Effect.fnUntraced(function*<Props, R>(
   return { settle }
 })
 
-/** Contract B's loop: mounts the host, runs the root Component, and never returns. */
+/**
+ * Contract B's loop: mounts the host, runs the root Component, and never returns.
+ * It runs in its own scope, so interrupting it unmounts the host and ends every fiber it forked.
+ */
 export const run = <Props, R>(
   root: Component<any, any, Props, R>,
   host: Host,
   ...props: Props extends void ? [] : [props: Props]
-): Effect.Effect<never, never, R | Scope.Scope> =>
-  Effect.andThen(start(root, host, props[0] as Props), Effect.never)
+): Effect.Effect<never, never, Exclude<R, Scope.Scope>> =>
+  Effect.scoped(Effect.andThen(start(root, host, props[0] as Props), Effect.never))
