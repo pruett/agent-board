@@ -65,6 +65,16 @@
         "@board/sql": "workspace:*",
       },
     },
+    "apps/web": {
+      "name": "@agent-board/web",
+      "dependencies": {
+        "@agent-board/ui-runtime": "workspace:*",
+        "effect": "4.1.5",
+      },
+      "devDependencies": {
+        "playwright": "1.65.2",
+      },
+    },
     "packages/board-internals": {
       "name": "@board/internals",
       "dependencies": {
@@ -168,6 +178,8 @@
     "@agent-board/ui-app": ["@agent-board/ui-app@workspace:packages/ui-app"],
 
     "@agent-board/ui-runtime": ["@agent-board/ui-runtime@workspace:packages/ui-runtime"],
+
+    "@agent-board/web": ["@agent-board/web@workspace:apps/web"],
 
     "@agent-board/worker": ["@agent-board/worker@workspace:worker"],
 
@@ -468,6 +480,10 @@
     "path-to-regexp": ["path-to-regexp@6.3.0", "", {}, "sha512-Yhpw4T9C6hPpgPeA28us07OJeqZ5EzQTkbfwuhsUg0c237RomFoETJgmp2sa3F/41gfLE6G5cqcYwznmeEeOlQ=="],
 
     "pathe": ["pathe@2.0.3", "", {}, "sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w=="],
+
+    "playwright": ["playwright@1.65.2", "", { "dependencies": { "playwright-core": "1.65.2" }, "bin": { "playwright": "cli.js" } }, "sha512-Bfg9lfUnqknFzjWrvz2GMckl656TWYwDHiR+T8MQK1V+Sp1D+ODuxpcsnMQ31BYH+LBiKs6kXRMInesqO8F41w=="],
+
+    "playwright-core": ["playwright-core@1.65.2", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-aHu9F46Mx5ha9iiB+VLZMUUtex3PBw4am9MHptc0IXaJhz++6YXsH96eEyThwCwMkIUiB8TdZcwXqnb3xKDzmA=="],
 
     "semver": ["semver@7.8.6", "", { "bin": { "semver": "bin/semver.js" } }, "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw=="],
 
