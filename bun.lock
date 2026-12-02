@@ -121,6 +121,12 @@
         "@board/internals": "workspace:*",
       },
     },
+    "packages/ui-runtime": {
+      "name": "@agent-board/ui-runtime",
+      "dependencies": {
+        "effect": "4.1.5",
+      },
+    },
     "worker": {
       "name": "@agent-board/worker",
       "dependencies": {
@@ -148,6 +154,8 @@
     "@agent-board/protocol": ["@agent-board/protocol@workspace:packages/protocol"],
 
     "@agent-board/runner": ["@agent-board/runner@workspace:packages/runner"],
+
+    "@agent-board/ui-runtime": ["@agent-board/ui-runtime@workspace:packages/ui-runtime"],
 
     "@agent-board/worker": ["@agent-board/worker@workspace:worker"],
 
