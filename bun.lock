@@ -65,6 +65,13 @@
         "@board/sql": "workspace:*",
       },
     },
+    "apps/macos": {
+      "name": "@agent-board/macos",
+      "dependencies": {
+        "@agent-board/ui-runtime": "workspace:*",
+        "effect": "4.1.5",
+      },
+    },
     "apps/web": {
       "name": "@agent-board/web",
       "dependencies": {
@@ -170,6 +177,8 @@
     "@agent-board/host-headless": ["@agent-board/host-headless@workspace:packages/host-headless"],
 
     "@agent-board/host-herdr": ["@agent-board/host-herdr@workspace:packages/host-herdr"],
+
+    "@agent-board/macos": ["@agent-board/macos@workspace:apps/macos"],
 
     "@agent-board/protocol": ["@agent-board/protocol@workspace:packages/protocol"],
 

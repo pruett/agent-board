@@ -14,3 +14,7 @@ tsconfig.tsbuildinfo
 .env.*
 !.env.example
 
+
+# macOS app: swift build output, the compiled core and the bundle
+apps/macos/.build/
+apps/macos/.swiftpm/
