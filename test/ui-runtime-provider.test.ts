@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
-import { Component, Message, type Node, Play, Provider } from "../src/index.ts"
+import { Component, Message, type Node, Play, Provider } from "@agent-board/ui-runtime"
 
 const CounterMsg = Message.make({ Add: { by: Schema.Number } })
 const Counter = Provider.make({

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { Story } from "../src/index.ts"
-import { Demo, Msg, ResetAfter, ticker } from "../src/Demo.ts"
+import { DemoParts, Story } from "@agent-board/ui-runtime"
+
+const { Demo, Msg, ResetAfter, ticker } = DemoParts
 
 describe("Story on Demo", () => {
   test("update changes the model", () => {

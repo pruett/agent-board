@@ -1,4 +1,4 @@
 { "name": "@agent-board/ui-runtime", "private": true, "type": "module",
   "exports": { ".": "./src/index.ts" },
-  "scripts": { "typecheck": "tsc -p . && tsc -p tsconfig.test.json" },
+  "scripts": { "typecheck": "tsc -p ." },
   "dependencies": { "effect": "4.1.5" } }

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Context, Effect, Layer, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { Component, Message, Play, Query } from "../src/index.ts"
+import { Component, Message, Play, Query } from "@agent-board/ui-runtime"
 
 class Backend extends Context.Service<Backend, { runs: number }>()("test/Backend") {}
 

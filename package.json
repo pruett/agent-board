@@ -33,7 +33,8 @@
     "@agent-board/runner": "workspace:*",
     "@agent-board/host-headless": "workspace:*",
     "@agent-board/host-herdr": "workspace:*",
-    "@agent-board/cli": "workspace:*"
+    "@agent-board/cli": "workspace:*",
+    "@agent-board/ui-runtime": "workspace:*"
   },
   "dependencies": {
     "@vercel/board": "0.57.0",
