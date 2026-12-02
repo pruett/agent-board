@@ -55,5 +55,8 @@ export const TaskThread = Component.make({
   update: (ctx) => ctx.model,
   queries: { thread: { query: ThreadQuery, args: (_, props) => ({ id: props.id }) } },
   view: (h, _model, props) =>
-    h.stack({ key: "detail", testId: `thread-${props.id}` }, [whenLoaded(h, h.queries.thread, (thread) => body(h, thread))]),
+    h.stack({ key: "detail", testId: `thread-${props.id}` }, [
+      // A failed refetch means the board no longer gives this task: show why, not the stale thread and its Composer.
+      whenLoaded(h, h.queries.thread, (thread) => body(h, thread), { staleOnFailure: false }),
+    ]),
 })
