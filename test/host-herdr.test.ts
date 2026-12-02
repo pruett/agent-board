@@ -48,6 +48,31 @@ describe("herdr host, fake hc", () => {
     ]])
   })
 
+  const inSpace = (labels: unknown) => (argv: ReadonlyArray<string>) =>
+    argv[1] === "get" ? ok({ address: "t1", state: "live", labels }) : ok({ address: "t7" })
+  const withTerminal = <A, E>(answer: (argv: ReadonlyArray<string>) => CommandResult, effect: Effect.Effect<A, E, Host>) => {
+    const fake = fakeHerdr(answer)
+    const run = Effect.runPromise(effect.pipe(Effect.provide(layerNoDeps({ terminal: "t1" }).pipe(Layer.provide(fake.layer)))))
+    return { calls: fake.calls, run }
+  }
+
+  test("when the runner's terminal is in a Herdr space, each session opens as its own tab there", async () => {
+    const { calls, run } = withTerminal(inSpace({ "herdr.space": "sp1", where: "x / 2" }), Host.use((h) => h.start(spec)))
+    await run
+    expect(calls[0]).toEqual(["hc", "get", "t1", "--json"])
+    expect(calls[1]!.slice(0, 9)).toEqual([
+      "hc", "run", "--bg", "--json", "--outlive-parent", "--no-parent", "--label", "herdr.space=sp1", "--name",
+    ])
+  })
+
+  test("a runner's terminal without a space, or one hc cannot find, leaves the session in the runner's tab", async () => {
+    for (const answer of [inSpace(null), (argv: ReadonlyArray<string>) => (argv[1] === "get" ? notFound("t1") : ok({ address: "t7" }))]) {
+      const { calls, run } = withTerminal(answer, Host.use((h) => h.start(spec)))
+      await run
+      expect(calls[1]).not.toContain("--no-parent")
+    }
+  })
+
   test("a 60-character name becomes a valid Herdr name; the original stays in where", async () => {
     const name = "x".repeat(20) + "-Implementer-For-A-Very-Long-Project-Nam"
     expect(name.length).toBe(60)

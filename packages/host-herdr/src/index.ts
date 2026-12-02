@@ -15,6 +15,11 @@ export interface HerdrConfig {
   readonly hc?: string
   /** The Herdr app CLI, used only by `show`. Default `herdr-app`. */
   readonly herdrApp?: string
+  /**
+   * The terminal the runner itself runs in (`HC_TERMINAL_ID`). When it has a `herdr.space` label,
+   * each session opens as its own tab in that space instead of inside the runner's tab.
+   */
+  readonly terminal?: string
 }
 
 export const defaults = { hc: "hc", herdrApp: "herdr-app" } as const
@@ -92,6 +97,10 @@ const RunOutput = Schema.Struct({
   }))),
 })
 
+const LabelsOutput = Schema.Struct({
+  labels: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.String))),
+})
+
 const GetOutput = Schema.Struct({
   state: Schema.String,
   exit_code: Schema.optionalKey(Schema.NullOr(Schema.Int)),
@@ -133,6 +142,22 @@ export const make = (config: HerdrConfig = {}) =>
         ? Effect.succeed(handle.id)
         : Effect.fail(fail(operation, `not a herdr handle: host "${handle.host}", id "${handle.id}"`))
 
+    // The runner's own Herdr space, if it has one: sessions become tabs there rather than children of the runner's tab.
+    const space = config.terminal === undefined
+      ? Option.none<string>()
+      : yield* commands.run([hc, "get", config.terminal, "--json"]).pipe(
+        Effect.map((result) =>
+          result.exitCode === 0
+            ? decodeJson(LabelsOutput, result.stdout).pipe(Option.flatMap((out) => Option.fromNullishOr(out.labels?.["herdr.space"])))
+            : Option.none<string>()
+        ),
+        Effect.orElseSucceed(() => Option.none<string>()),
+      )
+    const placement = Option.match(space, {
+      onNone: () => [],
+      onSome: (id) => ["--no-parent", "--label", `herdr.space=${id}`],
+    })
+
     const start = Effect.fn("HerdrHost.start")(function*(spec: SessionSpec) {
       const name = herdrName(spec.name)
       // Everything start puts in an error goes through here: hc may echo the argv, which holds the env.
@@ -140,7 +165,7 @@ export const make = (config: HerdrConfig = {}) =>
       // hc run does not pass our environment on, so the agent gets it through `env`.
       const envArgs = Object.entries(spec.env).map(([k, v]) => `${k}=${v}`)
       const argv = [
-        hc, "run", "--bg", "--json", "--outlive-parent", "--name", name, "--cwd", spec.cwd, "--",
+        hc, "run", "--bg", "--json", "--outlive-parent", ...placement, "--name", name, "--cwd", spec.cwd, "--",
         "env", ...envArgs, ...spec.command, spec.prompt,
       ]
       const result = yield* commands.run(argv).pipe(Effect.mapError((e) => startFailed(e.reason)))
@@ -194,5 +219,7 @@ export const make = (config: HerdrConfig = {}) =>
 /** The Herdr Host over a `HerdrCommands` the caller provides (tests use a fake). */
 export const layerNoDeps = (config: HerdrConfig = {}): Layer.Layer<Host, never, HerdrCommands> => Layer.effect(Host, make(config))
 
-/** The Herdr Host, running the real `hc` and `herdr-app`. */
-export const layer = (config: HerdrConfig = {}): Layer.Layer<Host> => layerNoDeps(config).pipe(Layer.provide(HerdrCommands.layer))
+/** The Herdr Host, running the real `hc` and `herdr-app`; the runner's terminal comes from `HC_TERMINAL_ID` unless given. */
+export const layer = (config: HerdrConfig = {}): Layer.Layer<Host> =>
+  layerNoDeps({ ...(process.env.HC_TERMINAL_ID ? { terminal: process.env.HC_TERMINAL_ID } : {}), ...config })
+    .pipe(Layer.provide(HerdrCommands.layer))
