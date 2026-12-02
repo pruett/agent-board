@@ -82,7 +82,7 @@ under `wrangler dev`; see `spike/README.md`.
 ## Set up on a new machine
 
 ```bash
-git clone git@github.com:pruett/board.git ~/Projects/personal/agent-board
+git clone git@github.com:pruett/agent-board.git ~/Projects/personal/agent-board
 cd ~/Projects/personal/agent-board && bun install   # also applies the Board patch
 bun test
 ```
