@@ -8,7 +8,7 @@
  *   R3  a request run down to an implementer who is done; lead done, orchestrator done: completed.
  */
 import { Duration, Effect, Option } from "effect"
-import { Claims, protocolLayer, Read, type Role, Talk, type Task, type TaskId } from "@agent-board/protocol"
+import { Board, Claims, Intake, protocolLayer, Read, type Role, Talk, type Task, TaskId } from "@agent-board/protocol"
 
 export interface ScenarioBoard {
   /** The board's mount, e.g. `http://127.0.0.1:<port>/api/board`. */
@@ -80,7 +80,13 @@ export async function seedScenario(board: ScenarioBoard): Promise<Scenario> {
   }
   const talk = <A, E>(role: Role, task: TaskId, f: (t: Talk["Service"]) => Effect.Effect<A, E>) =>
     as(role, Talk.use(f), { task, project: inProject(role) })
-  const request = (text: string) => as("owner", Talk.use((t) => t.request(text)))
+  /** The owner starts a thread in main; the orchestrator's intake makes its task, as the runner would. */
+  const request = async (text: string) => {
+    const posted = await as("owner", Talk.use((t) => t.request(text)))
+    await as("orchestrator", Intake.use((i) => i.thread(posted.id)))
+    const found = await as("orchestrator", Board.use((b) => b.thread(posted.id)))
+    return { id: TaskId.make(found.root.labels["ab.task"]!), channel: "orchestrator", thread: posted.id }
+  }
 
   // R2 first, while it is the only ready request: down to a lead, whose question goes up to the owner.
   const r2 = await request(scenarioText.r2)

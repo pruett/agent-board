@@ -26,7 +26,7 @@ export const request = Command.make(
     const ref = yield* talk((t) => t.request(body))
     yield* printRef("request", ref, json)
   }),
-).pipe(Command.withDescription("Owner: ask the orchestrator for something; it becomes a task in main"))
+).pipe(Command.withDescription("Owner: start a thread in main; the orchestrator reacts 👀 and replies with its task"))
 
 export const assign = Command.make(
   "assign",
@@ -81,13 +81,13 @@ export const ask = Command.make(
 
 export const answer = Command.make(
   "answer",
-  { id: taskId("id", "The question's task id"), text: textArg("text", "Your answer"), file, json },
+  { id: taskId("id", "The question's task id (owner: the thread in main, or the task waiting on you)"), text: textArg("text", "Your answer"), file, json },
   Effect.fn(function*({ id, text, file, json }) {
     const body = yield* resolveText("answer", text, file)
     yield* talk((t) => t.answer(id, body))
     yield* printDone(`answered #${id}`, json)
   }),
-).pipe(Command.withDescription("Answer a question addressed to your role; the asker's task is ready again"))
+).pipe(Command.withDescription("Answer a question addressed to your role; the asker's task is ready again. Owner: a reply in your thread in main"))
 
 export const done = Command.make(
   "done",

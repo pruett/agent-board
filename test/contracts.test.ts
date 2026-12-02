@@ -59,7 +59,7 @@ const boardStub = Layer.effect(
     const setState = (state: BoardTask["state"], result?: string) => (i: TaskId) =>
       update(i, (t) => new BoardTask({ ...t, state, result: Option.fromNullishOr(result) }))
     const message = (channel: string, text: string, labels: Labels, re: Option.Option<MessageId>) =>
-      new Message({ id: MessageId.make(`m${++n}`), channel, re, author: "stub", text, labels, at: t0 })
+      new Message({ id: MessageId.make(`m${++n}`), channel, re, author: "stub", text, labels, reactions: {}, at: t0 })
 
     return Board.of({
       createTask: (input) =>
@@ -112,6 +112,9 @@ const boardStub = Layer.effect(
         }),
       setLabels: (m, labels) => update(m, (t) => new BoardTask({ ...t, labels })),
       addLabels: (m, labels) => update(m, (t) => new BoardTask({ ...t, labels: { ...t.labels, ...labels } })),
+      removeLabels: (m, keys) =>
+        update(m, (t) => new BoardTask({ ...t, labels: Object.fromEntries(Object.entries(t.labels).filter(([k]) => !keys.includes(k))) })),
+      react: () => Effect.void,
       listTasks: (channel, filter) =>
         Ref.get(tasks).pipe(
           Effect.map((all) =>

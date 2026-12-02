@@ -45,8 +45,7 @@ describe("runner: sessions that cannot start or never finish", () => {
       await w.waitState(good, "completed", 90_000)
       // Every session in project bad starts in the missing directory, the lead's too: the failure
       // climbs to the owner, with the reason, instead of looping.
-      await until(async () => (JSON.parse(await w.ok(["inbox", "--json"])) as Array<{ kind: string; brief: string }>)
-        .some((t) => t.kind === "failed" && t.brief.includes("does not exist")), 90_000, "the failure to reach the owner")
+      await until(async () => (await w.ownerThread(bad)).some((text) => text.includes("failed") && text.includes("does not exist")), 90_000, "the failure to reach the owner")
     } finally {
       await w.stopRunner(r)
     }

@@ -5,6 +5,9 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { Effect, Layer, Option } from "effect"
+import { FetchHttpClient } from "effect/http"
+import { Board, Intake, MessageId, protocolLayer, TaskId } from "@agent-board/protocol"
 import { MAIN, type ServedBoard, serveBoard, tempDir, until } from "./cli-board.ts"
 
 export { until }
@@ -162,8 +165,41 @@ export class World {
     return { stdout, stderr }
   }
 
+  /**
+   * The owner starts a thread in main (the CLI's `request`), and the orchestrator's intake takes it
+   * in: by the runner when one runs, else here, as the runner would. Returns the task made for it.
+   */
   async request(text: string): Promise<string> {
-    return (JSON.parse(await this.ok(["request", text, "--json"])) as { id: string }).id
+    const thread = (JSON.parse(await this.ok(["request", text, "--json"])) as { id: string }).id
+    return this.taskFor(thread)
+  }
+
+  /** The replies in the owner's thread in main that an orchestrator task came from, oldest first. */
+  async ownerThread(task: string): Promise<ReadonlyArray<string>> {
+    const token = this.settings().tokens.owner!
+    const layer = Board.layer({ url: this.board.url, token }).pipe(Layer.provide(FetchHttpClient.layer))
+    const run = <A, E>(effect: Effect.Effect<A, E, Board>) => Effect.runPromise(effect.pipe(Effect.provide(layer)))
+    const root = await run(Board.use((b) => b.task(TaskId.make(task))))
+    const source = root.labels["ab.source"]
+    if (source === undefined) throw new Error(`#${task} came from no thread in main`)
+    return (await run(Board.use((b) => b.thread(MessageId.make(source))))).replies.map((m) => m.text)
+  }
+
+  /** The orchestrator task for a thread in main, once the intake has made it. */
+  async taskFor(thread: string): Promise<string> {
+    const token = this.settings().tokens.orchestrator!
+    const layer = protocolLayer({ url: this.board.url, token }, {
+      role: "orchestrator",
+      machine: this.settings().machine,
+      project: Option.none(),
+      task: Option.none(),
+    })
+    const run = <A, E>(effect: Effect.Effect<A, E, Board | Intake>) => Effect.runPromise(effect.pipe(Effect.provide(layer)))
+    const label = () => run(Board.use((b) => b.thread(MessageId.make(thread)))).then((t) => t.root.labels["ab.task"])
+    if (this.runners.length === 0) await run(Intake.use((i) => i.thread(MessageId.make(thread))))
+    let found: string | undefined
+    await until(async () => (found = await label()) !== undefined, 15_000, `the orchestrator's task for #${thread}`)
+    return found!
   }
 
   async thread(id: string): Promise<ThreadJson> {

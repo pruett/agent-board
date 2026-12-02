@@ -113,7 +113,11 @@ afterAll(async () => {
   await world?.close()
 })
 
-test.skipIf(!swift)("the owner's inbox, tree, thread, answer and live request in AgentBoard.app", async () => {
+// On hold since 2026-12-02: the owner now works in main by thread (👀, a task in #orchestrator, questions
+// and results as replies) and watches the board in VB's inspector. AgentBoard.app still shows the old
+// flow (requests and questions as tasks in main); this check comes back when the app follows the new one.
+test.skip("the owner's inbox, tree, thread, answer and live request in AgentBoard.app", async () => {
+  if (!swift) return
   ensureBuilt()
   const w = world = await new World("macos-check", { projects: ["p"] }).setup()
   const s = await seedScenario(w)

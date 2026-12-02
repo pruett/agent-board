@@ -26,10 +26,10 @@ const talk = <A, E>(role: Role, task: TaskId, f: (t: Talk["Service"]) => Effect.
 
 describe("requests", () => {
   test("the owner sees its requests newest first, a just-completed one included; anyone else sees none", async () => {
-    const done = await as("owner", Talk.use((t) => t.request("first: finish me")))
+    const done = await tb.request("first: finish me")
     expect((await claimed("orchestrator")).task.id).toBe(done.id)
     await talk("orchestrator", done.id, (t) => t.done("finished"))
-    const open = await as("owner", Talk.use((t) => t.request("second: leave me open")))
+    const open = await tb.request("second: leave me open")
 
     const mine = await as("owner", Read.use((r) => r.requests()))
     expect(mine.map((t) => t.id)).toEqual([open.id, done.id])
@@ -70,8 +70,8 @@ describe("watch", () => {
         // Let the first poll reach the board: the feed starts from now.
         yield* Effect.sleep(Duration.millis(300))
 
-        const request = yield* step(() => as("owner", Talk.use((t) => t.request("watch me"))))
-        yield* arrives(0, "the request", about(request.id, "main"))
+        const request = yield* step(() => tb.request("watch me"))
+        yield* arrives(0, "the request", about(request.id, "orchestrator"))
         yield* step(() => claimed("orchestrator"))
 
         let mark = seen.length
@@ -85,10 +85,11 @@ describe("watch", () => {
         yield* step(() => as("owner", Talk.use((t) => t.answer(ask.id, "us-east"))))
         yield* arrives(mark, "the answered ask", about(ask.id, "main"))
 
+        yield* step(() => tb.intake(ask.id))
         yield* step(() => claimed("orchestrator"))
         mark = seen.length
         yield* step(() => talk("orchestrator", request.id, (t) => t.done("watched")))
-        yield* arrives(mark, "the completion", about(request.id, "main"))
+        yield* arrives(mark, "the completion", about(request.id, "orchestrator"))
         return fiber
       }))
       // The scope is closed: the pending long poll was interrupted and the stream is over.
@@ -102,6 +103,6 @@ describe("watch", () => {
     )
     expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
     expect(took).toBeLessThan(1_000)
-    expect(seen.every((c) => c.channel === "main" || c.channel.startsWith("p/"))).toBe(true)
+    expect(seen.every((c) => c.channel === "main" || c.channel === "orchestrator" || c.channel.startsWith("p/"))).toBe(true)
   }, 30_000)
 })

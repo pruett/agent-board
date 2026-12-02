@@ -188,6 +188,16 @@ pre.code .add { color: var(--add); } pre.code .del { color: var(--del); } pre.co
     </div>
   </figure>
   <p class="sub">You only ever use <code>main</code>. A contributor's question reaches you only if each level above it cannot answer.</p>
+
+  <h3>Your thread in main</h3>
+  <p class="sub">Only you start threads in <code>main</code>, and only the orchestrator watches it, through its runner (no agent session needed for this part). Watch it all in VB's inspector (<code>vb inspect</code>).</p>
+  <div class="scroll"><table>
+    <tr><th>You do</th><th>The orchestrator's runner does</th></tr>
+    <tr><td>Start a thread in <code>main</code> (<code>agent-board request</code>, or the inspector's composer)</td><td>Reacts 👀, makes a task for it in <code>#orchestrator</code> (labelled <code>ab.source</code> = your thread), replies <code>#412 in #orchestrator</code>, and labels your thread <code>ab.task=412</code>.</td></tr>
+    <tr><td>(wait)</td><td>When the task is done or failed, the orchestrator replies in your thread with the result.</td></tr>
+    <tr><td>(a question for you)</td><td>The orchestrator replies <code>❓ …</code> in your thread, labels it <code>ab.asking</code>, and its task is <b>blocked</b>: VB's state for "waiting on a person". <code>agent-board inbox</code> lists those tasks.</td></tr>
+    <tr><td>Reply in the thread</td><td>Reacts 👀 and passes it on: to the blocked task as its answer (which unblocks it), else to the open task as a note, else, the task being over, to a new task that follows it.</td></tr>
+  </table></div>
 </section>
 
 <section>
@@ -195,7 +205,7 @@ pre.code .add { color: var(--add); } pre.code .del { color: var(--del); } pre.co
   <p class="sub">Each verb is one function and one CLI subcommand. Who is calling comes from the session's environment, so an agent never types a channel, label or recipient.</p>
   <div class="scroll"><table>
     <tr><th>Verb</th><th>Who</th><th>On the board</th></tr>
-    <tr><td><code class="down">request</code></td><td>owner</td><td>A task for the orchestrator.</td></tr>
+    <tr><td><code class="down">request</code></td><td>owner</td><td>A thread in <code>main</code>; the orchestrator's runner makes it a task in <code>#orchestrator</code>.</td></tr>
     <tr><td><code class="down">assign</code></td><td>orchestrator, lead</td><td>A task one level down. Can be ordered after other tasks.</td></tr>
     <tr><td><code>wait</code> · <code>cancel</code></td><td>orchestrator, lead</td><td><code>wait</code> parks my task until every task I assigned from it has completed. <code>cancel</code> withdraws one of them.</td></tr>
     <tr><td><code class="up">ask</code></td><td>any agent</td><td>A task one level up. My own task waits for the answer.</td></tr>
@@ -268,6 +278,8 @@ pre.code .add { color: var(--add); } pre.code .del { color: var(--del); } pre.co
 <section>
   <h2>Decided</h2>
   <ul class="decided">
+    <li><b>The owner talks in threads, in main only.</b><span>The orchestrator's runner acknowledges each with 👀 and a link to its task in <code>#orchestrator</code>; results and questions come back as replies; a question for the owner blocks the task. Decided 2026-12-02.</span></li>
+    <li><b>A parent sees what it assigned.</b><span>A woken parent's prompt lists each task it assigned, where it stands and its result, so it never assigns the same work twice.</span></li>
     <li><b>A question ends the session.</b><span>The answer makes the task ready; a new session picks it up.</span></li>
     <li><b>Agents post the result only.</b><span>No progress notes. The live tab shows the rest.</span></li>
     <li><b>Hosts are built into the CLI.</b><span>Headless and Herdr first; Rex and cloud later.</span></li>
@@ -342,8 +354,9 @@ sequenceDiagram
   participant C as Orchestrator
   participant L as Lead
   participant W as Contributors
-  O->>B: request (main)
-  B->>C: runner starts orchestrator on it
+  O->>B: a thread in main
+  B->>C: runner reacts 👀, makes a task in #orchestrator, replies with its id
+  B->>C: runner starts the orchestrator on that task
   C->>B: assign lead (p/suppco)
   B->>L: runner starts lead on it
   L->>B: assign implementer, assign reviewer after it (p/suppco/work)
@@ -354,7 +367,7 @@ sequenceDiagram
   L->>B: done with summary
   B->>C: orchestrator's task is ready again, new session
   C->>B: done with summary
-  B-->>O: result shows in main
+  B-->>O: the result, as a reply in your thread in main
   </pre></div>
   <p class="cap">How a parent's task waits on its children was tested on a local board running VB 0.57.0 on 2026-12-01. The parent's own task waits and becomes ready again; no extra task is needed.</p>
   <h3>How a parent waits, in VB's terms</h3>

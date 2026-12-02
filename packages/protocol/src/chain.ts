@@ -27,8 +27,15 @@ export const verbs = ["request", "assign", "ask", "answer", "done", "fail", "wai
 export const Verb = Schema.Literals(verbs)
 export type Verb = typeof Verb.Type
 
-/** The channel the owner and the orchestrator share. */
+/**
+ * The owner's channel: only the owner posts threads here, and only the orchestrator (its runner)
+ * watches it. It reacts 👀 to each new thread, makes a task for it in the orchestrator's channel,
+ * and replies with a link; the result and any question for the owner come back as replies.
+ */
 export const mainChannel = "main"
+
+/** The orchestrator's own channel: one task per thread the owner starts in main. */
+export const orchestratorChannel = "orchestrator"
 
 /** The channel the orchestrator and a project's lead share. */
 export const projectChannel = (project: string): string => `p/${project}`
@@ -71,15 +78,16 @@ export const childrenOf = (role: Role): ReadonlyArray<Role> => {
 }
 
 /**
- * The channel a role shares with its parent, where its tasks arrive and its questions go.
- * None for the owner, and for a lead or contributor without a project.
+ * The channel where a role's tasks arrive: the one it shares with its parent, and for the
+ * orchestrator its own channel (the owner talks to it in main, by thread). None for the owner, and
+ * for a lead or contributor without a project.
  */
 export const channelAbove = (role: Role, project?: string): Option.Option<string> => {
   switch (role) {
     case "owner":
       return Option.none()
     case "orchestrator":
-      return Option.some(mainChannel)
+      return Option.some(orchestratorChannel)
     case "lead":
       return Option.fromNullishOr(project).pipe(Option.map(projectChannel))
     default:
@@ -149,15 +157,17 @@ export type Permission = "read" | "post" | "react" | "label" | "sync" | "manage"
 export type Permissions = Readonly<Record<string, ReadonlyArray<Permission>>>
 
 const write: ReadonlyArray<Permission> = ["read", "post", "label"]
+const talk: ReadonlyArray<Permission> = ["read", "post", "react", "label"]
 const manage: ReadonlyArray<Permission> = ["read", "post", "label", "manage"]
 const read: ReadonlyArray<Permission> = ["read"]
 
 /**
  * The VB permissions a role's token needs, for the projects it serves, and nothing wider:
- * - owner: write in main (requests, answers to the orchestrator), read every project, write context.
- * - orchestrator: manage in main (it parks the owner's request on its leads' tasks) and in each
- *   project's channel (it parks a lead's question on its own question to the owner), read each
- *   work channel, write context.
+ * - owner: post and react in main (threads and replies to the orchestrator), read the
+ *   orchestrator's channel and every project, write context.
+ * - orchestrator: post, react and label in main (👀, the link to its task, results and questions
+ *   as replies), manage in its own channel and in each project's channel (it parks its tasks on
+ *   its leads' and a lead's question on its own), read each work channel, write context.
  * - lead: manage in its project's channel (it parks the orchestrator's task on its contributors')
  *   and in the work channel (it parks a contributor's question on its own question upward), read
  *   org context, write its project's context.
@@ -167,12 +177,14 @@ export const permissions = (role: Role, projects: ReadonlyArray<string> = []): P
   const out: Record<string, ReadonlyArray<Permission>> = {}
   switch (role) {
     case "owner":
-      out[mainChannel] = write
+      out[mainChannel] = talk
+      out[orchestratorChannel] = read
       out["p/"] = read
       out["context/"] = write
       break
     case "orchestrator":
-      out[mainChannel] = manage
+      out[mainChannel] = talk
+      out[orchestratorChannel] = manage
       for (const p of projects) {
         out[projectChannel(p)] = manage
         out[workChannel(p)] = read

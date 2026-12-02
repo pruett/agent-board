@@ -14,7 +14,7 @@ import {
   RecordedSession,
   type Role,
   Talk,
-  type TaskId,
+  TaskId,
   type TaskState,
 } from "@agent-board/protocol"
 import { startBoard, type TestBoard } from "./support/protocol-board.ts"
@@ -43,7 +43,7 @@ const talk = <A, E>(role: Role, task: TaskId, f: (t: Talk["Service"]) => Effect.
 
 /** Owner requests; orchestrator assigns a lead and waits; returns the request and the lead's task. */
 async function toLead(text: string) {
-  const request = await as("owner", Talk.use((t) => t.request(text)))
+  const request = await tb.request(text)
   const orch = await claimed("orchestrator")
   expect(orch.task.id).toBe(request.id)
   const lead = await talk("orchestrator", request.id, (t) => t.assign({ to: "lead", brief: `lead: ${text}`, project: P }))
@@ -55,6 +55,18 @@ async function toLead(text: string) {
 }
 
 describe("request to result", () => {
+  test("a parent woken after wait reads what it assigned and what came back, so it does not assign it again", async () => {
+    const { request, lead } = await toLead("fix the README")
+    await talk("lead", lead.id, (t) => t.done("fixed in c2ddb53"))
+    expect(await stateOf(request.id)).toBe("ready")
+    const woken = await as("orchestrator", Read.use((r) => r.thread(request.id)))
+    expect(woken.assigned?.map((t) => [t.id, t.for, t.state, Option.getOrNull(t.result)])).toEqual([
+      [lead.id, "lead", "completed", "fixed in c2ddb53"],
+    ])
+    await claimed("orchestrator")
+    await talk("orchestrator", request.id, (t) => t.done("README fixed"))
+  })
+
   test("owner → orchestrator → lead → implementer, reviewer after it → back up to the owner", async () => {
     const { request, lead } = await toLead("add retry to the export job")
     const impl = await talk("lead", lead.id, (t) => t.assign({ to: "implementer", brief: "add retry" }))
@@ -127,17 +139,72 @@ describe("ask and answer", () => {
   })
 
   test("an ask from the orchestrator reaches the owner's inbox, and the owner answers without a runner", async () => {
-    const request = await as("owner", Talk.use((t) => t.request("which bucket?")))
+    const request = await tb.request("which bucket?")
     const orch = await claimed("orchestrator")
     expect(orch.task.id).toBe(request.id)
     const ask = await talk("orchestrator", request.id, (t) => t.ask("staging or prod bucket?"))
-    expect(ask.channel).toBe("main")
+    expect(ask).toMatchObject({ id: request.thread, channel: "main" })
+    expect(await stateOf(request.id)).toBe("blocked")
     const inbox = await as("owner", Read.use((r) => r.inbox()))
-    expect(inbox.map((t) => t.id)).toContain(ask.id)
+    expect(inbox.map((t) => t.id)).toEqual([request.id])
     await as("owner", Talk.use((t) => t.answer(ask.id, "staging")))
+    await tb.intake(request.thread)
     expect(await stateOf(request.id)).toBe("ready")
     await claimed("orchestrator")
     await talk("orchestrator", request.id, (t) => t.done("used staging"))
+  })
+})
+
+describe("the owner's thread in main", () => {
+  const mainThread = (id: TaskId) => as("owner", Board.use((b) => b.thread(id)))
+
+  test("a new thread gets 👀, a task in the orchestrator's channel, and a reply naming it; the result comes back as a reply", async () => {
+    const request = await tb.request("rename the repo in the README")
+    const thread = await mainThread(request.thread)
+    expect(thread.root.labels["ab.task"]).toBe(request.id)
+    expect(thread.replies.map((m) => m.text)).toEqual([`#${request.id} in #orchestrator`])
+    const task = await as("owner", Board.use((b) => b.task(request.id)))
+    expect(task).toMatchObject({ channel: "orchestrator", text: "rename the repo in the README", state: "ready" })
+    expect(task.labels).toMatchObject({ "ab.for": "orchestrator", "ab.kind": "request", "ab.source": request.thread })
+    expect(thread.root.reactions).toEqual({ eyes: ["token:agent:orchestrator"] })
+
+    // Taking it in again changes nothing: one task, one reply.
+    await tb.intake(request.thread)
+    expect((await mainThread(request.thread)).replies).toHaveLength(1)
+
+    await claimed("orchestrator")
+    await talk("orchestrator", request.id, (t) => t.done("README fixed in c2ddb53"))
+    const after = await mainThread(request.thread)
+    expect(after.replies.at(-1)!.text).toBe("done: README fixed in c2ddb53")
+  })
+
+  test("a reply while the task is open is passed to its thread; after it closes, a reply starts a follow-up task", async () => {
+    const request = await tb.request("first ask")
+    await as("owner", Talk.use((t) => t.answer(request.thread, "also check the docs")))
+    await tb.intake(request.thread)
+    const open = await as("orchestrator", Read.use((r) => r.thread(request.id)))
+    expect(open.messages.map((m) => m.text)).toContain("owner: also check the docs")
+
+    await claimed("orchestrator")
+    await talk("orchestrator", request.id, (t) => t.done("done once"))
+    await as("owner", Talk.use((t) => t.answer(request.thread, "one more thing")))
+    await tb.intake(request.thread)
+    const thread = await mainThread(request.thread)
+    const next = thread.root.labels["ab.task"]!
+    expect(next).not.toBe(request.id)
+    const follow = await as("owner", Board.use((b) => b.task(TaskId.make(next))))
+    expect(follow).toMatchObject({ channel: "orchestrator", state: "ready", text: `Follow-up to #${request.id}: one more thing` })
+    expect(thread.replies.at(-1)!.text).toBe(`#${next} in #orchestrator, following #${request.id}`)
+    expect((await claimed("orchestrator")).task.id).toBe(next)
+    await talk("orchestrator", TaskId.make(next), (t) => t.done("done twice"))
+  })
+
+  test("a failed orchestrator task tells the owner in the thread", async () => {
+    const request = await tb.request("doomed")
+    expect((await claimed("orchestrator")).task.id).toBe(request.id)
+    await talk("orchestrator", request.id, (t) => t.fail("no project fits"))
+    const thread = await mainThread(request.thread)
+    expect(thread.replies.at(-1)!.text).toBe(`#${request.id} failed: no project fits`)
   })
 })
 
@@ -195,7 +262,7 @@ describe("refusals", () => {
   })
 
   test("wait with nothing assigned is refused with a reason", async () => {
-    const request = await as("owner", Talk.use((t) => t.request("nothing to wait on")))
+    const request = await tb.request("nothing to wait on")
     await claimed("orchestrator")
     const exit = await exitAs("orchestrator", Talk.use((t) => t.wait()), { task: request.id })
     expect(Option.getOrThrow(Exit.findErrorOption(exit))).toMatchObject({ _tag: "NotAllowed", verb: "wait" })
@@ -216,7 +283,7 @@ describe("claims", () => {
   })
 
   test("of two concurrent next calls on one task, exactly one wins", async () => {
-    const request = await as("owner", Talk.use((t) => t.request("race")))
+    const request = await tb.request("race")
     const [a, b] = await Promise.all([next("orchestrator"), next("orchestrator")])
     const won = [a, b].filter(Option.isSome)
     expect(won.length).toBe(1)
@@ -259,7 +326,7 @@ describe("claims", () => {
   })
 
   test("next with projects claims only those projects' tasks; main is never narrowed", async () => {
-    const request = await as("owner", Talk.use((t) => t.request("two projects")))
+    const request = await tb.request("two projects")
     // The orchestrator, narrowed to "other", still claims the owner's request in main.
     const orch = await as("orchestrator", Claims.use((c) => c.next(["orchestrator"], { projects: ["other"] })))
     expect(Option.getOrThrow(orch).task.id).toBe(request.id)

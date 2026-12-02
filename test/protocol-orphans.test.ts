@@ -29,7 +29,7 @@ const talk = <A, E>(role: Role, task: TaskId, f: (t: Talk["Service"]) => Effect.
 
 /** Owner → orchestrator → lead → implementer; returns the implementer's task, claimed by nobody yet. */
 async function toImplementer(text: string) {
-  const request = await as("owner", Talk.use((t) => t.request(text)))
+  const request = await tb.request(text)
   await claimed("orchestrator")
   const lead = await talk("orchestrator", request.id, (t) => t.assign({ to: "lead", brief: text, project: P }))
   await talk("orchestrator", request.id, (t) => t.wait())
@@ -93,6 +93,7 @@ test("an answer from the owner reaches the lead's thread, with no reference to a
   const ask3 = await talk("orchestrator", ask2.id, (t) => t.ask("the implementer asks: retries?"))
   expect(ask3.channel).toBe(mainChannel)
   await as("owner", Talk.use((t) => t.answer(ask3.id, "OWNER-SAYS: 5 times")))
+  await tb.intake(ask3.id) // the orchestrator's runner passes the owner's reply on
   await claimed("orchestrator")
   const forOrch = await as("orchestrator", Read.use((r) => r.thread(ask2.id)))
   expect(forOrch.messages.some((m) => m.text.includes("OWNER-SAYS: 5 times"))).toBe(true)

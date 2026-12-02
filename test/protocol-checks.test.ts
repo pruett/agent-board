@@ -19,7 +19,7 @@ function session(tb: TestBoard) {
     Claims.use((c) => c.next([role], projects ? { projects } : undefined))))
   const state = (id: TaskId) => run("owner", Board.use((b) => b.task(id)).pipe(Effect.map((t) => t.state)))
   const lead = async (project = "a") => {
-    const root = await run("owner", Talk.use((t) => t.request("owner request")))
+    const root = await tb.request("owner request")
     expect((await claim("orchestrator")).task.id).toBe(root.id)
     const parent = await talk("orchestrator", root.id, (t) => t.assign({ to: "lead", project, brief: "lead task" }))
     await talk("orchestrator", root.id, (t) => t.wait())
@@ -241,7 +241,7 @@ check("a single line over 1,000 characters is cut to fit as the summary", async 
   expect((await s.run("lead", Read.use((r) => r.thread(one.id)))).task.result).toEqual(Option.some("z".repeat(1_500)))
 })
 
-check("a two-level escalation reaches the owner's inbox and comes all the way back down", async (s) => {
+check("a two-level escalation reaches the owner's inbox and comes all the way back down", async (s, tb) => {
   const { root, parent } = await s.lead()
   const one = await s.child(parent.id)
   await s.talk("lead", parent.id, (t) => t.wait())
@@ -255,16 +255,18 @@ check("a two-level escalation reaches the owner's inbox and comes all the way ba
   expect(q2.channel).toBe("p/a")
   expect(await s.state(q1.id)).toBe("waiting")
   expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
-  // orchestrator → owner
+  // orchestrator → owner: a reply in the owner's thread in main; the question it holds is blocked on the owner
   const q3 = await s.talk("orchestrator", q2.id, (t) => t.ask("the bucket for suppco: staging or prod?"))
   expect(q3.channel).toBe("main")
-  expect(await s.state(q2.id)).toBe("waiting")
+  expect(await s.state(q2.id)).toBe("blocked")
   const inbox = await s.run("owner", Read.use((r) => r.inbox()))
-  expect(inbox.map((t) => t.id)).toContain(q3.id)
+  expect(inbox.map((t) => t.id)).toContain(q2.id)
 
-  // The owner answers in main only; the orchestrator's question is ready again.
+  // The owner answers in main only; the orchestrator's runner passes it on and the question is ready again.
   await s.run("owner", Talk.use((t) => t.answer(q3.id, "staging")))
+  await tb.intake(q3.id)
   expect(await s.state(q2.id)).toBe("ready")
+  expect(await s.run("owner", Read.use((r) => r.inbox()))).toEqual([])
   expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
   const seen2 = await s.run("orchestrator", Read.use((r) => r.thread(q2.id)), { task: q2.id })
   expect(seen2.messages.map((m) => m.text)).toContain("answer: staging")
@@ -370,8 +372,8 @@ check("role notes in org and project both resolve only for that role", async (s)
   }
 })
 
-check("invalid project channel assignment has no task side effects", async (s) => {
-  const root = await s.run("owner", Talk.use((t) => t.request("invalid projects")))
+check("invalid project channel assignment has no task side effects", async (s, tb) => {
+  const root = await tb.request("invalid projects")
   await s.claim("orchestrator")
   for (const project of ["has space", "UPPER", "a=ab", "a/../b", "a//b"]) {
     const outcome = await s.talk("orchestrator", root.id, (t) => Effect.exit(t.assign({ to: "lead", project, brief: "invalid" })))

@@ -5,7 +5,7 @@
  * label and recipient.
  */
 import { Effect, Layer, Option } from "effect"
-import { Board, type BoardTask, type TaskId } from "./Board.ts"
+import { Board, type BoardTask, MessageId, type TaskId } from "./Board.ts"
 import { Caller } from "./Caller.ts"
 import { channelAbove, channelBelow, childrenOf, mainChannel, parentOf, refusal, type Verb } from "./chain.ts"
 import { type BoardError, NoCurrentTask, NotAllowed } from "./errors.ts"
@@ -17,8 +17,10 @@ import {
   label,
   protocolTasks,
   resultReply,
+  sourceOf,
   summary,
   taskLabels,
+  toOwner,
   toTask,
 } from "./internal.ts"
 import { TaskRef } from "./Read.ts"
@@ -65,16 +67,22 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       )
     }
 
+    /** A new thread in main: the orchestrator's runner sees it, reacts 👀 and makes a task for it. */
     const request = Effect.fn("Talk.request")(function*(text: string) {
       yield* allowed("request")
       yield* fits("request", text)
-      const made = yield* board.createTask({
-        channel: mainChannel,
-        text,
-        labels: taskLabels({ for: "orchestrator", from: role, kind: "request", project: Option.none(), parent: Option.none() }),
-      })
-      return ref(made)
+      const made = yield* board.post(mainChannel, text, { [label.from]: "owner" })
+      return new TaskRef({ id: made.id, channel: made.channel })
     })
+
+    /** The owner's thread in main that a task serves; refused when there is none. */
+    const ownerThread = (verb: Verb, id: TaskId) =>
+      sourceOf(board, id).pipe(
+        Effect.flatMap(Option.match({
+          onNone: () => refuse(verb, `#${id} came from no thread of the owner's in main`),
+          onSome: (root) => Effect.succeed(root),
+        })),
+      )
 
     const assign = Effect.fn("Talk.assign")(function*(input: Assignment) {
       yield* allowed("assign")
@@ -113,6 +121,16 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       const mine = yield* board.task(id)
       const task = yield* toTask("ask", mine)
       const parent = Option.getOrThrow(parentOf(role))
+      if (parent === "owner") {
+        // The owner hears it in the thread the work came from; this task waits, blocked, until
+        // the owner replies there and the runner passes the reply on and lets it go.
+        const root = yield* ownerThread("ask", id)
+        yield* board.block(id, summary(question))
+        yield* toOwner(board, root, `❓ ${question}`, { [label.kind]: "ask", [label.about]: id })
+        yield* board.addLabels(root, { [label.asking]: id })
+        yield* board.reply(id, `ask #${root} → owner: ${summary(question)}`)
+        return new TaskRef({ id: root, channel: mainChannel })
+      }
       const channel = channelAbove(role, Option.getOrUndefined(caller.project)).pipe(Option.getOrElse(() => mine.channel))
       const made = yield* board.createTask({
         channel,
@@ -138,6 +156,13 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
     const answer = Effect.fn("Talk.answer")(function*(id: TaskId, text: string) {
       yield* allowed("answer")
       yield* fits("answer", text, "answer: ")
+      if (role === "owner") {
+        // A reply in the owner's thread: the thread itself, or the one the task named serves.
+        const message = yield* board.thread(MessageId.make(id)).pipe(Effect.map((t) => t.root))
+        const thread = message.channel === mainChannel ? message.id : yield* ownerThread("answer", id)
+        yield* board.reply(thread, text)
+        return
+      }
       const root = yield* board.task(id)
       const question = yield* toTask("answer", root)
       if (question.kind !== "ask" && question.kind !== "failed") {
@@ -173,6 +198,12 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       yield* fits("done", result, "done: ")
       yield* board.complete(task, summary(result))
       yield* resultReply(board, task, "done", result)
+      // The orchestrator's task for a thread of the owner's: the result goes back there too.
+      if (role === "orchestrator") {
+        const root = yield* board.task(task)
+        const source = root.labels[label.source]
+        if (source !== undefined) yield* toOwner(board, MessageId.make(source), `done: ${result}`, { [label.result]: "done" })
+      }
     })
 
     const fail = Effect.fn("Talk.fail")(function*(reason: string) {

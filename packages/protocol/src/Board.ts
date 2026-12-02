@@ -55,6 +55,8 @@ export class Message extends Schema.Class<Message>("@agent-board/protocol/Messag
   author: Schema.String,
   text: Schema.String,
   labels: Labels,
+  /** Emoji name to who reacted with it. */
+  reactions: Schema.Record(Schema.String, Schema.Array(Schema.String)),
   at: Schema.DateTimeUtc,
 }) {}
 
@@ -83,6 +85,8 @@ export class BoardEvent extends Schema.Class<BoardEvent>("@agent-board/protocol/
   channel: Schema.String,
   /** The task the event concerns: the task itself, or the task whose thread a reply is in. */
   task: Schema.Option(TaskId),
+  /** The root of the thread the message is in: the message itself when it is a root. */
+  root: MessageId,
   at: Schema.DateTimeUtc,
 }) {}
 
@@ -149,6 +153,10 @@ export class Board extends Context.Service<Board, {
   setLabels(message: MessageId, labels: Labels): Effect.Effect<void, BoardError>
   /** Set these labels on a message, keeping its others. */
   addLabels(message: MessageId, labels: Labels): Effect.Effect<void, BoardError>
+  /** Remove these labels from a message, keeping its others. */
+  removeLabels(message: MessageId, keys: ReadonlyArray<string>): Effect.Effect<void, BoardError>
+  /** React to a message with an emoji, by name (`eyes`); reacting again with the same one changes nothing. */
+  react(message: MessageId, emoji: string): Effect.Effect<void, BoardError>
   /** The tasks in a channel matching the filter, oldest first. */
   listTasks(channel: string, filter?: TaskFilter): Effect.Effect<ReadonlyArray<BoardTask>, BoardError>
   /** Every thread in a channel with all these labels, oldest activity first. */
@@ -197,6 +205,7 @@ const WireMessage = Schema.Struct({
   labels: Labels,
   by: Schema.Struct({ actor: Schema.String }),
   createdAt: Schema.String,
+  reactions: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
   task: Schema.optionalKey(WireTask),
 })
 type WireMessage = typeof WireMessage.Type
@@ -301,6 +310,7 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
       author: m.by.actor,
       text: m.text,
       labels: m.labels,
+      reactions: m.reactions ?? {},
       at: DateTime.makeUnsafe(m.createdAt),
     })
 
@@ -524,6 +534,15 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     yield* call("addLabels", Schema.Unknown, post(`/messages/${at(message)}/labels`, { set: labels }))
   })
 
+  const removeLabels = Effect.fn("Board.removeLabels")(function*(message: MessageId, keys: ReadonlyArray<string>) {
+    if (keys.length === 0) return
+    yield* call("removeLabels", Schema.Unknown, post(`/messages/${at(message)}/labels`, { unset: keys }))
+  })
+
+  const react = Effect.fn("Board.react")(function*(message: MessageId, emoji: string) {
+    yield* call("react", Schema.Unknown, post(`/messages/${at(message)}/reactions`, { emoji }))
+  })
+
   const threads = Effect.fn("Board.threads")(function*(channel: string, labels: Labels = {}) {
     const found: Array<ThreadSummary> = []
     let before: string | null = null
@@ -560,7 +579,8 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
         : m.re !== null
         ? Option.some(TaskId.make(String(m.re)))
         : Option.none()
-      return [new BoardEvent({ type: e.type, channel: m.channel, task, at: DateTime.makeUnsafe(e.createdAt) })]
+      const root = MessageId.make(String(m.re ?? m.id))
+      return [new BoardEvent({ type: e.type, channel: m.channel, task, root, at: DateTime.makeUnsafe(e.createdAt) })]
     })
     return { events: found, cursor: page.cursor }
   })
@@ -583,6 +603,8 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     reply,
     setLabels,
     addLabels,
+    removeLabels,
+    react,
     listTasks,
     threads,
     thread,

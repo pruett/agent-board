@@ -15,12 +15,17 @@ import {
   Caller,
   ClaimsLive,
   EntriesLive,
+  Intake,
+  IntakeLive,
+  type MessageId,
   permissions,
   ReadLive,
   type Role,
   roles,
+  Talk,
   TalkLive,
-  type TaskId,
+  TaskId,
+  TaskRef,
 } from "@agent-board/protocol"
 
 const URL = "http://127.0.0.1:8799/api/board"
@@ -36,6 +41,13 @@ export interface TestBoard {
   >
   /** The raw Board for a role's token, without the verbs. */
   readonly boardAs: (role: Role) => Layer.Layer<Board>
+  /**
+   * The owner starts a thread in main and the orchestrator's intake takes it in, as its runner
+   * would: the task made for it in the orchestrator's channel, and the thread's root in main.
+   */
+  readonly request: (text: string) => Promise<TaskRef & { readonly thread: MessageId }>
+  /** Run the orchestrator's intake on one thread of main, as its runner would on the feed. */
+  readonly intake: (thread: MessageId) => Promise<void>
   readonly run: <A, E>(effect: Effect.Effect<A, E, never>) => Promise<A>
   readonly close: () => void
 }
@@ -77,9 +89,22 @@ export async function startBoard(projects: ReadonlyArray<string>): Promise<TestB
         }),
       )),
     )
+  const runAs = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(effect)
+  const intake = (thread: MessageId) =>
+    runAs(Intake.use((i) => i.thread(thread)).pipe(Effect.provide(IntakeLive.pipe(Layer.provide(boardAs("orchestrator"))))))
+  const request = async (text: string) => {
+    const posted = await runAs(Talk.use((t) => t.request(text)).pipe(Effect.provide(as("owner"))))
+    await intake(posted.id)
+    const root = await runAs(Board.use((b) => b.thread(posted.id)).pipe(Effect.provide(boardAs("orchestrator"))))
+    const task = root.root.labels["ab.task"]
+    if (task === undefined) throw new Error(`intake made no task for #${posted.id}`)
+    return Object.assign(new TaskRef({ id: TaskId.make(task), channel: "orchestrator" }), { thread: posted.id })
+  }
   return {
     as,
     boardAs,
+    request,
+    intake,
     run: (effect) => Effect.runPromise(effect),
     close: () => {
       unregister()

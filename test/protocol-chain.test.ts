@@ -50,12 +50,12 @@ describe("chain: channels", () => {
     expect(projectContextChannel("suppco")).toBe("context/suppco")
   })
 
-  test("each neighbouring pair shares one channel", () => {
+  test("each role's tasks arrive in one channel: the orchestrator's own, then one per neighbouring pair below", () => {
     expect(channelAbove("owner")).toEqual(Option.none())
-    expect(channelAbove("orchestrator")).toEqual(Option.some("main"))
+    expect(channelAbove("orchestrator")).toEqual(Option.some("orchestrator"))
     expect(channelAbove("lead", "suppco")).toEqual(Option.some("p/suppco"))
     expect(channelAbove("implementer", "suppco")).toEqual(Option.some("p/suppco/work"))
-    expect(channelBelow("owner")).toEqual(Option.some("main"))
+    expect(channelBelow("owner")).toEqual(Option.some("orchestrator"))
     expect(channelBelow("orchestrator", "suppco")).toEqual(Option.some("p/suppco"))
     expect(channelBelow("lead", "suppco")).toEqual(Option.some("p/suppco/work"))
     for (const c of contributors) expect(channelBelow(c, "suppco")).toEqual(Option.none())
@@ -114,9 +114,15 @@ import { contextRefusal, permissions } from "@agent-board/protocol"
 
 describe("chain: permissions", () => {
   test("each role gets exactly its channels", () => {
-    expect(permissions("owner")).toEqual({ main: ["read", "post", "label"], "p/": ["read"], "context/": ["read", "post", "label"] })
+    expect(permissions("owner")).toEqual({
+      main: ["read", "post", "react", "label"],
+      orchestrator: ["read"],
+      "p/": ["read"],
+      "context/": ["read", "post", "label"],
+    })
     expect(permissions("orchestrator", ["suppco"])).toEqual({
-      main: ["read", "post", "label", "manage"],
+      main: ["read", "post", "react", "label"],
+      orchestrator: ["read", "post", "label", "manage"],
       "p/suppco": ["read", "post", "label", "manage"],
       "p/suppco/work": ["read"],
       "context/": ["read", "post", "label"],
@@ -140,7 +146,7 @@ describe("chain: permissions", () => {
     for (const role of roles) {
       const managed = Object.entries(permissions(role, ["a", "b"])).filter(([, p]) => p.includes("manage")).map(([c]) => c).sort()
       expect(managed).toEqual(
-        role === "orchestrator" ? ["main", "p/a", "p/b"] : role === "lead" ? ["p/a", "p/a/work", "p/b", "p/b/work"] : [],
+        role === "orchestrator" ? ["orchestrator", "p/a", "p/b"] : role === "lead" ? ["p/a", "p/a/work", "p/b", "p/b/work"] : [],
       )
     }
   })

@@ -1,7 +1,7 @@
 /** The prompt builder and the pure pieces of a session's spec. */
 import { describe, expect, test } from "bun:test"
 import { DateTime, Option } from "effect"
-import { Thread, ThreadMessage, type Resolved } from "@agent-board/protocol"
+import { Task, Thread, ThreadMessage, type Resolved } from "@agent-board/protocol"
 import { agentCommand, buildPrompt, sessionEnv, sessionName, workingDirectory } from "@agent-board/runner"
 import { makeTask, note } from "./support/runner/fakes.ts"
 
@@ -37,6 +37,23 @@ describe("buildPrompt", () => {
     const positions = order.map((s) => prompt.indexOf(s))
     expect(positions.every((p) => p >= 0)).toBe(true)
     expect([...positions].sort((a, b) => a - b)).toEqual(positions)
+  })
+
+  test("a parent woken after wait sees each task it assigned, where it stands and its result", () => {
+    const parent = makeTask("323", "orchestrator", undefined, "Fix the README.")
+    const lead = new Task({
+      ...makeTask("330", "lead", "agent-board", "README.md:85"),
+      state: "completed",
+      result: Option.some("Fixed in c2ddb53, pushed to main"),
+    })
+    const prompt = buildPrompt({
+      manual: "M",
+      role: "orchestrator",
+      roleDescription: "R",
+      notes: [],
+      thread: new Thread({ task: parent, messages: [], assigned: [lead] }),
+    })
+    expect(prompt).toContain("### Assigned from this task\n\n- #330 lead [agent-board] completed: Fixed in c2ddb53, pushed to main")
   })
 
   test("a note aimed at another role is left out; no notes means no notes section", () => {

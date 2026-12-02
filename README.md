@@ -176,12 +176,14 @@ parent hears. A session that cannot start (say its working directory does not ex
 task with the reason. A session that runs past `--session-limit` is stopped and its task failed.
 `runner --json` logs one JSON object per line.
 
-**4. Talk to it as the owner** (outside a session the caller is the owner):
+**4. Talk to it as the owner** (outside a session the caller is the owner). You talk in threads in
+`main`; the orchestrator's runner reacts 👀, makes a task in `#orchestrator` and replies with its id,
+and results and questions come back as replies. Watch it in VB's inspector: `bunx vb inspect`.
 
 ```sh
-agent-board request "Add retry to the export job in suppco"
-agent-board inbox                    # questions waiting for you
-agent-board answer 415 "3 times, 2 s apart"
+agent-board request "Add retry to the export job in suppco"   # a new thread in main
+agent-board inbox                    # tasks blocked on your answer
+agent-board answer 415 "3 times, 2 s apart"                   # a reply in that task's thread in main
 agent-board tree suppco              # the project's tasks and where each stands
 agent-board thread 412               # one task's whole history
 ```

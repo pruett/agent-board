@@ -1,10 +1,10 @@
 /** The read-only verbs over the board: inbox, tree, thread, requests, watch. */
 import { Duration, Effect, Layer, Option, Schedule, Stream } from "effect"
-import { Board, type TaskId } from "./Board.ts"
+import { Board, TaskId } from "./Board.ts"
 import type { BoardError } from "./errors.ts"
 import { Caller } from "./Caller.ts"
-import { mainChannel, projectChannel, workChannel } from "./chain.ts"
-import { label, protocolTasks, readyFor, toTask } from "./internal.ts"
+import { mainChannel, orchestratorChannel, projectChannel, workChannel } from "./chain.ts"
+import { allProjects, label, protocolTasks, readyFor, toTask } from "./internal.ts"
 import { BoardChange, Read, Task, type TaskTree, Thread, ThreadMessage } from "./Read.ts"
 
 /** How long one poll of the feed waits for an event; VB answers by 25 s at most. */
@@ -27,7 +27,16 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
 
     /** Ready tasks for my role where it is addressed: in my project when I have one, else in every one. */
     const inbox = Effect.fn("Read.inbox")(function*() {
-      const projects = caller.role === "owner" || caller.role === "orchestrator"
+      if (caller.role === "owner") {
+        const threads = yield* board.threads(mainChannel)
+        const asking = threads.flatMap((t) => {
+          const id = t.root.labels[label.asking]
+          return id === undefined ? [] : [TaskId.make(id)]
+        })
+        const tasks = yield* Effect.forEach(asking, (id) => board.task(id).pipe(Effect.option))
+        return yield* protocolTasks("inbox", tasks.flatMap((t) => (Option.isSome(t) ? [t.value] : [])))
+      }
+      const projects = caller.role === "orchestrator"
         ? Option.none<ReadonlyArray<string>>()
         : Option.map(caller.project, (p) => [p])
       const ready = yield* readyFor(board, [caller.role], projects)
@@ -76,7 +85,18 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
       const result = full === undefined
         ? task.result
         : Option.some(full.text.slice(`${full.labels[label.result]}: `.length))
-      return new Thread({ task: new Task({ ...task, result }), messages })
+      // What this task handed down, so a parent woken after `wait` knows what came back.
+      const below = task.for === "orchestrator"
+        ? Option.some(allProjects)
+        : task.for === "lead"
+        ? Option.map(task.project, workChannel)
+        : Option.none<string>()
+      const assigned = Option.isNone(below) ? [] : yield* board.listTasks(below.value, { state: "all", labels: { [label.parent]: id } }).pipe(
+        Effect.flatMap((all) => protocolTasks("thread", all)),
+        Effect.map((all) => all.filter((t) => t.kind === "assign").sort((a, b) => Number(a.id) - Number(b.id) || 0)),
+        Effect.orElseSucceed(() => []),
+      )
+      return new Thread({ task: new Task({ ...task, result }), messages, assigned })
     })
 
     /**
@@ -87,8 +107,8 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
       if (caller.role !== "owner") return []
       const byKind = { [label.kind]: "request" }
       const [tasks, threads] = yield* Effect.all([
-        board.listTasks(mainChannel, { state: "all", labels: byKind }),
-        board.threads(mainChannel, byKind),
+        board.listTasks(orchestratorChannel, { state: "all", labels: byKind }),
+        board.threads(orchestratorChannel, byKind),
       ])
       const lastAt = new Map(threads.map((t) => [t.root.id, Option.getOrElse(t.last, () => t.root).at.epochMilliseconds]))
       const since = Date.now() - Duration.toMillis(Duration.days(days))

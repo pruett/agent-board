@@ -25,6 +25,7 @@ import {
   type Claim,
   Claims,
   Entries,
+  Intake,
   type Orphan,
   Read,
   RecordedSession,
@@ -402,6 +403,11 @@ export const run: Effect.Effect<never, never, Runner | Claims | Read | Entries |
     Effect.annotateLogs({ machine: config.machine, roles: config.roles.join(",") }),
   )
   yield* adoptOrphans(config, supervising, slots, sessions)
+  // The orchestrator's runner also watches main: 👀, a task per thread of the owner's, replies passed on.
+  if (config.roles.includes("orchestrator")) {
+    const intake = yield* Effect.serviceOption(Intake)
+    if (Option.isSome(intake)) yield* Effect.forkScoped(intake.value.run)
+  }
 
   const next = Effect.gen(function*() {
     // Wait until a session slot is free, without holding it while no task is ready.

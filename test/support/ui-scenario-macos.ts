@@ -8,7 +8,7 @@
  * Written for the Mac check; the web check's test/support/ui-scenario.ts has the same shape.
  */
 import { Duration, Effect, Option } from "effect"
-import { Claims, protocolLayer, Read, type Role, Talk, type TaskId, type TaskState } from "@agent-board/protocol"
+import { Board, Claims, Intake, protocolLayer, Read, type Role, Talk, TaskId, type TaskState } from "@agent-board/protocol"
 import type { World } from "./cli-world.ts"
 
 export interface Scenario {
@@ -58,7 +58,13 @@ const claim = async (w: World, role: Role, expected: TaskId, project?: string) =
 export async function seedScenario(w: World, project = "p"): Promise<Scenario> {
   const talk = <A, E>(role: Role, task: TaskId, f: (t: Talk["Service"]) => Effect.Effect<A, E>, p?: string) =>
     asRole(w, role, Talk.use(f), { task, project: p })
-  const request = (text: string) => asRole(w, "owner", Talk.use((t) => t.request(text))).then((r) => r.id)
+  /** The owner starts a thread in main; the orchestrator's intake makes its task, as the runner would. */
+  const request = async (text: string) => {
+    const posted = await asRole(w, "owner", Talk.use((t) => t.request(text)))
+    await asRole(w, "orchestrator", Intake.use((i) => i.thread(posted.id)))
+    const found = await asRole(w, "orchestrator", Board.use((b) => b.thread(posted.id)))
+    return TaskId.make(found.root.labels["ab.task"]!)
+  }
 
   /** Owner requests; the orchestrator assigns a lead in the project and waits; the lead claims. */
   const toLead = async (text: string, brief: string) => {

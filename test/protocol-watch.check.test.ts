@@ -17,7 +17,7 @@ const as = <A, E>(
   task?: TaskId,
 ) => Effect.runPromise(effect.pipe(Effect.provide(tb.as(role, { project: "check", task }))))
 
-const request = (text: string) => as("owner", Talk.use((t) => t.request(text)))
+const request = (text: string) => tb.request(text)
 const until = (ready: () => boolean) => Effect.gen(function*() {
   while (!ready()) yield* Effect.sleep("10 millis")
 }).pipe(Effect.timeout("3 seconds"))

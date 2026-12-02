@@ -22,6 +22,7 @@ export interface PromptInput {
 /** Plain text with one heading per section, in a fixed order: manual, role, notes, task. */
 export const buildPrompt = (input: PromptInput): string => {
   const { task, messages } = input.thread
+  const assigned = input.thread.assigned ?? []
   const notes = input.notes.filter((note) => note.role === undefined || note.role === input.role)
   const project = Option.match(task.project, { onNone: () => "", onSome: (p) => `, project ${p}` })
   const sections = [
@@ -41,6 +42,16 @@ export const buildPrompt = (input: PromptInput): string => {
           "### Thread",
           "",
           messages.map((m) => `${m.from} · ${DateTime.formatIso(m.at)}\n${m.text.trim()}`).join("\n\n"),
+        ]),
+        ...(assigned.length === 0 ? [] : [
+          "",
+          "### Assigned from this task",
+          "",
+          assigned.map((t) => {
+            const where = Option.match(t.project, { onNone: () => "", onSome: (p) => ` [${p}]` })
+            const result = Option.match(t.result, { onNone: () => "", onSome: (r) => `: ${r.trim()}` })
+            return `- #${t.id} ${t.for}${where} ${t.state}${result}`
+          }).join("\n"),
         ]),
       ].join("\n"),
     ),

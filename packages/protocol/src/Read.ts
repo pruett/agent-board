@@ -49,6 +49,8 @@ export class ThreadMessage extends Schema.Class<ThreadMessage>("@agent-board/pro
 export class Thread extends Schema.Class<Thread>("@agent-board/protocol/Thread")({
   task: Task,
   messages: Schema.Array(ThreadMessage),
+  /** The tasks assigned from this one, oldest first, each with where it stands and its result. */
+  assigned: Schema.optionalKey(Schema.Array(Task)),
 }) {}
 
 /** Something changed on the board: in this channel, to this task when it concerns one, at this time. */
@@ -61,15 +63,18 @@ export class BoardChange extends Schema.Class<BoardChange>("@agent-board/protoco
 
 /** The read-only verbs: inbox, tree, thread, requests, watch. */
 export class Read extends Context.Service<Read, {
-  /** The open tasks addressed to the caller's role, in the channels it can see. */
+  /**
+   * The open tasks addressed to the caller's role, in the channels it can see. For the owner: the
+   * tasks blocked on the owner's answer, each named in its thread in main (`ab.asking`).
+   */
   inbox(): Effect.Effect<ReadonlyArray<Task>, BoardError>
   /** A project's tasks as a tree, from the orchestrator's assignment down. */
   tree(project: string): Effect.Effect<ReadonlyArray<TaskTree>, BoardError>
   /** One task and its thread. */
   thread(id: TaskId): Effect.Effect<Thread, BoardError>
   /**
-   * Owner only: every request in main, newest first; open ones and the closed ones from the last
-   * `days` (default 7). Any other role gets an empty list: requests are the owner's.
+   * Owner only: the orchestrator's tasks for the owner's threads, newest first; open ones and the
+   * closed ones from the last `days` (default 7). Any other role gets an empty list.
    */
   requests(days?: number): Effect.Effect<ReadonlyArray<Task>, BoardError>
   /**
