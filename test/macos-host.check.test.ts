@@ -1,6 +1,7 @@
 /**
- * The Mac app end to end: build AgentBoard.app, launch it with `--driver <port>` and the core from
- * source (AGENT_BOARD_CORE_DEV=1), then drive the runtime's Demo through contract E's driver lines.
+ * The Mac app end to end: build AgentBoard.app, launch it with `--driver <port>` and a core that runs the
+ * runtime's Demo through PipeHost (apps/macos/core/demo.ts, from source), then drive it through contract
+ * E's driver lines. The real core (Shell against a board) is checked in macos.check.test.ts.
  * Needs Swift (full Xcode) and a windowed session; skips without `swift`.
  */
 import { afterAll, expect, test } from "bun:test"
@@ -27,7 +28,7 @@ const newest = (...paths: Array<string>): number =>
 /** Rebuilds only when a source is newer than the bundle, so a repeat run takes seconds. */
 const ensureBuilt = () => {
   const built = statSync(APP, { throwIfNoEntry: false })?.mtimeMs ?? 0
-  const sources = newest(join(MAC, "Sources"), join(MAC, "core"), join(MAC, "Package.swift"), join(MAC, "build.sh"), join(ROOT, "packages/ui-runtime/src"))
+  const sources = newest(join(MAC, "Sources"), join(MAC, "core"), join(MAC, "Package.swift"), join(MAC, "build.sh"), join(ROOT, "packages/ui-runtime/src"), join(ROOT, "packages/ui-app/src"), join(ROOT, "packages/protocol/src"))
   if (built > sources) return
   const build = Bun.spawnSync(["sh", join(MAC, "build.sh")], { cwd: ROOT, stdout: "pipe", stderr: "pipe" })
   expect(build.exitCode, build.stderr.toString() + build.stdout.toString()).toBe(0)
@@ -99,6 +100,9 @@ test.skipIf(!swift)("Demo renders in AgentBoard.app and reacts to driver taps an
     url: "http://127.0.0.1:9/api/board", machine: "check", tokens: { owner: token }, projects: ["check"],
   }))
 
+  const core = join(config, "demo-core")
+  writeFileSync(core, `#!/bin/sh\nexec '${process.execPath}' --no-env-file '${join(MAC, "core/demo.ts")}'\n`, { mode: 0o755 })
+
   const port = freePort()
   app = Bun.spawn([APP, "--driver", String(port)], {
     cwd: ROOT,
@@ -106,7 +110,7 @@ test.skipIf(!swift)("Demo renders in AgentBoard.app and reacts to driver taps an
       HOME: process.env.HOME ?? "",
       PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
       XDG_CONFIG_HOME: config,
-      AGENT_BOARD_CORE_DEV: "1",
+      AGENT_BOARD_CORE: core,
     },
     stdout: "inherit",
     stderr: "inherit",
@@ -131,9 +135,9 @@ test.skipIf(!swift)("Demo renders in AgentBoard.app and reacts to driver taps an
   for (const id of ["dec", "inc", "reset", "toggle", "field"]) expect(find(first, id)).toBeDefined()
 
   // The token reached the core over stdin only: neither process shows it in arguments or environment.
-  const core = Bun.spawnSync(["pgrep", "-P", String(app.pid)]).stdout.toString().trim().split("\n").filter(Boolean)
-  expect(core.length).toBeGreaterThan(0)
-  for (const pid of [String(app.pid), ...core]) {
+  const cores = Bun.spawnSync(["pgrep", "-P", String(app.pid)]).stdout.toString().trim().split("\n").filter(Boolean)
+  expect(cores.length).toBeGreaterThan(0)
+  for (const pid of [String(app.pid), ...cores]) {
     const shown = Bun.spawnSync(["ps", "-E", "-ww", "-o", "command=", "-p", pid]).stdout.toString()
     expect(shown.length).toBeGreaterThan(0)
     expect(shown).not.toContain(token)
@@ -161,13 +165,16 @@ test.skipIf(!swift)("Demo renders in AgentBoard.app and reacts to driver taps an
   await until("count 12 from keystrokes", (t) => find(t, "field")?.value === "12")
   expect(await driver.send({ t: "keys", testId: "field", text: "←" })).toMatchObject({ value: "12", caret: 1 })
   await Bun.sleep(1_300) // at least one tick renders while the field is focused
-  // A tree carrying a different value while the field is focused leaves the user's text and caret alone.
-  expect(await driver.send({ t: "type", testId: "field", text: "99" })).toEqual({ ok: true })
-  await until("the core's value 99", (t) => find(t, "field")?.value === "99")
-  await Bun.sleep(200)
+  // Re-renders while the field is focused leave the user's text and caret alone.
   expect(await driver.send({ t: "keys", testId: "field", text: "" })).toMatchObject({ value: "12", caret: 1 })
   expect(await driver.send({ t: "keys", testId: "field", text: "3" })).toMatchObject({ value: "132", caret: 2 })
   await until("the core saw the typed value", (t) => find(t, "field")?.value === "132")
+  // A tree that reflects every event sent (processed caught up) carries the core's value into the
+  // focused field: here the core's 99 from a driver event the field itself never typed.
+  expect(await driver.send({ t: "type", testId: "field", text: "99" })).toEqual({ ok: true })
+  await until("the core's value 99", (t) => find(t, "field")?.value === "99")
+  await Bun.sleep(200)
+  expect(await driver.send({ t: "keys", testId: "field", text: "" })).toMatchObject({ value: "99" })
   await driver.send({ t: "tap", testId: "toggle" })
 
   expect(await driver.send({ t: "quit" })).toEqual({ ok: true })
@@ -175,6 +182,6 @@ test.skipIf(!swift)("Demo renders in AgentBoard.app and reacts to driver taps an
   const exited = await Promise.race([app.exited, Bun.sleep(5_000).then(() => "timeout" as const)])
   expect(exited).not.toBe("timeout")
   // The core went with it.
-  for (const pid of core) expect(Bun.spawnSync(["kill", "-0", pid]).exitCode).not.toBe(0)
+  for (const pid of cores) expect(Bun.spawnSync(["kill", "-0", pid]).exitCode).not.toBe(0)
   app = undefined
 }, 60_000)

@@ -63,6 +63,8 @@ final class Driver {
         case "tap":
             guard let node = node(command) else { return missing(command) }
             guard let handler = node.onPress else { return ["ok": false, "error": "\(node.kind) has no onPress"] }
+            // A disabled button does nothing, for the driver as for a click.
+            if node.disabled == true { return ["ok": false, "error": "disabled"] }
             model.fire(handler)
             return ["ok": true]
         case "type":

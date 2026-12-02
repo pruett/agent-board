@@ -46,9 +46,10 @@ final class Node: Codable, Sendable, Identifiable {
     }
 }
 
-/// Core → app, one per line.
+/// Core → app, one per line. A render's `processed` counts the app's events the core has fully handled.
 struct Outgoing: Decodable, Sendable {
     let t: String
     let tree: Node?
     let text: String?
+    let processed: Int?
 }

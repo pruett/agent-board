@@ -70,7 +70,8 @@ struct ButtonNode: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let button = Button(node.label ?? "") { model.fire(node.onPress) }.disabled(node.disabled ?? false)
+        let disabled = node.disabled ?? false
+        let button = Button(node.label ?? "") { if !disabled { model.fire(node.onPress) } }.disabled(disabled)
         if node.variant == "primary" { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
     }
 }
@@ -92,8 +93,9 @@ struct TextNode: View {
     }
 }
 
-/// A field keeps its own text. A new tree's value replaces it only while the field is not focused,
-/// so a re-render during typing never moves the caret.
+/// A field keeps its own text. A new tree's value replaces it while the field is not focused, or when
+/// the tree reflects every event the app sent (the core changed the value on purpose, as the composer
+/// does when it clears after Send). A render that lags the typing never touches it, so the caret stays.
 struct FieldView: View {
     let node: Node
     @Environment(AppModel.self) private var model
@@ -113,7 +115,8 @@ struct FieldView: View {
         .focused($focused)
         .onAppear { text = node.value ?? "" }
         .onChange(of: node.value) { _, value in
-            if !focused { text = value ?? "" }
+            let value = value ?? ""
+            if (!focused || model.caughtUp) && text != value { text = value }
         }
         .onChange(of: text) { _, value in
             // Text set from the tree already matches it; only the user's edits go to the core.

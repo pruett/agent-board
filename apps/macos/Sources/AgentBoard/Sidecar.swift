@@ -6,6 +6,12 @@ import Observation
 @MainActor @Observable
 final class AppModel {
     var tree: Node?
+    /// Events sent to the core, and how many of them the core reported handled with the last tree.
+    /// When `processed >= dispatched` the tree reflects everything sent, so its field values win over
+    /// what a focused field holds (the composer clearing after Send); otherwise an event is in flight.
+    private(set) var dispatched = 0
+    private(set) var processed: Int?
+    var caughtUp: Bool { processed.map { $0 >= dispatched } ?? false }
     var title = "Agent Board"
     var notice: String?
     let sidecar = Sidecar()
@@ -16,11 +22,17 @@ final class AppModel {
         sidecar.start(config: config ?? UiConfig(), model: self)
     }
 
+    func render(_ tree: Node, processed: Int?) {
+        self.processed = processed
+        self.tree = tree
+    }
+
     /// Sends a node's handler to the core; `payload` is `{ value }` for a field's onInput.
     func fire(_ handler: String?, payload: [String: Any]? = nil) {
         guard let handler else { return }
         var event: [String: Any] = ["t": "event", "handler": handler]
         if let payload { event["payload"] = payload }
+        dispatched += 1
         sidecar.send(event)
     }
 }
@@ -97,7 +109,7 @@ final class Sidecar: @unchecked Sendable {
                         let message = try decoder.decode(Outgoing.self, from: line)
                         Task { @MainActor in
                             switch message.t {
-                            case "render": if let tree = message.tree { model.tree = tree }
+                            case "render": if let tree = message.tree { model.render(tree, processed: message.processed) }
                             case "title": if let text = message.text { model.title = text }
                             default: break
                             }
