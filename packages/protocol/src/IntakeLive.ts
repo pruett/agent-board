@@ -88,6 +88,8 @@ export const IntakeLive: Layer.Layer<Intake, never, Board> = Layer.effect(
       const found = yield* board.thread(id)
       const root = found.root
       if (root.channel !== mainChannel || Option.isSome(root.re) || root.labels[label.from] === "orchestrator") return
+      // A request from before threads (a task in main itself) is left as it was.
+      if (root.labels[label.kind] !== undefined) return
       const labels: Record<string, string> = { ...root.labels }
       if (labels[label.task] === undefined) labels[label.task] = yield* takeIn(root)
       for (const reply of found.replies) {

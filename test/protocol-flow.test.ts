@@ -199,6 +199,17 @@ describe("the owner's thread in main", () => {
     await talk("orchestrator", TaskId.make(next), (t) => t.done("done twice"))
   })
 
+  test("a request from before threads (a task in main itself) is left alone", async () => {
+    const old = await as("owner", Board.use((b) =>
+      b.createTask({ channel: "main", text: "old request", labels: { "ab.for": "orchestrator", "ab.from": "owner", "ab.kind": "request" } })
+    ))
+    await tb.intake(old.id)
+    const thread = await mainThread(old.id)
+    expect(thread.replies).toEqual([])
+    expect(thread.root.labels["ab.task"]).toBeUndefined()
+    await as("owner", Board.use((b) => b.cancel(old.id, "old")))
+  })
+
   test("a failed orchestrator task tells the owner in the thread", async () => {
     const request = await tb.request("doomed")
     expect((await claimed("orchestrator")).task.id).toBe(request.id)
