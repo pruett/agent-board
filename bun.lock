@@ -14,6 +14,7 @@
         "@agent-board/host-herdr": "workspace:*",
         "@agent-board/protocol": "workspace:*",
         "@agent-board/runner": "workspace:*",
+        "@agent-board/ui-app": "workspace:*",
         "@agent-board/ui-runtime": "workspace:*",
         "@agent-board/worker": "workspace:*",
         "@board/auth-token": "workspace:*",
@@ -122,6 +123,14 @@
         "@board/internals": "workspace:*",
       },
     },
+    "packages/ui-app": {
+      "name": "@agent-board/ui-app",
+      "dependencies": {
+        "@agent-board/protocol": "workspace:*",
+        "@agent-board/ui-runtime": "workspace:*",
+        "effect": "4.1.5",
+      },
+    },
     "packages/ui-runtime": {
       "name": "@agent-board/ui-runtime",
       "dependencies": {
@@ -155,6 +164,8 @@
     "@agent-board/protocol": ["@agent-board/protocol@workspace:packages/protocol"],
 
     "@agent-board/runner": ["@agent-board/runner@workspace:packages/runner"],
+
+    "@agent-board/ui-app": ["@agent-board/ui-app@workspace:packages/ui-app"],
 
     "@agent-board/ui-runtime": ["@agent-board/ui-runtime@workspace:packages/ui-runtime"],
 
