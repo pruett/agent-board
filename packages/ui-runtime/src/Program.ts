@@ -29,6 +29,8 @@ type AnyComponent = Component<any, any, any, any>
 type Event =
   | { readonly _tag: "Message"; readonly target: string; readonly message: () => unknown }
   | { readonly _tag: "Refresh" }
+  /** A host dispatch, resolved against the handlers of the latest render; counts toward `processed` even when stale. */
+  | { readonly _tag: "Host"; readonly target: string | undefined; readonly message: () => unknown }
 
 /** A rendered component: its Model lives as long as its parent keeps rendering it under the same key. */
 interface Instance {
@@ -82,6 +84,7 @@ export const start = Effect.fnUntraced(function*<Props, R>(
   const cache = new Map<string, Entry>()
   let handlers = new Map<HandlerId, { readonly target: string; readonly toMessage: (payload: unknown) => unknown }>()
   let busy = false
+  let processed = 0
   let seq = 0
   let unique = 0
 
@@ -104,7 +107,11 @@ export const start = Effect.fnUntraced(function*<Props, R>(
 
   const { render } = yield* host.mount((event: HostEvent) => {
     const handler = handlers.get(event.handler)
-    if (handler) deliver(handler.target, () => handler.toMessage(event.payload))
+    Queue.offerUnsafe(mailbox, {
+      _tag: "Host",
+      target: handler?.target,
+      message: () => handler!.toMessage(event.payload)
+    })
   })
 
   const instance = (id: string, component: AnyComponent, props: unknown, providers: Instance["providers"]) => {
@@ -302,23 +309,31 @@ export const start = Effect.fnUntraced(function*<Props, R>(
     for (const entry of drawn.fetches) yield* fetch(entry)
     handlers = drawn.handlers
     yield* publish({ _tag: "Render", tree: drawn.tree })
-    yield* render(drawn.tree)
+    yield* render(drawn.tree, { processed })
   })
 
+  const handleMessage = Effect.fnUntraced(function*(target: string, thunk: () => unknown) {
+    const inst = instances.get(target)
+    if (!inst) return
+    const message = attempt(thunk)
+    if (!message.ok) return yield* failed(`handler of ${inst.component.name}`, message.cause)
+    yield* publish({ _tag: "Message", instance: inst.id, message: message.value })
+    const next = attempt(() => resolveNext(inst.component.update(makeUpdate(inst.model, inst.props), message.value)))
+    if (!next.ok) {
+      return yield* failed(`update of ${inst.component.name} on ${(message.value as { _tag?: string })._tag}`, next.cause)
+    }
+    inst.model = next.value.model
+    for (const effect of next.value.effects) yield* apply(inst, effect)
+  })
+
+  // A host event counts as processed once its update has run; the render that follows carries the new count.
   const step = Effect.fnUntraced(function*(event: Event) {
     if (event._tag === "Message") {
-      const inst = instances.get(event.target)
-      if (!inst) return
-      const message = attempt(event.message)
-      if (!message.ok) return yield* failed(`handler of ${inst.component.name}`, message.cause)
-      yield* publish({ _tag: "Message", instance: inst.id, message: message.value })
-      const next = attempt(() => resolveNext(inst.component.update(makeUpdate(inst.model, inst.props), message.value)))
-      if (!next.ok) {
-        yield* failed(`update of ${inst.component.name} on ${(message.value as { _tag?: string })._tag}`, next.cause)
-      } else {
-        inst.model = next.value.model
-        for (const effect of next.value.effects) yield* apply(inst, effect)
-      }
+      if (!instances.has(event.target)) return
+      yield* handleMessage(event.target, event.message)
+    } else if (event._tag === "Host") {
+      if (event.target !== undefined) yield* handleMessage(event.target, event.message)
+      processed++
     }
     yield* refresh()
   })
