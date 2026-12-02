@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { Effect, Stream } from "effect"
-import { Demo, Program, TestHost } from "../src/index.ts"
+import { Demo, Program, TestHost } from "@agent-board/ui-runtime"
 
 test("Program.run drives a host and Program.trace reports Message, Command and Render", () => {
   const host = TestHost.make()

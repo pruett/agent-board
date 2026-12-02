@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { Cause, Effect, Layer, Logger, Schema } from "effect"
-import { Component, Message, Play } from "../src/index.ts"
+import { Component, Message, Play } from "@agent-board/ui-runtime"
 
 const Msg = Message.make({ Inc: {}, Boom: {} })
 const Fragile = Component.make({

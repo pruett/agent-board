@@ -14,6 +14,7 @@
         "@agent-board/host-herdr": "workspace:*",
         "@agent-board/protocol": "workspace:*",
         "@agent-board/runner": "workspace:*",
+        "@agent-board/ui-runtime": "workspace:*",
         "@agent-board/worker": "workspace:*",
         "@board/auth-token": "workspace:*",
         "@board/blob-r2": "workspace:*",

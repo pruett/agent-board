@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { Demo, Play } from "../src/index.ts"
+import { Demo, Play } from "@agent-board/ui-runtime"
 
 const run = (f: (play: Play.Play) => Effect.Effect<void>) =>
   Effect.runPromise(Effect.scoped(Effect.flatMap(Play.make(Demo), f)))
