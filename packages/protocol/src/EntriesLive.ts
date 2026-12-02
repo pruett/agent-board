@@ -175,7 +175,7 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
       const out: Array<EntryVersion> = []
       for (const m of keyed(thread.root) ? thread.replies : [thread.root]) {
         const entry = entryOf(found.value.root, m.text)
-        if (Option.isSome(entry)) out.push({ ...entry.value, at: m.at, by: m.author })
+        if (Option.isSome(entry)) out.push({ ...entry.value, at: m.at, by: m.labels[label.from] ?? m.author })
       }
       return out
     })

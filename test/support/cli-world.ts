@@ -1,7 +1,7 @@
 /**
  * One end-to-end world: a real VB board in this process (cli-board.ts), a temp XDG_CONFIG_HOME and
- * HOME, a machine set up with `init` and `tokens mint`, runner processes to start and kill, and
- * every output kept so a test can look for tokens in all of it.
+ * HOME, a machine set up with `init`, runner processes to start and kill, and every output kept so
+ * a test can look for the token in all of it.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
@@ -86,6 +86,7 @@ export class World {
     await this.ok([
       "init",
       "--url", this.board.url,
+      "--token", this.board.token,
       "--machine", "m1",
       "--host", "headless",
       "--roles", o.roles ?? "orchestrator,lead,implementer,reviewer",
@@ -95,9 +96,7 @@ export class World {
       "--check-every", String(o.checkEvery ?? 0.2),
       ...(o.init ?? []),
     ])
-    this.board.setTokens(await this.ok(["tokens", "mint"]))
     for (const p of o.projects ?? ["demo"]) await this.ok(["project", "new", p])
-    this.board.setTokens(await this.ok(["tokens", "mint"]))
     return this
   }
 
@@ -126,10 +125,9 @@ export class World {
 
   settings() {
     return JSON.parse(readFileSync(join(this.dir, "cfg", "agent-board", "config.json"), "utf8")) as {
-      tokens: Record<string, string>
+      token: string
       machine: string
       url: string
-      projects: Array<string>
     }
   }
 
@@ -174,32 +172,26 @@ export class World {
     return this.taskFor(thread)
   }
 
-  /** The replies in the owner's thread in main that an orchestrator task came from, oldest first. */
+  /** The replies in the owner's thread in main, which is the orchestrator's task, oldest first. */
   async ownerThread(task: string): Promise<ReadonlyArray<string>> {
-    const token = this.settings().tokens.owner!
-    const layer = Board.layer({ url: this.board.url, token }).pipe(Layer.provide(FetchHttpClient.layer))
+    const layer = Board.layer({ url: this.board.url, token: this.board.token }).pipe(Layer.provide(FetchHttpClient.layer))
     const run = <A, E>(effect: Effect.Effect<A, E, Board>) => Effect.runPromise(effect.pipe(Effect.provide(layer)))
-    const root = await run(Board.use((b) => b.task(TaskId.make(task))))
-    const source = root.labels["ab.source"]
-    if (source === undefined) throw new Error(`#${task} came from no thread in main`)
-    return (await run(Board.use((b) => b.thread(MessageId.make(source))))).replies.map((m) => m.text)
+    return (await run(Board.use((b) => b.thread(MessageId.make(task))))).replies.map((m) => m.text)
   }
 
-  /** The orchestrator task for a thread in main, once the intake has made it. */
+  /** The orchestrator's task for a thread in main (the thread itself), once the intake has made it one. */
   async taskFor(thread: string): Promise<string> {
-    const token = this.settings().tokens.orchestrator!
-    const layer = protocolLayer({ url: this.board.url, token }, {
+    const layer = protocolLayer({ url: this.board.url, token: this.board.token }, {
       role: "orchestrator",
       machine: this.settings().machine,
       project: Option.none(),
       task: Option.none(),
     })
     const run = <A, E>(effect: Effect.Effect<A, E, Board | Intake>) => Effect.runPromise(effect.pipe(Effect.provide(layer)))
-    const label = () => run(Board.use((b) => b.thread(MessageId.make(thread)))).then((t) => t.root.labels["ab.task"])
+    const isTask = () => run(Board.use((b) => b.task(TaskId.make(thread)))).then(() => true, () => false)
     if (this.runners.length === 0) await run(Intake.use((i) => i.thread(MessageId.make(thread))))
-    let found: string | undefined
-    await until(async () => (found = await label()) !== undefined, 15_000, `the orchestrator's task for #${thread}`)
-    return found!
+    await until(isTask, 15_000, `the orchestrator's task for #${thread}`)
+    return thread
   }
 
   async thread(id: string): Promise<ThreadJson> {
@@ -257,7 +249,7 @@ export class World {
 
   /** Where any token value appears: in outputs, any file, or a thread. */
   async tokenLeaks(threadIds: ReadonlyArray<string> = []): Promise<ReadonlyArray<string>> {
-    const tokens = Object.entries(this.settings().tokens)
+    const tokens = [["board", this.settings().token]] as const
     const texts: Array<{ where: string; text: string }> = this.outputs.map((t, i) => ({ where: `output ${i}`, text: t }))
     for (const f of this.allFiles()) texts.push({ where: f.path, text: f.text })
     for (const id of threadIds) texts.push({ where: `thread ${id}`, text: JSON.stringify(await this.thread(id)) })

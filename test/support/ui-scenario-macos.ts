@@ -35,10 +35,8 @@ export const asRole = <A, E>(
   effect: Effect.Effect<A, E, any>,
   opts: { readonly task?: TaskId; readonly project?: string } = {},
 ): Promise<A> => {
-  const token = w.settings().tokens[role]
-  if (!token) throw new Error(`no ${role} token in the world's config`)
   const layer = protocolLayer(
-    { url: w.board.url, token },
+    { url: w.board.url, token: w.settings().token },
     { role, machine: w.settings().machine, project: Option.fromNullishOr(opts.project), task: Option.fromNullishOr(opts.task) },
     { wait: Duration.millis(300), poll: Duration.millis(50) },
   )

@@ -5,7 +5,7 @@
  * client is Node-first, so the layer speaks HTTP through Effect's fetch client and stays
  * browser-safe).
  */
-import { Context, DateTime, Duration, Effect, Layer, Option, Schema } from "effect"
+import { Context, DateTime, Duration, Effect, Layer, Option, Result, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http"
 import { BoardError } from "./errors.ts"
 import { label } from "./labels.ts"
@@ -110,6 +110,11 @@ export interface BoardConfig {
   /** The board's mount, `https://example.com/api/board`. */
   readonly url: string
   readonly token: string
+  /**
+   * Who is writing, as a role: every post, reply and new task carries it as \`ab.from\` unless it
+   * names its own. One token is shared by every role, so this label, not VB's author, says who spoke.
+   */
+  readonly from?: string
   /** Seconds a claim asks for; the board's default when left out. */
   readonly lease?: number
 }
@@ -118,6 +123,8 @@ export interface BoardConfig {
 export class Board extends Context.Service<Board, {
   /** Create a task; it is ready at once unless it has needs. */
   createTask(input: CreateTask): Effect.Effect<BoardTask, BoardError>
+  /** Make an existing thread a task, its root the task's root; a thread that is a task already stays one. */
+  makeTask(root: MessageId): Effect.Effect<BoardTask, BoardError>
   /** One task by id, as it stands now. */
   task(id: TaskId): Effect.Effect<BoardTask, BoardError>
   /** Claim one task by id; it must be ready. */
@@ -301,6 +308,8 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
 
   const get = (path: string, params: ReadonlyArray<readonly [string, string]> = []) =>
     HttpClientRequest.get(path, { urlParams: params })
+  /** Labels with the writer's \`ab.from\` unless they name one. */
+  const signed = (labels: Labels = {}): Labels => (config.from === undefined ? labels : { [label.from]: config.from, ...labels })
   const post = (path: string, body: unknown) => HttpClientRequest.post(path).pipe(HttpClientRequest.bodyJsonUnsafe(body))
   const at = (id: string) => encodeURIComponent(id)
 
@@ -384,11 +393,18 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
       post("/tasks", {
         channel: input.channel,
         text: input.text,
-        labels: input.labels,
+        labels: signed(input.labels),
         ...(input.needs && input.needs.length > 0 ? { needs: input.needs } : {}),
       }),
     )
     return yield* toTask("createTask", root)
+  })
+
+  const makeTask = Effect.fn("Board.makeTask")(function*(root: MessageId) {
+    const made = yield* Effect.result(call("makeTask", OneTask, post("/tasks", { re: root })))
+    if (Result.isSuccess(made)) return yield* toTask("makeTask", made.success.task)
+    // Already a task (a crash after the first try): read it as it is.
+    return yield* task(TaskId.make(root)).pipe(Effect.mapError(() => made.failure))
   })
 
   const claim = Effect.fn("Board.claim")(function*(id: TaskId) {
@@ -495,13 +511,13 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     const { message } = yield* call(
       "post",
       OneMessage,
-      post("/messages", { channel, text, ...(labels ? { labels } : {}), ...(id ? { id } : {}) }),
+      post("/messages", { channel, text, labels: signed(labels), ...(id ? { id } : {}) }),
     )
     return toMessage(message)
   })
 
   const reply = Effect.fn("Board.reply")(function*(thread: MessageId, text: string, labels?: Labels) {
-    const { message } = yield* call("reply", OneMessage, post("/messages", { re: thread, text, ...(labels ? { labels } : {}) }))
+    const { message } = yield* call("reply", OneMessage, post("/messages", { re: thread, text, labels: signed(labels) }))
     return toMessage(message)
   })
 
@@ -593,6 +609,7 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
 
   return Board.of({
     createTask,
+    makeTask,
     task: (id) => task(id).pipe(Effect.withSpan("Board.task")),
     claim,
     claimNext,

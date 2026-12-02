@@ -3,7 +3,7 @@ import { Duration, Effect, Layer, Option, Schedule, Stream } from "effect"
 import { Board, TaskId } from "./Board.ts"
 import type { BoardError } from "./errors.ts"
 import { Caller } from "./Caller.ts"
-import { mainChannel, orchestratorChannel, projectChannel, workChannel } from "./chain.ts"
+import { mainChannel, projectChannel, workChannel } from "./chain.ts"
 import { allProjects, label, protocolTasks, readyFor, toTask } from "./internal.ts"
 import { BoardChange, Read, Task, type TaskTree, Thread, ThreadMessage } from "./Read.ts"
 
@@ -80,7 +80,8 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
         ))
       const messages = [found.root, ...found.replies, ...asked.flat()]
         .sort((a, b) => a.at.epochMilliseconds - b.at.epochMilliseconds)
-        .map((m) => new ThreadMessage({ from: m.author, at: m.at, text: m.text }))
+        // A message that says whose words it carries (a task's root, the owner's reply passed on) is theirs.
+        .map((m) => new ThreadMessage({ from: m.labels[label.from] ?? m.author, at: m.at, text: m.text }))
       const full = found.replies.findLast((m) => m.labels[label.result] !== undefined)
       const result = full === undefined
         ? task.result
@@ -107,8 +108,8 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
       if (caller.role !== "owner") return []
       const byKind = { [label.kind]: "request" }
       const [tasks, threads] = yield* Effect.all([
-        board.listTasks(orchestratorChannel, { state: "all", labels: byKind }),
-        board.threads(orchestratorChannel, byKind),
+        board.listTasks(mainChannel, { state: "all", labels: byKind }),
+        board.threads(mainChannel, byKind),
       ])
       const lastAt = new Map(threads.map((t) => [t.root.id, Option.getOrElse(t.last, () => t.root).at.epochMilliseconds]))
       const since = Date.now() - Duration.toMillis(Duration.days(days))

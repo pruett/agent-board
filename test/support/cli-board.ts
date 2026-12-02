@@ -1,7 +1,6 @@
 /**
- * For the CLI tests: a real VB 0.57.0 board served over HTTP on a free local port, whose agent
- * tokens can be replaced while it runs (as putting a new BOARD_TOKENS on the Worker does), and a
- * way to run `agent-board` as a separate process with a clean environment. Nothing here reads the
+ * For the CLI tests: a real VB 0.57.0 board served over HTTP on a free local port, with the one
+ * token every role shares, and a way to run `agent-board` as a separate process with a clean environment. Nothing here reads the
  * repo's `.env` or the real `~/.config`.
  */
 import { mkdtempSync } from "node:fs"
@@ -17,45 +16,40 @@ import { type Authenticate, makeTokenAuth } from "@board/auth-token"
 /** The CLI's entry point. */
 export const MAIN = resolve(import.meta.dir, "../../packages/cli/src/main.ts")
 
-/** The board's own (person) token; never an agent's. */
-const PERSON = "cli-test-person-token-".repeat(3)
+/** The board's token, shared by every role. */
+export const TOKEN = "cli-test-person-token-".repeat(3)
 
 export interface ServedBoard {
   /** The board's mount, `http://127.0.0.1:<port>/api/board`. */
   readonly url: string
-  /** Replace the agent tokens, as `BOARD_TOKENS` JSON. */
-  readonly setTokens: (json: string) => void
+  /** The board's token. */
+  readonly token: string
   readonly close: () => void
 }
 
-/** A fresh board on a free port, with no agent tokens until `setTokens`. */
+/** A fresh board on a free port. */
 export const serveBoard = (): ServedBoard => {
   const name = "cli-" + crypto.randomUUID()
   const driver = nodeSqlDriver(":memory:")
   const unregister = registerDriver(name, driver)
   const store = { log: a2SqliteStore({ path: name }), tables: sqlTables(boardDb(driver)), close: async () => {} }
-  const makeAuth = (tokens: string): Authenticate =>
-    Effect.runSync(makeTokenAuth.pipe(
-      Effect.provideService(
-        ConfigProvider.ConfigProvider,
-        ConfigProvider.fromUnknown({
-          BOARD_TOKEN: PERSON,
-          BOARD_OWNER_ID: "token:user:person",
-          BOARD_OWNER_HANDLE: "person",
-          BOARD_TOKENS: tokens,
-        }),
-      ),
-    ))
-  let auth = makeAuth("{}")
+  const auth: Authenticate = Effect.runSync(makeTokenAuth.pipe(
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromUnknown({
+        BOARD_TOKEN: TOKEN,
+        BOARD_OWNER_ID: "token:user:person",
+        BOARD_OWNER_HANDLE: "person",
+      }),
+    ),
+  ))
   let team: ReturnType<typeof board> | undefined
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => team!.fetch(req) })
   const url = `http://127.0.0.1:${server.port}/api/board`
   team = board({ url, backend: a2({ store, blob: memoryBlob() }), authenticate: (req) => auth(req) })
   return {
     url,
-    setTokens: (json) => {
-      auth = makeAuth(json)
-    },
+    token: TOKEN,
     close: () => {
       server.stop(true)
       unregister()

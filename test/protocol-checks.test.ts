@@ -338,31 +338,6 @@ check("prefix projects do not leak inbox tasks claims or context", async (s) => 
   expect(context.settings.repo).toBeUndefined()
 })
 
-check("single-project tokens cannot read or write other project context", async (s) => {
-  await s.run("owner", Entries.use((e) => e.remember({ project: "b" }, "private note")))
-  for (const role of ["implementer", "reviewer", "researcher"] satisfies Role[]) {
-    const read = await s.run(role, Entries.use((e) => e.show({ project: "b" })))
-    expect(read).toEqual([])
-    const write = await s.run(role, Entries.use((e) => Effect.exit(e.remember({ project: "b" }, "sneaky"))))
-    expect(Option.getOrThrow(Exit.findErrorOption(write))).toMatchObject({ _tag: "BoardError", status: 403 })
-  }
-}, ["a"])
-
-check("every role token is denied writes outside its links and context", async (s) => {
-  const denied: ReadonlyArray<readonly [Role, string]> = [
-    ["owner", "p/a"], ["owner", "p/a/work"], ["owner", "foreign"],
-    ["orchestrator", "p/a/work"], ["orchestrator", "p/b"], ["orchestrator", "foreign"],
-    ["lead", "main"], ["lead", "p/b"], ["lead", "context/b"], ["lead", "context/org"],
-    ["implementer", "main"], ["implementer", "p/a"], ["implementer", "p/b/work"], ["implementer", "context/b"],
-    ["reviewer", "main"], ["reviewer", "p/a"], ["reviewer", "context/b"],
-    ["researcher", "main"], ["researcher", "p/a"], ["researcher", "context/b"],
-  ]
-  for (const [role, channel] of denied) {
-    const outcome = await s.run(role, Board.use((b) => Effect.exit(b.post(channel, "no access"))))
-    expect(Option.getOrThrow(Exit.findErrorOption(outcome))).toMatchObject({ _tag: "BoardError", status: 403 })
-  }
-}, ["a"])
-
 check("role notes in org and project both resolve only for that role", async (s) => {
   await s.run("owner", Entries.use((e) => e.remember("org", "org implementer note", "implementer")))
   await s.run("lead", Entries.use((e) => e.remember({ project: "a" }, "project implementer note", "implementer")))

@@ -13,8 +13,8 @@ import { Board, Claims, Intake, protocolLayer, Read, type Role, Talk, type Task,
 export interface ScenarioBoard {
   /** The board's mount, e.g. `http://127.0.0.1:<port>/api/board`. */
   readonly url: string
-  /** A token per role; owner, orchestrator, lead and implementer are used. */
-  readonly tokens: Readonly<Record<string, string>>
+  /** The board's token, shared by every role. */
+  readonly token: string
   /** The project the work goes to; default `p`. */
   readonly project?: string
   readonly machine?: string
@@ -54,10 +54,8 @@ export const scenarioText = {
 /** Runs `effect` as `role` on this board, with this current task. */
 export const actAs = (board: ScenarioBoard) =>
 <A, E>(role: Role, effect: Effect.Effect<A, E, any>, opts: { readonly task?: TaskId; readonly project?: string } = {}): Promise<A> => {
-  const token = board.tokens[role]
-  if (!token) throw new Error(`no ${role} token`)
   const layer = protocolLayer(
-    { url: board.url, token },
+    { url: board.url, token: board.token },
     {
       role,
       machine: board.machine ?? "m1",

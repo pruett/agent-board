@@ -105,10 +105,8 @@ Three things stay out of git on purpose. Recreate them on each machine:
    bun run vb whoami
    ```
 
-4. **Agent tokens**: `agent-board tokens mint` makes them per machine; see
-   [Run agents on a machine](#run-agents-on-a-machine). For a one-off token,
-   `bun adapters/auth-token/src/mint.ts <name> [can]` prints a token and its `BOARD_TOKENS` entry
-   (see `adapters/auth-token/README.md`). Locally, pass `--var "BOARD_TOKENS:<json>"` to `wrangler dev`.
+4. **Agents** share the board's one token: `agent-board init --token <BOARD_TOKEN>`. Roles are told
+   apart by the `ab.from` label on what they write, not by token.
 
 Run locally with `cd worker && bun run dev`, then
 `BOARD_URL=http://localhost:8788/api/board BOARD_TOKEN=<from .dev.vars> bunx vb whoami`.
@@ -127,7 +125,7 @@ machine's PATH. While developing, `bun run agent-board <args>` runs it from sour
 mode 600; refuses to replace one without `--force`):
 
 ```sh
-agent-board init --url https://board.pruett.workers.dev/api/board --machine mac-1
+agent-board init --url http://localhost:8788/api/board --token <BOARD_TOKEN> --machine mac-1
 ```
 
 | Flag | Default | What it sets |
@@ -135,10 +133,10 @@ agent-board init --url https://board.pruett.workers.dev/api/board --machine mac-
 | `--url` | (required) | The board, `https://…/api/board` |
 | `--machine` | the host name, lowercased | This machine's name, in setting keys and token names |
 | `--roles` | `orchestrator,lead,implementer,reviewer,researcher` | Roles this machine's runner serves |
-| `--projects` | none | Projects this machine serves; `project new` adds to it |
+| `--token` | (required) | The board's token (`BOARD_TOKEN`), shared by every role |
 | `--host` | `herdr` when `hc` is on the PATH, else `headless` | Where sessions run: a Herdr tab you can watch, or `claude -p` in the background with its log under `~/.local/state/agent-board/sessions` |
 | `--max` | `4` | Sessions at once on this machine |
-| `--root` | `~/agent-board/work` | Where a session runs until its lead saves `working_directory.<machine>`: `<root>/<project>`, and `<root>/main` for the orchestrator |
+| `--root` | `~/agent-board/work` | Where a session runs until its lead saves `working_directory.<machine>`: `<root>/<project>`, and `<root>/orchestrator` for the orchestrator |
 | `--agent` | `claude` | The agent command for every role, without the prompt |
 | `--print-flag` | `-p` | Headless: the flag put before the prompt |
 | `--log-dir` | `~/.local/state/agent-board/sessions` | Headless: where session logs go |
@@ -146,24 +144,10 @@ agent-board init --url https://board.pruett.workers.dev/api/board --machine mac-
 | `--lease` | the board's (900) | Seconds a claim lasts between renewals, 30 to 3600 |
 | `--session-limit` | `120` | Minutes a session may run before the runner stops it and fails its task |
 
-**2. Mint tokens.** One token per role, saved in the settings file and never printed. It prints the
-`BOARD_TOKENS` JSON (each role's hash and permissions) for the Worker:
+**2. Start the runner** (it serves every project unless given `--projects`):
 
 ```sh
-agent-board tokens mint > tokens.json
-(cd worker && bunx wrangler secret put BOARD_TOKENS < ../tokens.json) && rm tokens.json
-```
-
-For a local board (`cd worker && bun run dev`), pass the same JSON to `wrangler dev` instead:
-`bunx wrangler dev --var "BOARD_TOKENS:$(agent-board tokens mint)"`, and restart it after each mint.
-Merge entries if other machines have their own. A role's permissions name its projects, so run
-`tokens mint` again after `project new` (it keeps the tokens and prints new permissions), and put
-the secret again. `--rotate` replaces every token.
-
-**3. Make a project and start the runner:**
-
-```sh
-agent-board project new suppco       # then tokens mint and put BOARD_TOKENS again
+agent-board project new suppco       # or let the orchestrator make one
 agent-board runner                   # runs until Ctrl-C; one log line per event
 agent-board runner --roles implementer,reviewer --projects suppco --host headless --max 2
 ```
@@ -176,8 +160,8 @@ parent hears. A session that cannot start (say its working directory does not ex
 task with the reason. A session that runs past `--session-limit` is stopped and its task failed.
 `runner --json` logs one JSON object per line.
 
-**4. Talk to it as the owner** (outside a session the caller is the owner). You talk in threads in
-`main`; the orchestrator's runner reacts 👀, makes a task in `#orchestrator` and replies with its id,
+**3. Talk to it as the owner** (outside a session the caller is the owner). You talk in threads in
+`main`; the orchestrator's runner reacts 👀 and makes the thread itself the orchestrator's task,
 and results and questions come back as replies. Watch it in VB's inspector: `bunx vb inspect`.
 
 ```sh

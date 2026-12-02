@@ -20,5 +20,5 @@ export const protocolLayer = (
   claims: ClaimsOptions = {},
 ): Layer.Layer<Talk | Read | Entries | Claims | Intake | Board | Caller> =>
   Layer.mergeAll(TalkLive, ReadLive, EntriesLive, ClaimsLive(claims), IntakeLive).pipe(
-    Layer.provideMerge(Layer.merge(Board.layerFetch(board), Caller.layer(caller))),
+    Layer.provideMerge(Layer.merge(Board.layerFetch({ from: caller.role, ...board }), Caller.layer(caller))),
   )

@@ -1,6 +1,6 @@
 /**
- * End to end, through the agent-board command only: a local board, a machine set up with `init`
- * and `tokens mint`, the owner's request, and one runner (headless host) whose sessions run a
+ * End to end, through the agent-board command only: a local board, a machine set up with `init`,
+ * the owner's request, and one runner (headless host) whose sessions run a
  * scripted stand-in for the agent (test/support/stand-in.ts). Every command is its own process with
  * a clean environment and a temp XDG_CONFIG_HOME, so nothing reads the repo's .env or ~/.config.
  */
@@ -37,13 +37,10 @@ const runRequest = async (text: string) => {
 }
 
 describe("agent-board end to end", () => {
-  test("init refuses to replace the settings file; minting again keeps the tokens", async () => {
-    const r = await w.ab(["init", "--url", w.board.url])
+  test("init refuses to replace the settings file", async () => {
+    const r = await w.ab(["init", "--url", w.board.url, "--token", w.board.token])
     expect(r.code).not.toBe(0)
     expect(r.stderr).toContain("--force")
-    const before = w.settings().tokens
-    w.board.setTokens(await w.ok(["tokens", "mint"]))
-    expect(w.settings().tokens).toEqual(before)
   })
 
   test("a request runs through orchestrator, lead and implementer to a completed result", async () => {

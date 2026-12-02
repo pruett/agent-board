@@ -11,7 +11,7 @@
  *   - BOARD_URL and BOARD_TOKEN in the environment, when both are set;
  *   - with --token-from-env, BOARD_TOKEN from the environment and --board-url (or BOARD_URL);
  *   - otherwise $XDG_CONFIG_HOME/agent-board/config.json (default ~/.config): url, machine,
- *     tokens.owner, projects.
+ *     token, projects.
  * --board-url overrides the URL either way. BOARD_PROJECTS (comma-separated) overrides projects,
  * BOARD_MACHINE the machine name. Only the listen URL and the board URL are ever logged.
  */
@@ -59,12 +59,12 @@ const fromFile = (): Resolved => {
   } catch {
     return fail(`${path} is not valid JSON`)
   }
-  const s = (raw ?? {}) as { url?: unknown; machine?: unknown; tokens?: { owner?: unknown }; projects?: unknown }
+  const s = (raw ?? {}) as { url?: unknown; machine?: unknown; token?: unknown; projects?: unknown }
   if (typeof s.url !== "string" || !isUrl(s.url)) fail(`${path}: url must be an http or https URL`)
   if (typeof s.machine !== "string" || s.machine === "") fail(`${path}: machine is missing`)
-  if (typeof s.tokens?.owner !== "string" || s.tokens.owner === "") fail(`${path}: tokens.owner is missing; run agent-board tokens mint`)
+  if (typeof s.token !== "string" || s.token === "") fail(`${path}: token is missing; run agent-board init --token <BOARD_TOKEN>`)
   const projects = Array.isArray(s.projects) ? s.projects.filter((p): p is string => typeof p === "string") : []
-  return { boardUrl: s.url as string, token: s.tokens!.owner as string, machine: s.machine as string, projects }
+  return { boardUrl: s.url as string, token: s.token as string, machine: s.machine as string, projects }
 }
 
 const resolve = (): Resolved => {

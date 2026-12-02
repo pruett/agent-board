@@ -1,7 +1,7 @@
 /**
  * The machine's settings file, `$XDG_CONFIG_HOME/agent-board/config.json` (default
- * `~/.config/agent-board/`), written with mode 600: the board's URL, this machine's name, a token
- * per role, and what this machine's runner serves. Decoded with Schema; a missing or malformed
+ * `~/.config/agent-board/`), written with mode 600: the board's URL and token, this machine's name,
+ * and what this machine's runner serves. Decoded with Schema; a missing or malformed
  * value is an error naming the field, and no message ever carries a token.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
@@ -28,16 +28,6 @@ export const Token = Schema.String.check(
   Schema.isMinLength(32, { message: "must be a token of at least 32 characters" }),
 )
 
-/** One token per role; any may be missing until `tokens mint`. */
-export const Tokens = Schema.Struct({
-  owner: Schema.optionalKey(Token),
-  orchestrator: Schema.optionalKey(Token),
-  lead: Schema.optionalKey(Token),
-  implementer: Schema.optionalKey(Token),
-  reviewer: Schema.optionalKey(Token),
-  researcher: Schema.optionalKey(Token),
-})
-
 /** Which host the runner starts sessions in. */
 export const HostName = Schema.Literals(["herdr", "headless"])
 export type HostName = typeof HostName.Type
@@ -50,12 +40,10 @@ export const Settings = Schema.Struct({
   url: BoardUrl,
   /** This machine's name. */
   machine: MachineName,
-  /** One token per role. Never printed. */
-  tokens: Tokens,
+  /** The board's token, shared by every role; who speaks is the `ab.from` label. Never printed. */
+  token: Token,
   /** The roles this machine's runner serves. */
   roles: Schema.Array(Role),
-  /** The projects this machine knows; its runner serves these, and `tokens mint` grants them. */
-  projects: Schema.Array(Schema.String),
   /** Which host sessions run in. */
   host: HostName,
   /** How many sessions may run at once on this machine. */
@@ -100,12 +88,10 @@ export const describeIssue = (error: Schema.SchemaError, secrets: ReadonlyArray<
     .filter((secret) => secret.length > 0)
     .reduce((text, secret) => text.split(secret).join("[token]"), error.message.replace(/\n\s*/g, " "))
 
-/** The token strings in an undecoded settings value, so no message can show one. */
+/** The token string in an undecoded settings value, so no message can show it. */
 const tokenStrings = (raw: unknown): ReadonlyArray<string> => {
-  if (typeof raw !== "object" || raw === null) return []
-  const tokens = (raw as { tokens?: unknown }).tokens
-  if (typeof tokens !== "object" || tokens === null) return []
-  return Object.values(tokens).flatMap((v) => (typeof v === "string" ? [v] : []))
+  const token = typeof raw === "object" && raw !== null ? (raw as { token?: unknown }).token : undefined
+  return typeof token === "string" ? [token] : []
 }
 
 /** Decode a settings value; the error names the field. */
@@ -122,7 +108,7 @@ export const readSettings = (path = settingsPath()): Effect.Effect<Settings, Ref
     if (!existsSync(path)) {
       return yield* new Refused({ message: `no settings file at ${path}; run agent-board init` })
     }
-    // The file holds tokens: make it private again if something loosened it.
+    // The file holds the token: make it private again if something loosened it.
     yield* Effect.sync(() => {
       if ((statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600)
     })

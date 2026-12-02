@@ -1,10 +1,10 @@
-/** The machine: init (the settings file), tokens mint, and the runner. */
+/** The machine: init (the settings file) and the runner. */
 import { existsSync, mkdirSync } from "node:fs"
 import { hostname } from "node:os"
 import { resolve, sep } from "node:path"
 import { Console, Duration, Effect, Layer, Logger, Option, Redacted, Schema, Semaphore } from "effect"
 import { Command, Flag } from "effect/cli"
-import { type Permissions, permissions, protocolLayer, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
+import { protocolLayer, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
 import { Host, run as runRunner, Runner, type RunnerConfig } from "@agent-board/runner"
 import * as Headless from "@agent-board/host-headless"
 import * as Herdr from "@agent-board/host-herdr"
@@ -43,13 +43,13 @@ export const init = Command.make(
   "init",
   {
     url: Flag.String("url").pipe(Flag.withDescription("The board's URL, https://…/api/board"), Flag.withSchema(BoardUrl)),
+    token: Flag.String("token").pipe(Flag.withDescription("The board's token (BOARD_TOKEN), shared by every role")),
     machine: Flag.String("machine").pipe(
       Flag.withDescription("This machine's name; default from the host name"),
       Flag.withSchema(MachineName),
       Flag.optional,
     ),
     roles: list("roles", `Roles this machine's runner serves, comma separated; default ${agentRoles.join(",")}`),
-    projects: list("projects", "Projects this machine serves, comma separated; default none yet"),
     host: Flag.Literals("host", HostName.literals).pipe(Flag.withDescription("Where sessions run; default herdr when hc is installed"), Flag.optional),
     max: Flag.Int("max").pipe(Flag.withDescription("Sessions at once on this machine"), Flag.withDefault(4)),
     root: Flag.String("root").pipe(
@@ -71,7 +71,7 @@ export const init = Command.make(
   Effect.fn(function*(o) {
     const path = settingsPath()
     if (existsSync(path) && !o.force) {
-      return yield* new Refused({ message: `${path} exists; pass --force to replace it (its tokens are lost)` })
+      return yield* new Refused({ message: `${path} exists; pass --force to replace it` })
     }
     const roles = Option.isSome(o.roles) ? yield* decodeRoles(o.roles.value) : agentRoles
     const headless = {
@@ -82,9 +82,8 @@ export const init = Command.make(
     const raw = {
       url: o.url,
       machine: Option.getOrElse(o.machine, defaultMachine),
-      tokens: {},
+      token: o.token,
       roles,
-      projects: Option.match(o.projects, { onNone: () => [], onSome: split }),
       host: Option.getOrElse(o.host, () => (Bun.which("hc") ? "herdr" : "headless")),
       maxSessions: o.max,
       defaultRoot: resolve(expandHome(o.root)),
@@ -97,71 +96,9 @@ export const init = Command.make(
     const settings = yield* decodeSettings(raw, path)
     yield* writeSettings(settings, path)
     if (o.json) return yield* printJson({ path, machine: settings.machine, url: settings.url })
-    yield* Console.log(`wrote ${path} for machine ${settings.machine}; next: agent-board tokens mint`)
+    yield* Console.log(`wrote ${path} for machine ${settings.machine}; next: agent-board runner`)
   }),
 ).pipe(Command.withDescription("Write this machine's settings file; refuses to replace one without --force"))
-
-/** 32 random bytes as base64url: a token. */
-const newToken = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
-
-const sha256Hex = async (text: string) =>
-  [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("")
-
-/** One `BOARD_TOKENS` entry, in the format `adapters/auth-token` reads. */
-interface TokenEntry {
-  readonly id: string
-  readonly handle: string
-  readonly can: Permissions
-}
-
-/** The `BOARD_TOKENS` entries for this machine's tokens: hash to who it is and what it may do. */
-export const boardTokens = (settings: Settings): Effect.Effect<Record<string, TokenEntry>> =>
-  Effect.promise(async () => {
-    const out: Record<string, TokenEntry> = {}
-    for (const role of allRoles) {
-      const token = settings.tokens[role]
-      if (token === undefined) continue
-      const name = `${role}-${settings.machine}`
-      out[await sha256Hex(token)] = { id: `token:agent:${name}`, handle: name, can: permissions(role, settings.projects) }
-    }
-    return out
-  })
-
-export const mint = Command.make(
-  "mint",
-  {
-    rotate: Flag.Boolean("rotate").pipe(Flag.withDescription("Replace every token, not only the missing ones"), Flag.withDefault(false)),
-    json,
-  },
-  Effect.fn(function*({ rotate }) {
-    const path = settingsPath()
-    const settings = yield* readSettings(path)
-    const tokens = { ...settings.tokens }
-    const made: Array<Role> = []
-    for (const role of allRoles) {
-      if (rotate || tokens[role] === undefined) {
-        tokens[role] = newToken()
-        made.push(role)
-      }
-    }
-    const next: Settings = { ...settings, tokens }
-    yield* writeSettings(next, path)
-    const entries = yield* boardTokens(next)
-    // stdout is the JSON alone, so it can be piped; the note goes to stderr.
-    yield* Console.log(JSON.stringify(entries))
-    yield* Console.error(
-      `${made.length === 0 ? "kept every token" : `made tokens for ${made.join(", ")}`}; saved in ${path}. ` +
-        `Merge the JSON above into the Worker's BOARD_TOKENS secret; projects granted: ${settings.projects.join(", ") || "none"}.`,
-    )
-  }),
-).pipe(Command.withDescription("Make one token per role, save them, and print BOARD_TOKENS for the Worker"))
-
-export const tokens = Command.make("tokens").pipe(
-  Command.withDescription("This machine's tokens"),
-  Command.withSubcommands([mint]),
-)
 
 /** Makes a missing default working directory before the host starts a session there. */
 const makingDefaultDirs = (defaultRoot: string) =>
@@ -192,7 +129,7 @@ export const runner = Command.make(
   "runner",
   {
     roles: list("roles", "Roles to serve, comma separated; default the settings file's"),
-    projects: list("projects", "Projects to serve, comma separated; default the settings file's"),
+    projects: list("projects", "Projects to serve, comma separated; default every project"),
     host: Flag.Literals("host", HostName.literals).pipe(Flag.withDescription("Where sessions run; default the settings file's"), Flag.optional),
     max: Flag.Int("max").pipe(Flag.withDescription("Sessions at once; default the settings file's"), Flag.optional),
     sessionLimit: Flag.Finite("session-limit").pipe(
@@ -206,11 +143,7 @@ export const runner = Command.make(
     const roles = Option.isSome(o.roles) ? yield* decodeRoles(o.roles.value) : settings.roles
     const served = roles.filter((r) => r !== "owner")
     if (served.length === 0) return yield* new Usage({ message: "no roles to serve: give --roles or set roles in the settings file" })
-    const missing = served.filter((r) => settings.tokens[r] === undefined)
-    if (missing.length > 0) {
-      return yield* new Refused({ message: `no token for ${missing.join(", ")}; run agent-board tokens mint` })
-    }
-    const projects = Option.match(o.projects, { onNone: () => settings.projects, onSome: split })
+    const projects = Option.match(o.projects, { onNone: () => [], onSome: split })
     const maxSessions = Option.getOrElse(o.max, () => settings.maxSessions)
     if (maxSessions < 1) return yield* new Usage({ message: "--max must be at least 1" })
     const sessionLimit = Option.orElse(o.sessionLimit, () => Option.fromNullishOr(settings.sessionLimit))
@@ -218,11 +151,7 @@ export const runner = Command.make(
       return yield* new Usage({ message: "--session-limit must be above 0 minutes" })
     }
     const slots = yield* Semaphore.make(maxSessions)
-    const token = (role: Role) => {
-      const t = settings.tokens[role]
-      if (t === undefined) throw new Error(`no token for ${role}`)
-      return Redacted.make(t)
-    }
+    const token = () => Redacted.make(settings.token)
     const config: RunnerConfig = {
       machine: settings.machine,
       roles: served,
@@ -239,8 +168,7 @@ export const runner = Command.make(
       token,
     }
     const host = hostLayer(Option.getOrElse(o.host, () => settings.host), settings)
-    // One runner per role: a claim's secret comes from the token that made it, so each role's
-    // tasks are claimed with that role's token, the one its sessions settle them with.
+    // One claim loop per role, so each role's log lines and session slots read on their own.
     const each = served.map((role) =>
       runRunner.pipe(
         Effect.provide(Runner.layer({ ...config, roles: [role] })),
@@ -248,7 +176,7 @@ export const runner = Command.make(
           protocolLayer(
             {
               url: settings.url,
-              token: Redacted.value(token(role)),
+              token: settings.token,
               ...(settings.lease !== undefined ? { lease: settings.lease } : {}),
             },
             { role, machine: settings.machine, project: Option.none(), task: Option.none() },
@@ -264,4 +192,4 @@ export const runner = Command.make(
   }),
 ).pipe(Command.withDescription("Claim tasks for this machine's roles and start a session for each; runs until interrupted"))
 
-export const machineCommands = [init, tokens, runner] as const
+export const machineCommands = [init, runner] as const

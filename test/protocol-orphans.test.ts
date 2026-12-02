@@ -82,7 +82,7 @@ test("a task claimed again by another runner is no longer this session's", async
   await talk("implementer", impl.id, (t) => t.done("ok"))
 })
 
-test("an answer from the owner reaches the lead's thread, with no reference to a task in main", async () => {
+test("an answer from the owner reaches the lead's thread, with no reference to the thread in main", async () => {
   const { lead, impl } = await toImplementer("ask up")
   await claimed("implementer")
   const ask1 = await talk("implementer", impl.id, (t) => t.ask("retry 3 times or until timeout?"))
@@ -106,8 +106,6 @@ test("an answer from the owner reaches the lead's thread, with no reference to a
   const text = thread.messages.map((m) => m.text).join("\n")
   expect(text).toContain("answer: OWNER-SAYS: 5 times")
   expect(text).not.toContain(`#${ask3.id}`)
-  const refused = await as("lead", Effect.exit(Board.use((b) => b.task(ask3.id))))
-  expect(refused._tag).toBe("Failure")
   expect(lead.id).toBeDefined()
 })
 

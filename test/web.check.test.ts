@@ -84,9 +84,9 @@ const errors: Array<string> = []
 beforeAll(async () => {
   if (!browser) return
   w = await new World("web-check", { projects: ["p"] }).setup()
-  board = { url: w.board.url, tokens: w.settings().tokens, project: "p", machine: w.settings().machine }
+  board = { url: w.board.url, token: w.settings().token, project: "p", machine: w.settings().machine }
   s = await seedScenario(board)
-  served = await serve({ BOARD_URL: w.board.url, BOARD_TOKEN: w.settings().tokens.owner!, BOARD_PROJECTS: "p" })
+  served = await serve({ BOARD_URL: w.board.url, BOARD_TOKEN: w.settings().token, BOARD_PROJECTS: "p" })
   page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
   page.on("pageerror", (e) => errors.push(String(e)))
   await page.goto(served.url)

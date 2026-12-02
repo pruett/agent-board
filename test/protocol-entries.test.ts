@@ -64,7 +64,7 @@ describe("entries", () => {
     expect((await as("lead", (e) => e.show(project))).some((x) => x.kind === "setting" && x.key === "repo")).toBe(false)
     const history = await as("lead", (e) => e.history(project, "repo"))
     expect(history.map((v) => (v.kind === "setting" ? v.value : ""))).toEqual(["git@github.com:supp/one.git", "git@github.com:supp/two.git"])
-    expect(history[0]?.by).toBe("token:agent:lead")
+    expect(history[0]?.by).toBe("lead")
 
     const note = await as("lead", (e) => e.remember(project, "temporary note").pipe(Effect.andThen(e.show(project))))
     const id = note.find((x) => x.kind === "note" && x.text === "temporary note")
@@ -99,10 +99,5 @@ describe("entries", () => {
     expect((await as("implementer", (e) => e.resolve(session("implementer", "mac-1")))).workingDirectory).toEqual(Option.some("~/work/suppco"))
     expect((await as("implementer", (e) => e.resolve(session("implementer", "vm-2")))).workingDirectory).toEqual(Option.some("/srv/suppco"))
     expect(Option.isNone((await as("implementer", (e) => e.resolve(session("implementer", "pi-3")))).workingDirectory)).toBe(true)
-  })
-
-  test("a contributor can't write org context: VB refuses it", async () => {
-    const exit = await exitAs("implementer", (e) => e.remember("org", "sneaky"))
-    expect(Option.getOrThrow(Exit.findErrorOption(exit))).toMatchObject({ _tag: "BoardError" })
   })
 })

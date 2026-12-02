@@ -13,13 +13,9 @@ export const label = {
   parent: "ab.parent",
   /** Ask root: the task the question is about, which the answer lets go. */
   about: "ab.about",
-  /** Orchestrator task root: the owner's thread in main it works on. */
-  source: "ab.source",
-  /** Main thread root: the orchestrator task working on it now. */
-  task: "ab.task",
-  /** Main thread root: the task blocked on the owner's answer; the owner's next reply goes to it. */
+  /** Main thread root: the task blocked on the owner's answer; the owner's next reply lets it go. */
   asking: "ab.asking",
-  /** Owner's reply in main: the task it was passed on to. */
+  /** Owner's reply in main: the task it was acted on for. */
   relayed: "ab.relayed",
   /** Context entry root: setting, note or role. */
   entry: "ab.entry",

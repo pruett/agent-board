@@ -56,6 +56,19 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("### Assigned from this task\n\n- #330 lead [agent-board] completed: Fixed in c2ddb53, pushed to main")
   })
 
+  test("the brief appears once: the thread's opening message, which is the task's root, is not repeated", () => {
+    const root = new ThreadMessage({ from: "owner", at, text: "Fix the README." })
+    const prompt = buildPrompt({
+      manual: "M",
+      role: "orchestrator",
+      roleDescription: "R",
+      notes: [],
+      thread: new Thread({ task: makeTask("20", "orchestrator", undefined, "Fix the README."), messages: [root] }),
+    })
+    expect(prompt.split("Fix the README.")).toHaveLength(2)
+    expect(prompt).not.toContain("### Thread")
+  })
+
   test("a note aimed at another role is left out; no notes means no notes section", () => {
     const prompt = buildPrompt({
       manual: "M",
@@ -72,7 +85,7 @@ describe("buildPrompt", () => {
 describe("session spec pieces", () => {
   test("name: project-id-role, or main for the orchestrator", () => {
     expect(sessionName(makeTask("412", "implementer", "suppco"))).toBe("suppco-412-implementer")
-    expect(sessionName(makeTask("7", "orchestrator", undefined))).toBe("main-7-orchestrator")
+    expect(sessionName(makeTask("7", "orchestrator", undefined))).toBe("orchestrator-7-orchestrator")
   })
 
   test("working directory: the machine's setting, else the default root", () => {

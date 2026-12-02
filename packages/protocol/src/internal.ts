@@ -6,7 +6,7 @@ import { Effect, Option, Schema } from "effect"
 import { type Board, type BoardTask, type Labels, MessageId, TaskId } from "./Board.ts"
 import {
   channelAbove,
-  orchestratorChannel,
+  mainChannel,
   parentOf,
   projectChannel,
   type Role,
@@ -90,7 +90,7 @@ export const addressedIn = (role: Role, projects: Option.Option<ReadonlyArray<st
     case "owner":
       return []
     case "orchestrator":
-      return [orchestratorChannel, ...each((p) => [projectChannel(p)])]
+      return [mainChannel, ...each((p) => [projectChannel(p)])]
     case "lead":
       return each((p) => [projectChannel(p), workChannel(p)])
     default:
@@ -145,30 +145,25 @@ export const resultReply = (board: Board["Service"], thread: TaskId, kind: "done
   board.reply(thread, `${kind}: ${text}`, { [label.result]: kind })
 
 /**
- * The owner's thread in main that a task serves: its own `ab.source`, else its parent's (or the
- * task it asks about), up the chain. None for a task that came from no thread of the owner's.
+ * The owner's thread in main that a task serves: the task itself when it is one of main's threads,
+ * else its parent's (or the task it asks about), up the chain. None for a task from no such thread.
  */
 export const sourceOf = (board: Board["Service"], id: TaskId): Effect.Effect<Option.Option<MessageId>, BoardError> =>
   Effect.gen(function*() {
     let at: TaskId | undefined = id
     for (let depth = 0; at !== undefined && depth < 8; depth++) {
       const t: BoardTask = yield* board.task(at)
-      const source = t.labels[label.source]
-      if (source !== undefined) return Option.some(MessageId.make(source))
+      if (t.channel === mainChannel) return Option.some(MessageId.make(t.id))
       const up: string | undefined = t.labels[label.about] ?? t.labels[label.parent]
       at = up === undefined ? undefined : TaskId.make(up)
     }
     return Option.none<MessageId>()
   })
 
-/** A reply the orchestrator posts in the owner's thread in main, marked as its own. */
-export const toOwner = (board: Board["Service"], root: MessageId, text: string, labels: Labels = {}) =>
-  board.reply(root, text, { [label.from]: "orchestrator", ...labels })
-
 /**
  * Give up a task the caller holds and tell its parent: fail it with the reason, note it in its
  * thread, and raise an ask of kind `failed` in the channel above, about the failed task. The
- * orchestrator's parent is the owner, who hears it as a reply in the thread the task came from.
+ * owner hears an orchestrator's failure in its thread in main.
  */
 export const failAndRaise = Effect.fnUntraced(function*(board: Board["Service"], id: TaskId, reason: string) {
   yield* fits("fail", reason, "failed: ")
@@ -179,8 +174,12 @@ export const failAndRaise = Effect.fnUntraced(function*(board: Board["Service"],
   const parent = parentOf(failed.for)
   if (Option.isNone(parent)) return
   if (parent.value === "owner") {
+    // The thread's own task: the owner read the failure where it was posted. Any other task of the
+    // orchestrator's (one raised from a project) tells the owner in the thread it serves.
     const source = yield* sourceOf(board, id)
-    if (Option.isSome(source)) yield* toOwner(board, source.value, `#${id} failed: ${reason}`, { [label.result]: "failed" })
+    if (Option.isSome(source) && source.value !== id) {
+      yield* board.reply(source.value, `#${id} failed: ${reason}`, { [label.result]: "failed" })
+    }
     return
   }
   // In the channel the failing role shares with its parent, where the parent looks; a question a

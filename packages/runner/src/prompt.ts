@@ -21,7 +21,9 @@ export interface PromptInput {
 
 /** Plain text with one heading per section, in a fixed order: manual, role, notes, task. */
 export const buildPrompt = (input: PromptInput): string => {
-  const { task, messages } = input.thread
+  const { task } = input.thread
+  // The thread opens with the task's root, whose text is the brief; it is shown once, as the brief.
+  const messages = input.thread.messages.filter((m, i) => !(i === 0 && m.text.trim() === task.brief.trim()))
   const assigned = input.thread.assigned ?? []
   const notes = input.notes.filter((note) => note.role === undefined || note.role === input.role)
   const project = Option.match(task.project, { onNone: () => "", onSome: (p) => `, project ${p}` })

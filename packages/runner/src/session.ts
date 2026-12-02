@@ -2,11 +2,11 @@
  * Pure pieces of a session's spec: its name, working directory, command and environment.
  */
 import { Option } from "effect"
-import { mainChannel, type Resolved, type Role, type Task } from "@agent-board/protocol"
+import type { Resolved, Role, Task } from "@agent-board/protocol"
 
-/** `<project>-<task id>-<role>`; a task with no project (the orchestrator's) uses `main`. */
+/** `<project>-<task id>-<role>`; a task with no project (the orchestrator's) uses `orchestrator`. */
 export const sessionName = (task: Task): string =>
-  `${Option.getOrElse(task.project, () => mainChannel)}-${task.id}-${task.for}`
+  `${Option.getOrElse(task.project, () => "orchestrator")}-${task.id}-${task.for}`
 
 /** Where a session runs, and whether that is the default directory rather than the machine's setting. */
 export interface WorkingDirectory {
@@ -14,12 +14,12 @@ export interface WorkingDirectory {
   readonly isDefault: boolean
 }
 
-/** The machine's `working_directory.<machine>`, else `<default root>/<project>` (or `main` with no project). */
+/** The machine's `working_directory.<machine>`, else `<default root>/<project>` (or `orchestrator` with no project). */
 export const workingDirectory = (task: Task, resolved: Resolved, defaultRoot: string): WorkingDirectory =>
   Option.match(resolved.workingDirectory, {
     onSome: (path) => ({ path, isDefault: false }),
     onNone: () => ({
-      path: `${defaultRoot.replace(/\/+$/, "")}/${Option.getOrElse(task.project, () => mainChannel)}`,
+      path: `${defaultRoot.replace(/\/+$/, "")}/${Option.getOrElse(task.project, () => "orchestrator")}`,
       isDefault: true,
     }),
   })

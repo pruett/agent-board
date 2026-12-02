@@ -1,8 +1,8 @@
 /**
  * Who is calling. Inside a session the environment says who (AGENT_BOARD_ROLE, AGENT_BOARD_MACHINE,
  * and AGENT_BOARD_PROJECT and AGENT_BOARD_TASK when there are any), and the settings file says how to
- * reach the board: its URL and that role's token. Outside a session the caller is the owner, with the
- * board, machine and owner token from the settings file.
+ * reach the board: its URL and token. Outside a session the caller is the owner, with the board,
+ * machine and token from the settings file. Every role shares the one token.
  *
  * The token never travels in the environment: a shell profile that sets Board's own BOARD_URL and
  * BOARD_TOKEN (for `vb`) would replace it inside an agent's shell, and a session's command line,
@@ -70,14 +70,8 @@ export const whoIsCalling = (env: Record<string, string | undefined> = process.e
       const s = decoded.success
       const path = settingsPath(env)
       const settings = yield* readSettings(path)
-      const token = settings.tokens[s.AGENT_BOARD_ROLE]
-      if (token === undefined) {
-        return yield* new Refused({
-          message: `settings file ${path} has no ${s.AGENT_BOARD_ROLE} token; run agent-board tokens mint`,
-        })
-      }
       return {
-        board: { url: settings.url, token },
+        board: { url: settings.url, token: settings.token },
         caller: {
           role: s.AGENT_BOARD_ROLE,
           machine: s.AGENT_BOARD_MACHINE,
@@ -89,12 +83,8 @@ export const whoIsCalling = (env: Record<string, string | undefined> = process.e
     }
     const path = settingsPath(env)
     const settings = yield* readSettings(path)
-    const token = settings.tokens.owner
-    if (token === undefined) {
-      return yield* new Refused({ message: `settings file ${path} has no owner token; run agent-board tokens mint` })
-    }
     return {
-      board: { url: settings.url, token },
+      board: { url: settings.url, token: settings.token },
       caller: { role: "owner", machine: settings.machine, project: Option.none(), task: Option.none() },
       settings: Option.some(settings),
     }

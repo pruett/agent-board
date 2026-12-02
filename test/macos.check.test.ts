@@ -1,7 +1,7 @@
 /**
  * The acceptance scenario on the Mac: a real board (World) seeded by the real roles, AgentBoard.app
  * launched with `--driver` and XDG_CONFIG_HOME at the world's config (the file `agent-board init` and
- * `tokens mint` wrote), its bundled core running Shell against the board. The driver checks the three
+ * `init` wrote), its bundled core running Shell against the board. The driver checks the three
  * inbox places, the project tree, the ask's thread, answering from the app, a CLI request arriving live,
  * and the composer clearing after Send. Screenshots go to apps/macos/check/. Skips without `swift`.
  */
@@ -121,7 +121,7 @@ test.skip("the owner's inbox, tree, thread, answer and live request in AgentBoar
   ensureBuilt()
   const w = world = await new World("macos-check", { projects: ["p"] }).setup()
   const s = await seedScenario(w)
-  const token = w.settings().tokens.owner!
+  const token = w.settings().token
   expect(token.length).toBeGreaterThan(20)
 
   const port = freePort()

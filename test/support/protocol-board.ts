@@ -1,7 +1,7 @@
 /**
- * A real VB 0.57.0 board in this process, with one token per role whose grants come from
- * `permissions` in chain.ts, and the protocol's layers for any caller on it. Calls go through the
- * board's own `fetch`, so every request is authenticated, scoped and answered by VB itself.
+ * A real VB 0.57.0 board in this process, with the one token every role shares, and the protocol's
+ * layers for any caller on it (each write signed with the caller's role as `ab.from`). Calls go
+ * through the board's own `fetch`, so every request is authenticated and answered by VB itself.
  */
 import { ConfigProvider, Duration, Effect, Layer, Option } from "effect"
 import { FetchHttpClient } from "effect/http"
@@ -9,7 +9,7 @@ import { board } from "@vercel/board"
 import { a2, a2SqliteStore, memoryBlob, sqlTables } from "@board/internals"
 import { nodeSqlDriver } from "@board/sql-node"
 import { boardDb, registerDriver } from "@board/sql"
-import { makeTokenAuth, sha256Hex } from "@board/auth-token"
+import { makeTokenAuth } from "@board/auth-token"
 import {
   Board,
   Caller,
@@ -18,10 +18,8 @@ import {
   Intake,
   IntakeLive,
   type MessageId,
-  permissions,
   ReadLive,
   type Role,
-  roles,
   Talk,
   TalkLive,
   TaskId,
@@ -31,8 +29,8 @@ import {
 const URL = "http://127.0.0.1:8799/api/board"
 const PERSON = "person-token-".repeat(4)
 
-/** A token per role: 52+ characters, unique. */
-export const tokenOf = (role: Role) => `${role}-token-`.repeat(5)
+/** The board's token, shared by every role. */
+export const TOKEN = PERSON
 
 export interface TestBoard {
   /** Every protocol service as this role, on this project and current task. */
@@ -43,7 +41,7 @@ export interface TestBoard {
   readonly boardAs: (role: Role) => Layer.Layer<Board>
   /**
    * The owner starts a thread in main and the orchestrator's intake takes it in, as its runner
-   * would: the task made for it in the orchestrator's channel, and the thread's root in main.
+   * would: the thread itself becomes the orchestrator's task.
    */
   readonly request: (text: string) => Promise<TaskRef & { readonly thread: MessageId }>
   /** Run the orchestrator's intake on one thread of main, as its runner would on the feed. */
@@ -52,17 +50,12 @@ export interface TestBoard {
   readonly close: () => void
 }
 
-/** A fresh board whose tokens serve `projects`. */
-export async function startBoard(projects: ReadonlyArray<string>): Promise<TestBoard> {
-  const agents: Record<string, unknown> = {}
-  for (const role of roles) {
-    agents[await sha256Hex(tokenOf(role))] = { id: `token:agent:${role}`, handle: role, can: permissions(role, projects) }
-  }
+/** A fresh board. */
+export async function startBoard(_projects: ReadonlyArray<string> = []): Promise<TestBoard> {
   const env = {
     BOARD_TOKEN: PERSON,
     BOARD_OWNER_ID: "token:user:person",
     BOARD_OWNER_HANDLE: "person",
-    BOARD_TOKENS: JSON.stringify(agents),
   }
   const authenticate = Effect.runSync(makeTokenAuth.pipe(
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(env)),
@@ -76,7 +69,7 @@ export async function startBoard(projects: ReadonlyArray<string>): Promise<TestB
     Layer.provide(Layer.succeed(FetchHttpClient.Fetch, ((input: RequestInfo | URL, init?: RequestInit) =>
       team.fetch(new Request(input, init))) as typeof fetch)),
   )
-  const boardAs = (role: Role) => Board.layer({ url: URL, token: tokenOf(role) }).pipe(Layer.provide(fetchLayer))
+  const boardAs = (role: Role) => Board.layer({ url: URL, token: PERSON, from: role }).pipe(Layer.provide(fetchLayer))
   const as: TestBoard["as"] = (role, opts = {}) =>
     Layer.mergeAll(TalkLive, ReadLive, EntriesLive, ClaimsLive({ wait: Duration.millis(300), poll: Duration.millis(50) })).pipe(
       Layer.provideMerge(Layer.merge(
@@ -95,10 +88,7 @@ export async function startBoard(projects: ReadonlyArray<string>): Promise<TestB
   const request = async (text: string) => {
     const posted = await runAs(Talk.use((t) => t.request(text)).pipe(Effect.provide(as("owner"))))
     await intake(posted.id)
-    const root = await runAs(Board.use((b) => b.thread(posted.id)).pipe(Effect.provide(boardAs("orchestrator"))))
-    const task = root.root.labels["ab.task"]
-    if (task === undefined) throw new Error(`intake made no task for #${posted.id}`)
-    return Object.assign(new TaskRef({ id: TaskId.make(task), channel: "orchestrator" }), { thread: posted.id })
+    return Object.assign(new TaskRef({ id: TaskId.make(posted.id), channel: "main" }), { thread: posted.id })
   }
   return {
     as,

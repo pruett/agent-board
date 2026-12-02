@@ -50,12 +50,12 @@ describe("chain: channels", () => {
     expect(projectContextChannel("suppco")).toBe("context/suppco")
   })
 
-  test("each role's tasks arrive in one channel: the orchestrator's own, then one per neighbouring pair below", () => {
+  test("each role's tasks arrive in one channel: main for the orchestrator, then one per neighbouring pair below", () => {
     expect(channelAbove("owner")).toEqual(Option.none())
-    expect(channelAbove("orchestrator")).toEqual(Option.some("orchestrator"))
+    expect(channelAbove("orchestrator")).toEqual(Option.some("main"))
     expect(channelAbove("lead", "suppco")).toEqual(Option.some("p/suppco"))
     expect(channelAbove("implementer", "suppco")).toEqual(Option.some("p/suppco/work"))
-    expect(channelBelow("owner")).toEqual(Option.some("orchestrator"))
+    expect(channelBelow("owner")).toEqual(Option.some("main"))
     expect(channelBelow("orchestrator", "suppco")).toEqual(Option.some("p/suppco"))
     expect(channelBelow("lead", "suppco")).toEqual(Option.some("p/suppco/work"))
     for (const c of contributors) expect(channelBelow(c, "suppco")).toEqual(Option.none())
@@ -108,61 +108,9 @@ describe("chain: verbs", () => {
   })
 })
 
-import { agentScope } from "@board/auth-token"
-import { Result } from "effect"
-import { contextRefusal, permissions } from "@agent-board/protocol"
+import { contextRefusal } from "@agent-board/protocol"
 
-describe("chain: permissions", () => {
-  test("each role gets exactly its channels", () => {
-    expect(permissions("owner")).toEqual({
-      main: ["read", "post", "react", "label"],
-      orchestrator: ["read"],
-      "p/": ["read"],
-      "context/": ["read", "post", "label"],
-    })
-    expect(permissions("orchestrator", ["suppco"])).toEqual({
-      main: ["read", "post", "react", "label"],
-      orchestrator: ["read", "post", "label", "manage"],
-      "p/suppco": ["read", "post", "label", "manage"],
-      "p/suppco/work": ["read"],
-      "context/": ["read", "post", "label"],
-    })
-    expect(permissions("lead", ["suppco"])).toEqual({
-      "p/suppco": ["read", "post", "label", "manage"],
-      "p/suppco/work": ["read", "post", "label", "manage"],
-      "context/suppco": ["read", "post", "label"],
-      "context/org": ["read"],
-    })
-    for (const c of contributors) {
-      expect(permissions(c, ["suppco"])).toEqual({
-        "p/suppco/work": ["read", "post", "label"],
-        "context/suppco": ["read", "post", "label"],
-        "context/org": ["read"],
-      })
-    }
-  })
-
-  test("manage only on the two links below a parent: where it parks its own task, and where it parks a question from below", () => {
-    for (const role of roles) {
-      const managed = Object.entries(permissions(role, ["a", "b"])).filter(([, p]) => p.includes("manage")).map(([c]) => c).sort()
-      expect(managed).toEqual(
-        role === "orchestrator" ? ["orchestrator", "p/a", "p/b"] : role === "lead" ? ["p/a", "p/a/work", "p/b", "p/b/work"] : [],
-      )
-    }
-  })
-
-  test("no role reaches main but the owner and the orchestrator; no token gets *", () => {
-    for (const role of roles) {
-      const can = permissions(role, ["suppco"])
-      expect("*" in can).toBe(false)
-      expect("main" in can).toBe(role === "owner" || role === "orchestrator")
-    }
-  })
-
-  test("every grant is one the token adapter accepts as `can`", () => {
-    for (const role of roles) expect(Result.isSuccess(agentScope(permissions(role, ["suppco", "other"])))).toBe(true)
-  })
-
+describe("chain: context", () => {
   test("only contributors are refused changing context", () => {
     for (const role of roles) expect(Option.isSome(contextRefusal(role))).toBe(isContributor(role))
   })

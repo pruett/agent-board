@@ -21,20 +21,19 @@ const session = (extra: Record<string, string>) => ({
   ...extra,
 })
 
-/** No token from the settings file appears in the output. */
+/** The board's token, as init saved it. */
+const TOKEN = "refusals-test-token-".repeat(3)
+
+/** The settings file's token never appears in the output. */
 const noToken = (r: { stdout: string; stderr: string }) => {
-  const settings = JSON.parse(readFileSync(join(dir, "cfg", "agent-board", "config.json"), "utf8"))
-  for (const token of Object.values(settings.tokens as Record<string, string>)) {
-    expect(r.stdout).not.toContain(token)
-    expect(r.stderr).not.toContain(token)
-  }
+  expect(r.stdout).not.toContain(TOKEN)
+  expect(r.stderr).not.toContain(TOKEN)
 }
 
 beforeAll(async () => {
   dir = tempDir("ab-refusals")
   env = cleanEnv({ XDG_CONFIG_HOME: join(dir, "cfg") })
-  expect((await runCli(["init", "--url", NOWHERE, "--machine", "m1", "--host", "headless"], { env, cwd: dir })).code).toBe(0)
-  expect((await runCli(["tokens", "mint"], { env, cwd: dir })).code).toBe(0)
+  expect((await runCli(["init", "--url", NOWHERE, "--token", TOKEN, "--machine", "m1", "--host", "headless"], { env, cwd: dir })).code).toBe(0)
 })
 
 describe("agent-board refusals", () => {
@@ -88,16 +87,6 @@ describe("agent-board refusals", () => {
     }
   })
 
-  test("a session whose role has no token in the settings file is refused, naming the role", async () => {
-    const cfg = tempDir("ab-notoken")
-    const good = JSON.parse(readFileSync(join(dir, "cfg", "agent-board", "config.json"), "utf8"))
-    await Bun.write(join(cfg, "agent-board", "config.json"), JSON.stringify({ ...good, tokens: { owner: good.tokens.owner } }))
-    const r = await runCli(["inbox"], { env: { ...session({ AGENT_BOARD_ROLE: "lead" }), XDG_CONFIG_HOME: cfg }, cwd: dir })
-    expect(r.code).not.toBe(0)
-    expect(r.stderr).toContain("no lead token")
-    noToken(r)
-  })
-
   test("an unknown role in the session is named", async () => {
     const r = await runCli(["inbox"], { env: session({ AGENT_BOARD_ROLE: "captain" }), cwd: dir })
     expect(r.code).not.toBe(0)
@@ -147,7 +136,7 @@ describe("who is calling, and errors as JSON", () => {
   })
 
   test("a malformed board URL is refused, naming the field", async () => {
-    const r = await runCli(["init", "--url", "http://%", "--host", "headless"], { env: cleanEnv({ XDG_CONFIG_HOME: tempDir("ab-url") }), cwd: dir })
+    const r = await runCli(["init", "--url", "http://%", "--token", TOKEN, "--host", "headless"], { env: cleanEnv({ XDG_CONFIG_HOME: tempDir("ab-url") }), cwd: dir })
     expect(r.code).not.toBe(0)
     expect(r.stdout + r.stderr).toContain("--url")
     const cfg = tempDir("ab-badurl")
@@ -189,11 +178,11 @@ describe("who is calling, and errors as JSON", () => {
 
   test("init saves the lease and session limit; a lease outside 30-3600 seconds is refused", async () => {
     const cfg = tempDir("ab-lease")
-    const ok = await runCli(["init", "--url", NOWHERE, "--host", "headless", "--lease", "120", "--session-limit", "30"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
+    const ok = await runCli(["init", "--url", NOWHERE, "--token", TOKEN, "--host", "headless", "--lease", "120", "--session-limit", "30"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
     expect(ok.code).toBe(0)
     const saved = JSON.parse(readFileSync(join(cfg, "agent-board", "config.json"), "utf8"))
     expect([saved.lease, saved.sessionLimit]).toEqual([120, 30])
-    const bad = await runCli(["init", "--url", NOWHERE, "--host", "headless", "--lease", "5", "--force"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
+    const bad = await runCli(["init", "--url", NOWHERE, "--token", TOKEN, "--host", "headless", "--lease", "5", "--force"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
     expect(bad.code).not.toBe(0)
     expect(bad.stderr).toContain("lease")
   })
@@ -214,7 +203,7 @@ describe("tokens stay out of error messages", () => {
     const cfg = tempDir("ab-badtoken")
     const good = JSON.parse(readFileSync(join(dir, "cfg", "agent-board", "config.json"), "utf8"))
     const path = join(cfg, "agent-board", "config.json")
-    await Bun.write(path, JSON.stringify({ ...good, tokens: { owner: escaped } }))
+    await Bun.write(path, JSON.stringify({ ...good, token: escaped }))
     const r = await runCli(["inbox", "--json"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
     expect(r.code).not.toBe(0)
     expect(r.stdout + r.stderr).not.toContain(JSON.stringify(escaped).slice(1, -1))
@@ -222,7 +211,7 @@ describe("tokens stay out of error messages", () => {
     const m = await runCli(["inbox", "--json"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
     expect(m.code).not.toBe(0)
     expect(m.stderr).toContain("machine")
-    for (const token of Object.values(good.tokens as Record<string, string>)) expect(m.stdout + m.stderr).not.toContain(token)
+    expect(m.stdout + m.stderr).not.toContain(TOKEN)
   })
 
   test("an unreachable board's error carries no token", async () => {

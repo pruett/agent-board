@@ -18,8 +18,7 @@ import {
 import { builtInRole } from "../assets.ts"
 import { Refused, refused, Usage } from "../errors.ts"
 import { file, firstLine, json, printJson, resolveText, textArg } from "../io.ts"
-import { readSettingsIfAny, settingsPath, writeSettings } from "../settings.ts"
-import { asCaller, inSession } from "../who.ts"
+import { asCaller } from "../who.ts"
 
 const projectFlag = Flag.String("project").pipe(
   Flag.withDescription("The project; default your session's project, else the org"),
@@ -81,24 +80,10 @@ export const projectNew = Command.make(
         return !exists
       }).pipe(Effect.mapError(refused))
     )
-    // Outside a session, this machine now knows the project too: its runner serves it and
-    // `tokens mint` grants it.
-    let saved = false
-    if (!inSession()) {
-      const settings = yield* readSettingsIfAny()
-      if (settings !== undefined && !settings.projects.includes(name)) {
-        yield* writeSettings({ ...settings, projects: [...settings.projects, name] })
-        saved = true
-      }
-    }
-    if (json) return yield* printJson({ project: name, made, savedToSettings: saved })
+    if (json) return yield* printJson({ project: name, made })
     yield* Console.log(made ? `project ${name} made` : `project ${name} already exists`)
-    if (saved) yield* Console.log(`added ${name} to the projects in ${settingsPath()}`)
-    yield* Console.log(
-      `the roles' tokens reach p/${name} only once granted: run agent-board tokens mint and put the printed BOARD_TOKENS on the Worker`,
-    )
   }),
-).pipe(Command.withDescription("Make a project: the orchestrator learns of it, and this machine serves it"))
+).pipe(Command.withDescription("Make a project: the orchestrator learns of it"))
 
 export const project = Command.make("project").pipe(
   Command.withDescription("Projects"),

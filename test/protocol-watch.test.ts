@@ -71,7 +71,7 @@ describe("watch", () => {
         yield* Effect.sleep(Duration.millis(300))
 
         const request = yield* step(() => tb.request("watch me"))
-        yield* arrives(0, "the request", about(request.id, "orchestrator"))
+        yield* arrives(0, "the request", about(request.id, "main"))
         yield* step(() => claimed("orchestrator"))
 
         let mark = seen.length
@@ -89,7 +89,7 @@ describe("watch", () => {
         yield* step(() => claimed("orchestrator"))
         mark = seen.length
         yield* step(() => talk("orchestrator", request.id, (t) => t.done("watched")))
-        yield* arrives(mark, "the completion", about(request.id, "orchestrator"))
+        yield* arrives(mark, "the completion", about(request.id, "main"))
         return fiber
       }))
       // The scope is closed: the pending long poll was interrupted and the stream is over.
@@ -103,6 +103,6 @@ describe("watch", () => {
     )
     expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
     expect(took).toBeLessThan(1_000)
-    expect(seen.every((c) => c.channel === "main" || c.channel === "orchestrator" || c.channel.startsWith("p/"))).toBe(true)
+    expect(seen.every((c) => c.channel === "main" || c.channel.startsWith("p/"))).toBe(true)
   }, 30_000)
 })
