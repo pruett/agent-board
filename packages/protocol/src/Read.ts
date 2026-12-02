@@ -2,7 +2,7 @@
  * Reading the board as the chain sees it: what waits for me, a project's task breakdown, one
  * task's history. Read only.
  */
-import { Context, type Effect, Schema } from "effect"
+import { Context, type Effect, Schema, type Stream } from "effect"
 import { TaskId, TaskState } from "./Board.ts"
 import { Role } from "./chain.ts"
 import type { BoardError } from "./errors.ts"
@@ -51,7 +51,15 @@ export class Thread extends Schema.Class<Thread>("@agent-board/protocol/Thread")
   messages: Schema.Array(ThreadMessage),
 }) {}
 
-/** The read-only verbs: inbox, tree, thread. */
+/** Something changed on the board: in this channel, to this task when it concerns one, at this time. */
+export class BoardChange extends Schema.Class<BoardChange>("@agent-board/protocol/BoardChange")({
+  channel: Schema.String,
+  /** The task the event concerns, when it concerns one. */
+  task: Schema.Option(TaskId),
+  at: Schema.DateTimeUtc,
+}) {}
+
+/** The read-only verbs: inbox, tree, thread, requests, watch. */
 export class Read extends Context.Service<Read, {
   /** The open tasks addressed to the caller's role, in the channels it can see. */
   inbox(): Effect.Effect<ReadonlyArray<Task>, BoardError>
@@ -59,4 +67,15 @@ export class Read extends Context.Service<Read, {
   tree(project: string): Effect.Effect<ReadonlyArray<TaskTree>, BoardError>
   /** One task and its thread. */
   thread(id: TaskId): Effect.Effect<Thread, BoardError>
+  /**
+   * Owner only: every request in main, newest first; open ones and the closed ones from the last
+   * `days` (default 7). Any other role gets an empty list: requests are the owner's.
+   */
+  requests(days?: number): Effect.Effect<ReadonlyArray<Task>, BoardError>
+  /**
+   * Every change the caller may see, from now on; ends only when the scope closes. Reconnects
+   * itself: a failed poll is retried with backoff from where the feed left off. A refusal (4xx)
+   * fails the stream.
+   */
+  watch(): Stream.Stream<BoardChange, BoardError>
 }>()("@agent-board/protocol/Read") {}
