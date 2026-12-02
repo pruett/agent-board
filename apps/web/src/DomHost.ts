@@ -1,11 +1,13 @@
 /**
  * Contract A on the DOM. The runtime hands over the whole tree on every render; this host keeps
  * what it drew (one `Drawn` per node) and patches the page: children are matched by `key` under
- * their parent, kept elements are moved rather than recreated, and a field's value is written only
- * when the program changed it, so the caret and fast typing survive re-renders.
+ * their parent, kept elements are moved rather than recreated. The host counts its dispatches: a
+ * render whose `info.processed` has caught up reflects every event sent, so its field values are
+ * written (even to the focused field: the composer clears after Send); while events are in flight the
+ * focused field keeps what the user typed, so the caret and fast typing survive re-renders.
  */
 import { Effect } from "effect"
-import type { Host, HostEvent, Node } from "@agent-board/ui-runtime"
+import type { Host, HostEvent, Node, RenderInfo } from "@agent-board/ui-runtime"
 
 type Dispatch = (event: HostEvent) => void
 
@@ -16,8 +18,12 @@ interface Drawn {
   readonly outer: HTMLElement
   readonly tag: string
   children: Array<Drawn>
-  /** For a field: values sent by onInput that the program has not echoed back yet. */
-  sent: Array<string>
+}
+
+/** What a patch needs besides the tree: where events go, and whether the core has seen every one. */
+interface Ctx {
+  readonly send: Dispatch
+  readonly settled: boolean
 }
 
 const textTag = { title: "h2", body: "p", muted: "p", mono: "code" } as const
@@ -80,14 +86,19 @@ export const make = (parent: HTMLElement): Host => ({
         root.className = "app"
         parent.appendChild(root)
         let live: Dispatch | undefined = dispatch
-        const send: Dispatch = (event) => live?.(event)
+        let dispatched = 0
+        const send: Dispatch = (event) => {
+          if (live === undefined) return
+          dispatched++
+          live(event)
+        }
         let drawn: Drawn | undefined
         return {
           root,
           stop: () => (live = undefined),
-          render: (tree: Node) =>
+          render: (tree: Node, info: RenderInfo) =>
             Effect.sync(() => {
-              drawn = patch(drawn, tree, send)
+              drawn = patch(drawn, tree, { send, settled: info.processed >= dispatched })
               if (root.firstChild !== drawn.outer || root.childNodes.length !== 1) root.replaceChildren(drawn.outer)
             })
         }
@@ -97,16 +108,16 @@ export const make = (parent: HTMLElement): Host => ({
 })
 
 /** Draws `node` over `prev`: updates it in place when the element can stay, or makes a new one. */
-const patch = (prev: Drawn | undefined, node: Node, send: Dispatch, inList = false): Drawn => {
+const patch = (prev: Drawn | undefined, node: Node, ctx: Ctx, inList = false): Drawn => {
   const tag = tagOf(node)
   const wrap = inList && node.kind !== "row"
   const reuse = prev !== undefined && prev.node.kind === node.kind && prev.tag === tag && (prev.outer !== prev.el) === wrap
-  const d = reuse ? prev : create(node, tag, send, wrap)
-  update(d, node)
+  const d = reuse ? prev : create(node, tag, ctx.send, wrap)
+  update(d, node, ctx.settled)
   d.node = node
   const kids = childrenOf(node)
-  if (node.kind === "split") patchSplit(d, node, send)
-  else if (kids.length > 0 || d.children.length > 0) patchChildren(d, kids, send, node.kind === "list")
+  if (node.kind === "split") patchSplit(d, node, ctx)
+  else if (kids.length > 0 || d.children.length > 0) patchChildren(d, kids, ctx, node.kind === "list")
   return d
 }
 
@@ -117,7 +128,7 @@ const create = (node: Node, tag: string, send: Dispatch, wrap: boolean): Drawn =
     outer.className = "item"
     outer.appendChild(el)
   }
-  const d: Drawn = { node, el, outer, tag, children: [], sent: [] }
+  const d: Drawn = { node, el, outer, tag, children: [] }
   switch (node.kind) {
     case "button":
       el.setAttribute("type", "button")
@@ -130,9 +141,7 @@ const create = (node: Node, tag: string, send: Dispatch, wrap: boolean): Drawn =
       el.addEventListener("input", () => {
         const n = d.node
         if (n.kind !== "field") return
-        const value = (el as HTMLInputElement | HTMLTextAreaElement).value
-        d.sent.push(value)
-        send({ handler: n.onInput, payload: { value } })
+        send({ handler: n.onInput, payload: { value: (el as HTMLInputElement | HTMLTextAreaElement).value } })
       })
       el.addEventListener("keydown", (event) => {
         const n = d.node
@@ -167,7 +176,7 @@ const create = (node: Node, tag: string, send: Dispatch, wrap: boolean): Drawn =
 }
 
 /** Writes the node's own attributes and text onto its element, touching only what differs. */
-const update = (d: Drawn, node: Node) => {
+const update = (d: Drawn, node: Node, settled: boolean) => {
   const el = d.el
   setAttr(el, "data-testid", "testId" in node ? node.testId : undefined)
   switch (node.kind) {
@@ -188,16 +197,9 @@ const update = (d: Drawn, node: Node) => {
       const input = el as HTMLInputElement | HTMLTextAreaElement
       setClass(el, node.multiline ? "field multiline" : "field")
       setAttr(el, "placeholder", node.placeholder)
-      if (input.value === node.value) d.sent = []
-      else {
-        // An older value we sent, echoed back while the user kept typing: leave the input alone.
-        const echo = d.sent.indexOf(node.value)
-        if (echo >= 0) d.sent = d.sent.slice(echo + 1)
-        else {
-          d.sent = []
-          input.value = node.value
-        }
-      }
+      // With an event in flight the tree may predate what the user typed: leave the focused field alone.
+      const typing = !settled && input === document.activeElement
+      if (input.value !== node.value && !typing) input.value = node.value
       break
     }
     case "list":
@@ -225,14 +227,14 @@ const update = (d: Drawn, node: Node) => {
 }
 
 /** Matches children by key, moves kept elements into the new order, removes the rest. */
-const patchChildren = (d: Drawn, kids: ReadonlyArray<Node>, send: Dispatch, inList: boolean) => {
+const patchChildren = (d: Drawn, kids: ReadonlyArray<Node>, ctx: Ctx, inList: boolean) => {
   const byKey = new Map<string, Drawn>()
   for (const child of d.children) if (!byKey.has(child.node.key)) byKey.set(child.node.key, child)
   const next: Array<Drawn> = []
   for (const kid of kids) {
     const prev = byKey.get(kid.key)
     byKey.delete(kid.key)
-    next.push(patch(prev, kid, send, inList))
+    next.push(patch(prev, kid, ctx, inList))
   }
   const kept = new Set(next)
   for (const old of d.children) if (!kept.has(old)) old.outer.remove()
@@ -245,7 +247,7 @@ const patchChildren = (d: Drawn, kids: ReadonlyArray<Node>, send: Dispatch, inLi
 }
 
 /** A split's three regions are fixed; each holds one child, drawn over the one it held before. */
-const patchSplit = (d: Drawn, node: Extract<Node, { kind: "split" }>, send: Dispatch) => {
+const patchSplit = (d: Drawn, node: Extract<Node, { kind: "split" }>, ctx: Ctx) => {
   const slots = [node.sidebar, node.main, node.detail]
   const next: Array<Drawn> = []
   slots.forEach((child, i) => {
@@ -257,7 +259,7 @@ const patchSplit = (d: Drawn, node: Extract<Node, { kind: "split" }>, send: Disp
       return
     }
     region.hidden = false
-    const drawn = patch(prev && prev.node.key === child.key ? prev : undefined, child, send)
+    const drawn = patch(prev && prev.node.key === child.key ? prev : undefined, child, ctx)
     if (region.firstChild !== drawn.outer || region.childNodes.length !== 1) region.replaceChildren(drawn.outer)
     next.push(drawn)
   })

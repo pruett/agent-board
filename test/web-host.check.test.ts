@@ -1,6 +1,7 @@
 /**
  * apps/web: serve.ts builds and serves the page and proxies /board/* with the token; the DOM host
- * draws the runtime's Demo in Chromium and reacts to clicks and typing. The browser tests skip when
+ * draws the runtime's Demo (built into a page of its own; the served page runs ui-app's Shell, see
+ * web.check.test.ts) in Chromium and reacts to clicks and typing. The browser tests skip when
  * Playwright's Chromium is not installed (`cd apps/web && bunx playwright install chromium`).
  */
 import { afterAll, beforeAll, expect, test } from "bun:test"
@@ -127,19 +128,34 @@ afterAll(async () => {
   await browser?.close()
 })
 
-let demo: Served | undefined
+/** The runtime's Demo through DomHost, bundled once into a page of its own. */
+let demo: string | undefined
 beforeAll(async () => {
-  if (browser) demo = await serve(["--board-url", "http://127.0.0.1:1", "--token-from-env"], { BOARD_TOKEN: TOKEN })
-})
-afterAll(async () => {
-  await demo?.close()
+  if (!browser) return
+  const dir = mkdtempSync(join(tmpdir(), "web-host-demo-"))
+  try {
+    const entry = join(dir, "demo.ts")
+    writeFileSync(entry, `
+      import { Effect } from ${JSON.stringify(Bun.resolveSync("effect", web))}
+      import { Demo, Program } from ${JSON.stringify(Bun.resolveSync("@agent-board/ui-runtime", web))}
+      import * as DomHost from ${JSON.stringify(join(web, "src", "DomHost.ts"))}
+      Program.run(Demo, DomHost.make(document.body)).pipe(Effect.scoped, Effect.runFork)
+    `)
+    const built = await Bun.build({ entrypoints: [entry], target: "browser" })
+    if (!built.success) throw new Error(built.logs.join("\n"))
+    demo = await built.outputs[0]!.text()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 const open = async (): Promise<Page> => {
   const page = await browser!.newPage()
   const errors: Array<string> = []
   page.on("pageerror", (e) => errors.push(String(e)))
-  await page.goto(demo!.url)
+  await page.setContent("<!doctype html><html><body></body></html>")
+  await page.addStyleTag({ path: join(web, "src", "styles.css") })
+  await page.addScriptTag({ content: demo! })
   await page.getByTestId("count").waitFor()
   expect(errors).toEqual([])
   return page
@@ -232,7 +248,7 @@ const harness = async (): Promise<{ page: Page; render: (tree: Node) => Promise<
       const events: unknown[] = []
       const scope = Effect.runSync(Scope.make())
       const { render } = Effect.runSync(Scope.provide(DomHost.make(document.body).mount((e) => events.push(e)), scope))
-      ;(window as any).harness = { render: (tree: unknown) => Effect.runSync(render(tree as any)), events }
+      ;(window as any).harness = { render: (tree: unknown) => Effect.runSync(render(tree as any, { processed: events.length })), events }
     `)
     const built = await Bun.build({ entrypoints: [entry], target: "browser" })
     if (!built.success) throw new Error(built.logs.join("\n"))

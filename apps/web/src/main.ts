@@ -1,10 +1,11 @@
 /**
- * The web shell: reads the config serve.ts injected, mounts the DOM host on the page and runs the
- * root component. The token in the config is always the literal "proxy": serve.ts adds the real
+ * The web shell: reads the config serve.ts injected, mounts the DOM host on the page and runs
+ * ui-app's Shell over the board as the owner. The token in the config is always the literal "proxy": serve.ts adds the real
  * one to every /board/* request, so the page never holds it.
  */
 import { Effect } from "effect"
-import { Demo, Program } from "@agent-board/ui-runtime"
+import { Program } from "@agent-board/ui-runtime"
+import { appLayer, Shell } from "@agent-board/ui-app"
 import * as DomHost from "./DomHost.ts"
 
 /** What serve.ts injects as `window.__AGENT_BOARD__` (contract D's UiConfig). */
@@ -24,7 +25,4 @@ declare global {
 const config: WebConfig = window.__AGENT_BOARD__ ?? { boardUrl: "/board", token: "proxy", machine: "web", projects: [] }
 const host = DomHost.make(document.body)
 
-// ui-app switch: when @agent-board/ui-app lands, import { Shell, appLayer } from it and replace the next line with
-//   Program.run(Shell, host).pipe(Effect.provide(appLayer(config)), Effect.scoped, Effect.runFork)
-void config
-Program.run(Demo, host).pipe(Effect.scoped, Effect.runFork)
+Program.run(Shell, host).pipe(Effect.provide(appLayer(config)), Effect.scoped, Effect.runFork)
