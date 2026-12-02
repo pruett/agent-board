@@ -41,8 +41,8 @@ export const Where = Component.make({
       .filter((root) => Option.contains(root.task.parent, props.request))
     const now = whereNow(roots)
     return now
-      ? h.text({ key: "where", role: "muted", testId: `where-${props.request}` }, `→ ${props.project} · ${now.for} ${now.state}`)
-      : h.stack({ key: "nowhere" }, [])
+      ? h.text({ key: `where-${props.project}`, role: "muted", testId: `where-${props.request}` }, `→ ${props.project} · ${now.for} ${now.state}`)
+      : h.stack({ key: `where-${props.project}` }, [])
   },
 })
 

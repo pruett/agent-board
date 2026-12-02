@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { TaskId } from "@agent-board/protocol"
-import { Shell } from "@agent-board/ui-app"
+import { Shell, ShellParts } from "@agent-board/ui-app"
 import { type Node, Play } from "@agent-board/ui-runtime"
 import { Effect } from "effect"
 import { change, makeFake, task } from "./support/fake-protocol.ts"
@@ -72,7 +72,7 @@ test("Shell over the fake: the three inbox places, the tree, answering, requesti
 
     // The board's event arrives; the ask is gone from Needs me with no other action.
     fake.push(change("main", "3"))
-    yield* play.settle
+    yield* play.adjust(ShellParts.quiet)
     expect(has(play.find("needs-me"), "task-3")).toBe(false)
     expect(play.text("needs-me-title")).toBe("Needs me (0)")
 
@@ -86,7 +86,7 @@ test("Shell over the fake: the three inbox places, the tree, answering, requesti
     // When the open request closes on the board, it moves to Finished.
     fake.update("1", { state: "completed" })
     fake.push(change("main", "1"))
-    yield* play.settle
+    yield* play.adjust(ShellParts.quiet)
     expect(has(play.find("finished"), "task-1")).toBe(true)
     expect(has(play.find("running"), "task-1")).toBe(false)
 
@@ -95,7 +95,7 @@ test("Shell over the fake: the three inbox places, the tree, answering, requesti
     expect(has(play.find("tree-p"), "task-6")).toBe(false)
     fake.seed({ tasks: [task({ id: "6", kind: "assign", for: "implementer", from: "lead", brief: "Write the retry", project: "p", parent: "2" })] })
     fake.push(change("p/p/work", "6"))
-    yield* play.settle
+    yield* play.adjust(ShellParts.quiet)
     expect(has(play.find("tree-p"), "task-6")).toBe(true)
   }))))
 
@@ -116,6 +116,6 @@ test("a project the live feed names joins the sidebar", () =>
     const play = yield* Play.make(Shell, fake.layer)
     expect(play.find("project-q")).toBeUndefined()
     fake.push(change("p/q", "9"))
-    yield* play.settle
+    yield* play.adjust(ShellParts.quiet)
     expect(play.find("project-q")).toBeDefined()
   }))))
