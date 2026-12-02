@@ -1,10 +1,22 @@
-/** The read-only verbs over the board: inbox, tree, thread. */
-import { Effect, Layer, Option } from "effect"
+/** The read-only verbs over the board: inbox, tree, thread, requests, watch. */
+import { Duration, Effect, Layer, Option, Schedule, Stream } from "effect"
 import { Board, type TaskId } from "./Board.ts"
+import type { BoardError } from "./errors.ts"
 import { Caller } from "./Caller.ts"
-import { projectChannel, workChannel } from "./chain.ts"
+import { mainChannel, projectChannel, workChannel } from "./chain.ts"
 import { label, protocolTasks, readyFor, toTask } from "./internal.ts"
-import { Read, Task, type TaskTree, Thread, ThreadMessage } from "./Read.ts"
+import { BoardChange, Read, Task, type TaskTree, Thread, ThreadMessage } from "./Read.ts"
+
+/** How long one poll of the feed waits for an event; VB answers by 25 s at most. */
+const POLL = Duration.seconds(25)
+
+/** Between failed polls: 0.5 s, doubling, never more than 30 s, for as long as it takes. */
+const RECONNECT = Schedule.min([Schedule.exponential(Duration.millis(500)), Schedule.spaced(Duration.seconds(30))])
+
+/** A failure worth polling again after: no answer, or the board's own trouble (5xx), not a refusal. */
+const transient = (e: BoardError) => e.status === undefined || e.status >= 500
+
+const closed = new Set(["completed", "failed", "canceled"])
 
 /** Read over Board, for the Caller. */
 export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
@@ -67,6 +79,38 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
       return new Thread({ task: new Task({ ...task, result }), messages })
     })
 
-    return Read.of({ inbox, tree, thread })
+    /**
+     * The owner's requests, newest first: every open one, and each closed one whose thread was last
+     * active (its result reply, as a rule) within `days`.
+     */
+    const requests = Effect.fn("Read.requests")(function*(days = 7) {
+      if (caller.role !== "owner") return []
+      const byKind = { [label.kind]: "request" }
+      const [tasks, threads] = yield* Effect.all([
+        board.listTasks(mainChannel, { state: "all", labels: byKind }),
+        board.threads(mainChannel, byKind),
+      ])
+      const lastAt = new Map(threads.map((t) => [t.root.id, Option.getOrElse(t.last, () => t.root).at.epochMilliseconds]))
+      const since = Date.now() - Duration.toMillis(Duration.days(days))
+      const recent = tasks
+        .filter((t) => !closed.has(t.state) || (lastAt.get(t.id) ?? t.createdAt.epochMilliseconds) >= since)
+        .sort((a, b) => b.createdAt.epochMilliseconds - a.createdAt.epochMilliseconds || Number(b.id) - Number(a.id))
+      return yield* protocolTasks("requests", recent)
+    })
+
+    /** The feed from now on, one long poll after another, each from the cursor the last one ended at. */
+    const watch = () =>
+      Stream.paginate(Option.none<string>(), (after) =>
+        board.events(after, POLL).pipe(
+          Effect.retry({ schedule: RECONNECT, while: transient }),
+          Effect.map(({ events, cursor }) =>
+            [
+              events.map((e) => new BoardChange({ channel: e.channel, task: e.task, at: e.at })),
+              Option.some(Option.some(cursor)),
+            ] as const
+          ),
+        ))
+
+    return Read.of({ inbox, tree, thread, requests, watch })
   }),
 )

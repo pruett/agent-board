@@ -76,6 +76,16 @@ export class BoardClaim extends Schema.Class<BoardClaim>("@agent-board/protocol/
   lease: Schema.String,
 }) {}
 
+/** One event on the board's feed: what happened, in which channel, to which task, and when. */
+export class BoardEvent extends Schema.Class<BoardEvent>("@agent-board/protocol/BoardEvent")({
+  /** VB's event type: `message.posted`, `task.claimed`, `labels.changed`, … */
+  type: Schema.String,
+  channel: Schema.String,
+  /** The task the event concerns: the task itself, or the task whose thread a reply is in. */
+  task: Schema.Option(TaskId),
+  at: Schema.DateTimeUtc,
+}) {}
+
 /** What to make a task from. */
 export interface CreateTask {
   readonly channel: string
@@ -145,6 +155,14 @@ export class Board extends Context.Service<Board, {
   threads(channel: string, labels?: Labels): Effect.Effect<ReadonlyArray<ThreadSummary>, BoardError>
   /** A thread by its root. */
   thread(root: MessageId): Effect.Effect<BoardThread, BoardError>
+  /**
+   * The board's feed of events the caller may see, after `after` (from now when none), waiting up
+   * to `wait` for the first; `cursor` is where to read on from, as the next call's `after`.
+   */
+  events(
+    after: Option.Option<string>,
+    wait: Duration.Duration,
+  ): Effect.Effect<{ readonly events: ReadonlyArray<BoardEvent>; readonly cursor: string }, BoardError>
 }>()("@agent-board/protocol/Board") {
   /** The board at `url`, called with `token`, over whichever HttpClient is provided. */
   static readonly layer = (config: BoardConfig): Layer.Layer<Board, never, HttpClient.HttpClient> =>
@@ -199,6 +217,15 @@ const ThreadPage = Schema.Struct({
   older: Schema.optionalKey(Schema.NullOr(Schema.String)),
 })
 const WireThread = Schema.Struct({ message: WireMessage, replies: Schema.Array(WireMessage) })
+/** A page of the feed. Each event has its own cursor too; the page's is where the next read starts. */
+const EventPage = Schema.Struct({
+  events: Schema.Array(Schema.Struct({
+    type: Schema.String,
+    createdAt: Schema.String,
+    message: Schema.optionalKey(WireMessage),
+  })),
+  cursor: Schema.String,
+})
 
 /** The VB codes that mean "this task can't be claimed now", which a claim of the next one skips. */
 const unclaimable = new Set(["task_claimed", "task_waiting", "task_blocked", "task_finished", "task_assigned", "not_a_task"])
@@ -228,10 +255,21 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     request: HttpClientRequest.HttpClientRequest,
   ): Effect.Effect<S["Type"], BoardError, S["DecodingServices"]> =>
     client.execute(request).pipe(
-      Effect.flatMap((response: HttpClientResponse.HttpClientResponse) =>
-        response.json.pipe(Effect.map((body) => ({ status: response.status, body })))
-      ),
       Effect.mapError((cause) => new BoardError({ operation, reason: cause.message, cause })),
+      Effect.flatMap((response: HttpClientResponse.HttpClientResponse) =>
+        response.json.pipe(
+          Effect.map((body) => ({ status: response.status, body })),
+          // A body that isn't JSON still has a status, which is what tells a refusal from trouble.
+          Effect.mapError((cause) =>
+            new BoardError({
+              operation,
+              reason: response.status >= 400 ? `HTTP ${response.status}` : cause.message,
+              status: response.status,
+              cause,
+            })
+          ),
+        )
+      ),
       Effect.flatMap(({ status, body }) => {
         if (status >= 400) {
           return Schema.decodeUnknownEffect(WireError)(body).pipe(
@@ -509,6 +547,24 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     }
   })
 
+  const events = Effect.fn("Board.events")(function*(after: Option.Option<string>, wait: Duration.Duration) {
+    const params: Array<readonly [string, string]> = [["wait", String(Math.ceil(Duration.toSeconds(wait)))]]
+    if (Option.isSome(after)) params.push(["after", after.value])
+    const page = yield* call("events", EventPage, get("/events", params))
+    // Events about no message (a grant, a channel) name no channel or task; the protocol has no use for them.
+    const found = page.events.flatMap((e) => {
+      const m = e.message
+      if (m === undefined) return []
+      const task = m.task !== undefined
+        ? Option.some(TaskId.make(String(m.id)))
+        : m.re !== null
+        ? Option.some(TaskId.make(String(m.re)))
+        : Option.none()
+      return [new BoardEvent({ type: e.type, channel: m.channel, task, at: DateTime.makeUnsafe(e.createdAt) })]
+    })
+    return { events: found, cursor: page.cursor }
+  })
+
   return Board.of({
     createTask,
     task: (id) => task(id).pipe(Effect.withSpan("Board.task")),
@@ -530,5 +586,6 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     listTasks,
     threads,
     thread,
+    events,
   })
 })
