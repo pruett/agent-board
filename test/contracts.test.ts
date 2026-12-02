@@ -115,6 +115,7 @@ const boardStub = Layer.effect(
       removeLabels: (m, keys) =>
         update(m, (t) => new BoardTask({ ...t, labels: Object.fromEntries(Object.entries(t.labels).filter(([k]) => !keys.includes(k))) })),
       react: () => Effect.void,
+      createChannel: () => Effect.void,
       listTasks: (channel, filter) =>
         Ref.get(tasks).pipe(
           Effect.map((all) =>

@@ -155,6 +155,8 @@ export class Board extends Context.Service<Board, {
   addLabels(message: MessageId, labels: Labels): Effect.Effect<void, BoardError>
   /** Remove these labels from a message, keeping its others. */
   removeLabels(message: MessageId, keys: ReadonlyArray<string>): Effect.Effect<void, BoardError>
+  /** Make a channel before anything is posted to it; one that exists stays as it is. */
+  createChannel(path: string): Effect.Effect<void, BoardError>
   /** React to a message with an emoji, by name (`eyes`); reacting again with the same one changes nothing. */
   react(message: MessageId, emoji: string): Effect.Effect<void, BoardError>
   /** The tasks in a channel matching the filter, oldest first. */
@@ -539,6 +541,10 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     yield* call("removeLabels", Schema.Unknown, post(`/messages/${at(message)}/labels`, { unset: keys }))
   })
 
+  const createChannel = Effect.fn("Board.createChannel")(function*(path: string) {
+    yield* call("createChannel", Schema.Unknown, post("/channels", { path }))
+  })
+
   const react = Effect.fn("Board.react")(function*(message: MessageId, emoji: string) {
     yield* call("react", Schema.Unknown, post(`/messages/${at(message)}/reactions`, { emoji }))
   })
@@ -604,6 +610,7 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     setLabels,
     addLabels,
     removeLabels,
+    createChannel,
     react,
     listTasks,
     threads,

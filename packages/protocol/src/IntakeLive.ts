@@ -118,6 +118,10 @@ export const IntakeLive: Layer.Layer<Intake, never, Board> = Layer.effect(
       )
 
     const run = Effect.gen(function*() {
+      // Every board has main, where the owner talks, and the orchestrator's channel, even before anyone posts.
+      yield* Effect.forEach([mainChannel, orchestratorChannel], (c) => board.createChannel(c), { discard: true }).pipe(
+        Effect.retry(backoff),
+      )
       // Where the feed stands now, then everything already in main, then whatever comes after.
       const start = yield* board.events(Option.none(), Duration.zero).pipe(Effect.retry(backoff))
       yield* sweep().pipe(Effect.retry(backoff))

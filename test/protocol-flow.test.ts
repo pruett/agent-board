@@ -199,6 +199,10 @@ describe("the owner's thread in main", () => {
     await talk("orchestrator", TaskId.make(next), (t) => t.done("done twice"))
   })
 
+  test("the orchestrator may make main and its own channel before anyone posts, as its runner does at start", async () => {
+    await as("orchestrator", Board.use((b) => Effect.all([b.createChannel("main"), b.createChannel("orchestrator"), b.createChannel("main")])))
+  })
+
   test("a request from before threads (a task in main itself) is left alone", async () => {
     const old = await as("owner", Board.use((b) =>
       b.createTask({ channel: "main", text: "old request", labels: { "ab.for": "orchestrator", "ab.from": "owner", "ab.kind": "request" } })
