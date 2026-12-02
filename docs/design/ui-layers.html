@@ -67,7 +67,7 @@ pre.code .add { color: var(--add); } pre.code .del { color: var(--del); } pre.co
 
 <main>
 <header>
-  <span class="eyebrow">Architecture · agreed 2026-12-01 · no code yet</span>
+  <span class="eyebrow">Architecture · agreed 2026-12-01 · built 2026-12-02 · matches the code on main</span>
   <h1>Agent Board UI Layers</h1>
   <p class="lede">One UI core, written as Effect UI lays it out: components that are small Elm programs, effects as values, data in queries, shared state in providers, and a host that draws. The web page and the Mac app are two hosts on the same core.</p>
   <p class="sub"><b>Agent Board</b> is our project. <b>Board (VB)</b> is Vercel's package it runs on. The UI is a <b>surface</b> in <a href="board-layers.html">board-layers.html</a>: it reads and writes only through <code>packages/protocol</code>.</p>
@@ -96,14 +96,14 @@ pre.code .add { color: var(--add); } pre.code .del { color: var(--del); } pre.co
     <tr><th>Article's layer</th><th>Owns</th><th>In Agent Board</th><th>Package</th></tr>
     <tr><td><b>Component</b><br><span class="sub">Model · Messages · init · update · subscriptions · view</span></td><td>Local state as a Schema, the messages that change it, one pure update, the view as a tree</td><td><code>Inbox</code>, <code>ProjectTree</code>, <code>TaskThread</code>, <code>Composer</code>, <code>Shell</code> (the root)</td><td><code>ui-app</code></td></tr>
     <tr><td><b>Command</b></td><td>One-shot async work that ends in a Message; never touches the Model</td><td><code>SendRequest</code>, <code>SendAnswer</code>: call <code>Talk</code>, return <code>Sent</code> or <code>SendFailed</code></td><td><code>ui-app</code></td></tr>
-    <tr><td><b>Subscription</b></td><td>A Stream that runs while the Component lists it; each value is a Message</td><td><code>Live</code>: <code>Read.watch()</code> → <code>BoardChanged</code></td><td><code>ui-app</code></td></tr>
+    <tr><td><b>Subscription</b></td><td>A Stream that runs while the Component lists it; each value is a Message</td><td><code>Live</code>: <code>Read.watch()</code> → <code>BoardChanged({ changes })</code>; changes that arrive together travel as one message, and Shell holds a burst for 150 ms (<code>Wait</code>, overlap <code>switch</code>) so it costs one refetch</td><td><code>ui-app</code></td></tr>
     <tr><td><b>Query</b></td><td>Fetched data with its loading, error and stale state, outside the Model</td><td><code>InboxQuery</code>, <code>RequestsQuery</code>, <code>TreeQuery(project)</code>, <code>ThreadQuery(id)</code> over <code>Read</code>; invalidated by <code>BoardChanged</code></td><td><code>ui-app</code></td></tr>
-    <tr><td><b>Provider</b></td><td>A Component whose Model a whole subtree can read and message</td><td><code>Session</code>: who I am (owner), the projects, what is selected (project, task)</td><td><code>ui-app</code></td></tr>
+    <tr><td><b>Provider</b></td><td>A Component whose Model a whole subtree can read and message</td><td><code>Session</code>: the projects, the open project, the selected task. It wraps <code>Workspace</code> (the layout) and takes it as a prop, because a Provider's own parent (<code>Shell</code>) cannot message it</td><td><code>ui-app</code></td></tr>
     <tr><td><b>Services</b> (Effect Layers)</td><td>What components and commands depend on, provided per subtree</td><td><code>Read</code>, <code>Talk</code>, <code>Caller</code> from <code>protocol</code>; <code>UiConfig</code> from the shell</td><td><code>protocol</code>, <code>ui-app</code></td></tr>
     <tr><td><b>Host</b></td><td>Draws the tree, reports events, owns the platform</td><td><code>DomHost</code> (browser), <code>PipeHost</code> + the Swift app (Mac), <code>TestHost</code> (in-memory tree)</td><td><code>apps/web</code>, <code>apps/macos</code>, <code>ui-runtime</code></td></tr>
     <tr><td><b>Router</b></td><td>Typed location ↔ Model</td><td>Not a layer in v1: selection lives in <code>Session</code>. The web host mirrors it to the URL hash; the Mac app ignores it.</td><td>—</td></tr>
     <tr><td><b>DevTools</b></td><td>Observes messages and commands</td><td>Not in v1. The runtime exposes <code>Program.trace</code>, a Stream of every Message and Command, which a later inspector reads.</td><td><code>ui-runtime</code></td></tr>
-    <tr><td><b>Tests</b> (Story · Scene · Play)</td><td>Story: update and commands with no view. Scene/Play: a flow on the test host, no browser.</td><td><code>Story.make(Component)</code> for every component; <code>Play.make(Shell)</code> on <code>TestHost</code> with a fake <code>Read</code>/<code>Talk</code>; one browser check and one Mac check against a local board</td><td><code>ui-runtime</code>, <code>ui-app</code>, <code>apps/*</code></td></tr>
+    <tr><td><b>Tests</b> (Story · Scene · Play)</td><td>Story: update and commands with no view. Scene/Play: a flow on the test host, no browser.</td><td><code>Story.make(Component)</code> for every component; <code>Play.make(Shell)</code> on <code>TestHost</code> with a fake <code>Read</code>/<code>Talk</code> (<code>test/support/fake-protocol.ts</code>); <code>test/web.check.test.ts</code> in Chromium and <code>test/macos.check.test.ts</code> through the Mac app's driver, both against a board the test starts</td><td><code>ui-runtime</code>, <code>ui-app</code>, <code>apps/*</code></td></tr>
   </table></div>
 </section>
 
@@ -151,12 +151,12 @@ pre.code .add { color: var(--add); } pre.code .del { color: var(--del); } pre.co
 <section>
   <h2>The contracts</h2>
   <div class="cards">
-    <div class="card"><h3>A · Runtime ↔ Host</h3><p>The host mounts once and gets a <code>dispatch</code> for events. The runtime calls <code>render(tree)</code> after every update with the whole tree; the host diffs against what it drew. Events name a handler id the tree carried.</p><span class="eg">Host.mount(dispatch) → { render(tree) } · HostEvent = { handler, payload }</span></div>
+    <div class="card"><h3>A · Runtime ↔ Host</h3><p>The host mounts once and gets a <code>dispatch</code> for events. The runtime calls <code>render(tree, { processed })</code> after every update with the whole tree; the host diffs against what it drew. <code>processed</code> counts the host's events the core has finished with: a host counts its own dispatches, and applies a field value the core set (the composer clearing after Send) only when nothing is in flight, so it never clobbers keystrokes.</p><span class="eg">Host.mount(dispatch) → { render(tree, info) } · HostEvent = { handler, payload }</span></div>
     <div class="card"><h3>The node vocabulary</h3><p>Nine node kinds, semantic not visual, so SwiftUI and the DOM can both draw them: <code>stack</code>, <code>text</code>, <code>button</code>, <code>field</code>, <code>list</code>, <code>row</code>, <code>badge</code>, <code>split</code>, <code>empty</code>. Every node has <code>key</code> and may have <code>testId</code>.</p><span class="eg">h.stack({ gap: 8 }, [h.text({ role: "title" }, "Needs me"), …])</span></div>
     <div class="card"><h3>B · Component ↔ Runtime</h3><p>A Component is a record of five functions and two schemas. The runtime owns the loop: deliver Message, run update, start and stop Subscriptions, run Commands with <code>switch</code> or <code>concurrent</code>, re-render.</p><span class="eg">Component.make({ Model, Message, init, update, subscriptions, view })</span></div>
     <div class="card"><h3>C · App ↔ Protocol</h3><p>Only <code>ui-app</code> imports <code>@agent-board/protocol</code>. It uses <code>Read</code> (all five), <code>Talk.request</code>, <code>Talk.answer</code>, <code>Caller</code>. Never <code>Board</code>, never <code>Entries</code> in v1, never a channel name.</p><span class="eg">grep -rn "@agent-board/protocol" apps/ → nothing</span></div>
     <div class="card"><h3>D · Shell ↔ Core</h3><p>Each app has a shell: ten lines that build <code>UiConfig</code> and the protocol layer, pick a host, and start <code>Program.run(Shell)</code>. The shell is the only code that knows where the token comes from.</p><span class="eg">UiConfig = { boardUrl, token, machine, projects }</span></div>
-    <div class="card"><h3>E · Mac app ↔ Sidecar</h3><p>JSON lines. Core → app: <code>render</code> (the tree), <code>title</code>. App → core: <code>event</code> (handler, payload), <code>stop</code>. With <code>--driver &lt;port&gt;</code> the app also accepts <code>tap</code>, <code>type</code>, <code>dump</code>, <code>screenshot</code> on a local TCP port, for the scripted check.</p><span class="eg">{"t":"event","handler":"h12","payload":{"value":"yes"}}</span></div>
+    <div class="card"><h3>E · Mac app ↔ Sidecar</h3><p>JSON lines. Core → app: <code>render</code> (the tree and <code>processed</code>), <code>title</code>. App → core: <code>config</code> once, <code>event</code> (handler, payload), <code>stop</code>. With <code>--driver &lt;port&gt;</code> the app also accepts <code>dump</code>, <code>tap</code>, <code>type</code>, <code>keys</code> (real key events), <code>screenshot</code>, <code>quit</code> on 127.0.0.1, for the scripted check. No diagnostic ever echoes a line of stdin, so a malformed config line cannot leak the token.</p><span class="eg">{"t":"event","handler":"h12","payload":{"value":"yes"}}</span></div>
   </div>
 </section>
 
@@ -208,11 +208,11 @@ Click a project: ProjectTree in the middle pane. Click any task: TaskThread on t
   <h2>Testing, per layer</h2>
   <div class="scroll"><table>
     <tr><th>Layer</th><th>Test</th><th>Needs</th></tr>
-    <tr><td>Runtime</td><td><code>Story</code>: send Messages, assert the Model and the Commands issued; <code>Play</code>: a flow on <code>TestHost</code></td><td>nothing: <code>bun test packages/ui-runtime</code></td></tr>
-    <tr><td>App components</td><td>Every component has a Story test; <code>Shell</code> has a Play test against a fake <code>Read</code>/<code>Talk</code> layer (in-memory tasks, a <code>watch</code> the test pushes to)</td><td>no renderer, no board: <code>bun test packages/ui-app</code></td></tr>
-    <tr><td>Protocol additions</td><td><code>requests</code> and <code>watch</code> against the in-process VB board from <code>test/support/protocol-board.ts</code></td><td><code>bun test test/protocol-watch.test.ts</code></td></tr>
-    <tr><td>Web</td><td>Start the in-process board on a port, start <code>serve.ts</code> against it, seed a request, an ask for the owner and a completed task, open the page in Chromium, assert the three places, answer the ask, run <code>agent-board request</code> with a temp config, see it appear</td><td>Playwright's Chromium, a dev dependency of <code>apps/web</code></td></tr>
-    <tr><td>Mac</td><td>The same scenario through <code>--driver</code>: <code>dump</code> the tree, <code>tap</code>/<code>type</code> on <code>testId</code>s, <code>screenshot</code> to <code>apps/macos/check/*.png</code></td><td><code>swift build</code>; a windowed session for the screenshot</td></tr>
+    <tr><td>Runtime</td><td><code>Story</code>: send Messages, assert the Model and the Commands issued; <code>Play</code>: a flow on <code>TestHost</code>. <code>test/ui-runtime-*.test.ts</code></td><td>nothing: <code>bun test ui-runtime</code></td></tr>
+    <tr><td>App components</td><td>Every component has a Story test; <code>Shell</code> has a Play test against a fake <code>Read</code>/<code>Talk</code> layer (in-memory tasks, a <code>watch</code> the test pushes to)</td><td>no renderer, no board: <code>bun test ui-app</code> (<code>test/ui-app-*.test.ts</code>)</td></tr>
+    <tr><td>Protocol additions</td><td><code>requests</code> and <code>watch</code> against the in-process VB board from <code>test/support/protocol-board.ts</code></td><td><code>bun test protocol-watch</code></td></tr>
+    <tr><td>Web</td><td>Start the in-process board on a port, start <code>serve.ts</code> against it, seed a request, an ask for the owner and a completed task, open the page in Chromium, assert the three places, answer the ask, run <code>agent-board request</code> with a temp config, see it appear</td><td>Playwright's Chromium, a dev dependency of <code>apps/web</code>; the check skips with a message when it is missing. <code>test/web.check.test.ts</code>, screenshot in <code>apps/web/check/</code></td></tr>
+    <tr><td>Mac</td><td>The same scenario through <code>--driver</code>: <code>dump</code> the tree, <code>tap</code>/<code>type</code> on <code>testId</code>s, <code>screenshot</code> to <code>apps/macos/check/*.png</code></td><td><code>sh apps/macos/build.sh</code> (Bun and Swift only, 11 s); the screenshot is the app's own window image, so no screen-recording permission. <code>test/macos.check.test.ts</code>, screenshots in <code>apps/macos/check/</code></td></tr>
   </table></div>
 </section>
 
@@ -223,6 +223,9 @@ Click a project: ProjectTree in the middle pane. Click any task: TaskThread on t
     <li><b>Full tree per render</b><span>The runtime hands the host the whole tree each time. Our trees are a few hundred nodes; diffing is the host's job (the DOM host keys by <code>key</code>, SwiftUI diffs <code>ForEach</code> by id). No virtual DOM in the core.</span></li>
     <li><b>One Program per window</b><span>The root <code>Shell</code> component owns the layout; <code>Session</code> is a Provider inside it.</span></li>
     <li><b>Queries refetch on change, nothing else</b><span>No timers, no refetch-on-focus in v1. <code>watch</code> is the only trigger, plus the Commands that know they changed something (<code>SendAnswer</code> invalidates the thread and the inbox).</span></li>
+    <li><b>Hosts count their dispatches</b><span>Found by a checker: a host alone cannot tell "the core set this value" from "this render is stale, the user typed more". So every render carries <code>processed</code>, and a host applies a core-set field value only when <code>processed ≥ dispatched</code>.</span></li>
+    <li><b>Tests live in <code>test/</code></b><span>The repo's <code>bunfig.toml</code> roots <code>bun test</code> at <code>test/</code>; package tests are named by package there (<code>ui-runtime-*</code>, <code>ui-app-*</code>), so one <code>bun test</code> runs everything.</span></li>
+    <li><b>Checker tests stay</b><span>Each chunk was attacked by a Codex checker; every demonstrated defect was fixed and the checker's file kept as a regression test (<code>*-check.test.ts</code>).</span></li>
     <li><b>No worker route in v1</b><span>The web app is served locally by <code>serve.ts</code>. Serving it from <code>worker/</code> is a later change and the only existing code the UI may touch.</span></li>
     <li><b>Left out</b><span>Settings, notes and role editing (<code>Entries</code>); assign, done, fail, cancel; a router; devtools; Keychain.</span></li>
   </ul>
@@ -240,7 +243,7 @@ Click a project: ProjectTree in the middle pane. Click any task: TaskThread on t
     <li><b>Program.run(Shell)</b><span>The runtime calls <code>Shell.init</code>, mounts the host, subscribes <code>Live</code>, and starts the queries <code>Shell.view</code> asks for: <code>inbox</code>, <code>requests</code>, <code>tree(p)</code> for each project in config.</span></li>
     <li><b>Queries run</b><span>Each calls <code>Read</code>; the protocol turns it into VB HTTP calls. Results land as <code>AsyncResult</code>s the view reads; the Model never holds them.</span></li>
     <li><b>view</b><span><code>Inbox.view(h, model)</code> builds a <code>split</code> of <code>list</code>s: asks from <code>inbox</code>, open requests from <code>requests</code> joined to their project's tree root, closed requests last.</span></li>
-    <li><b>render</b><span>The runtime hands the tree to the host. DomHost patches the page. PipeHost writes one JSON line; the Swift app decodes it into a value tree and SwiftUI redraws.</span></li>
+    <li><b>render</b><span>The runtime hands the tree and <code>processed</code> to the host. DomHost patches the page by key. PipeHost writes one JSON line; the Swift app decodes it into a value tree and SwiftUI redraws by key.</span></li>
     <li><b>Event</b><span>The owner clicks an ask. The host sends <code>{ handler: "h7" }</code>; the runtime maps it to <code>Select({ task })</code>, a Message of <code>Session</code>; <code>Session.update</code> sets the selection; <code>TaskThread</code> reads it and its <code>thread(id)</code> query starts.</span></li>
     <li><b>Answer</b><span>Typing fills <code>Composer</code>'s Model through <code>Typed</code>; Send runs the <code>SendAnswer</code> Command, which calls <code>Talk.answer</code> and returns <code>Sent</code>. The board makes the asker's task ready; its event reaches <code>watch</code>; <code>BoardChanged</code> refetches inbox and thread; the ask leaves "Needs me".</span></li>
   </ol>
@@ -283,48 +286,53 @@ sequenceDiagram
   <div class="scroll"><pre class="code">
   packages/
     protocol/
-      src/Board.ts            <span class="c">+ events(after, wait): the one new seam op, over GET /events</span>
-      src/Read.ts             <span class="c">+ requests(), + watch(), + BoardChange</span>
-      src/ReadLive.ts         <span class="c">+ their implementations</span>
-<span class="add">+   ui-runtime/               </span><span class="c">@agent-board/ui-runtime · depends on effect only · browser-safe</span>
-<span class="add">+     src/Node.ts             </span><span class="c">the node vocabulary and the h builder</span>
-<span class="add">+     src/Component.ts        </span><span class="c">Component.make, Model/Message schemas, update helpers ($.evolve, $.run)</span>
-<span class="add">+     src/Command.ts          </span><span class="c">Command.make, overlap: switch | concurrent | queue</span>
+      src/Board.ts            <span class="c">+ events(after, wait) and BoardEvent: the one new seam op, over GET /events</span>
+      src/Read.ts             <span class="c">+ requests(days), + watch(), + BoardChange</span>
+      src/ReadLive.ts         <span class="c">+ their implementations (watch retries 5xx and no-answer with backoff; a 4xx fails it)</span>
+<span class="add">+   ui-runtime/               </span><span class="c">@agent-board/ui-runtime · depends on effect only · browser-safe · 945 lines</span>
+<span class="add">+     src/Node.ts             </span><span class="c">the node vocabulary and the H builder (h is the view's argument)</span>
+<span class="add">+     src/Message.ts          </span><span class="c">Message.make({...}): tagged constructors from Schemas</span>
+<span class="add">+     src/Component.ts        </span><span class="c">Component.make, Update ctx (evolve, run, send, invalidate), Next</span>
+<span class="add">+     src/Command.ts          </span><span class="c">Command.make(name, { overlap: switch | concurrent | queue }, body)</span>
 <span class="add">+     src/Subscription.ts     </span><span class="c">Subscription.make(key, Stream)</span>
-<span class="add">+     src/Query.ts            </span><span class="c">Query.make(args, run), cache by args, AsyncResult, invalidate</span>
-<span class="add">+     src/Provider.ts         </span><span class="c">shares/reads/receives, $.send(Provider, msg)</span>
-<span class="add">+     src/Host.ts             </span><span class="c">contract A: Host, HostEvent</span>
-<span class="add">+     src/Program.ts          </span><span class="c">the loop: mailbox, update, subscriptions, commands, queries, render, trace</span>
-<span class="add">+     src/TestHost.ts         </span><span class="c">in-memory tree, find by testId, tap, type</span>
-<span class="add">+     src/Story.ts            </span><span class="c">Story.make: given, send, expectCommand, resolve</span>
-<span class="add">+     src/Play.ts             </span><span class="c">Play.make: a flow on TestHost</span>
+<span class="add">+     src/Query.ts            </span><span class="c">Query.make(key, { args, run, staleTime }), AsyncResult, invalidate (one follow-up run when in flight)</span>
+<span class="add">+     src/Provider.ts         </span><span class="c">a Component with shares; reads in children; ctx.send(Provider, msg)</span>
+<span class="add">+     src/Host.ts             </span><span class="c">contract A: Host, HostEvent, RenderInfo { processed }</span>
+<span class="add">+     src/Program.ts          </span><span class="c">the loop: mailbox, update, subscriptions, commands, queries, render, trace; everything forked in its Scope</span>
+<span class="add">+     src/TestHost.ts         </span><span class="c">in-memory tree, find/tap/type/submit by testId, info()</span>
+<span class="add">+     src/Story.ts  Play.ts   </span><span class="c">Story: given, send, expectCommand, resolve · Play: a flow on TestHost with TestClock</span>
 <span class="add">+     src/Demo.ts             </span><span class="c">a counter + list, so a host can prove itself before ui-app exists</span>
-<span class="add">+     test/*.test.ts</span>
 <span class="add">+   ui-app/                   </span><span class="c">@agent-board/ui-app · the UI core · depends on ui-runtime, protocol, effect</span>
 <span class="add">+     src/UiConfig.ts         </span><span class="c">contract D</span>
-<span class="add">+     src/Session.ts          </span><span class="c">Provider: who, projects, selection</span>
-<span class="add">+     src/queries.ts          </span><span class="c">InboxQuery, RequestsQuery, TreeQuery, ThreadQuery</span>
-<span class="add">+     src/commands.ts         </span><span class="c">SendRequest, SendAnswer</span>
-<span class="add">+     src/Live.ts             </span><span class="c">the watch subscription</span>
-<span class="add">+     src/Inbox.ts  ProjectTree.ts  TaskThread.ts  Composer.ts  Shell.ts</span>
-<span class="add">+     src/layer.ts            </span><span class="c">appLayer(config): protocolLayer + UiConfig, for any shell</span>
-<span class="add">+     src/index.ts</span>
-<span class="add">+     test/fake-protocol.ts   </span><span class="c">in-memory Read and Talk, with a watch the test pushes to</span>
-<span class="add">+     test/*.test.ts          </span><span class="c">Story per component, Play on Shell</span>
+<span class="add">+     src/layer.ts            </span><span class="c">appLayer(config): protocolLayer as the owner + UiConfig; coreLayer = what Shell needs</span>
+<span class="add">+     src/Session.ts          </span><span class="c">Provider: projects, open project, selected task; wraps Workspace</span>
+<span class="add">+     src/queries.ts          </span><span class="c">InboxQuery, RequestsQuery, TreeQuery(project), ThreadQuery(id); staleTime 2 s</span>
+<span class="add">+     src/commands.ts         </span><span class="c">SendRequest, SendAnswer → RequestSent | AnswerSent | SendFailed(reason)</span>
+<span class="add">+     src/Live.ts             </span><span class="c">the watch subscription → BoardChanged({ changes }); LiveFailed when watch refuses</span>
+<span class="add">+     src/Shell.ts            </span><span class="c">root: request Composer, Live, the 150 ms quiet window, Workspace (sidebar · main · detail)</span>
+<span class="add">+     src/Inbox.ts            </span><span class="c">Needs me · Running (with a Where child per request and project) · Finished</span>
+<span class="add">+     src/ProjectTree.ts  TaskThread.ts  Composer.ts  parts.ts  author.ts</span>
 <span class="add">+ apps/</span>
 <span class="add">+   web/                      </span><span class="c">@agent-board/web</span>
-<span class="add">+     src/DomHost.ts          </span><span class="c">contract A on the DOM</span>
-<span class="add">+     src/main.ts             </span><span class="c">the shell: config, appLayer, DomHost, Program.run(Shell)</span>
+<span class="add">+     src/DomHost.ts          </span><span class="c">contract A on the DOM: keyed patching, field values applied only when processed ≥ dispatched</span>
+<span class="add">+     src/main.ts             </span><span class="c">the shell: config from window.__AGENT_BOARD__, appLayer, DomHost, Program.run(Shell)</span>
 <span class="add">+     src/index.html  styles.css</span>
-<span class="add">+     serve.ts                </span><span class="c">bun: build, serve dist/, proxy /board/* with the owner token</span>
-<span class="add">+     test/web.check.test.ts  </span><span class="c">the scripted check: in-process board + serve + Chromium</span>
+<span class="add">+     serve.ts                </span><span class="c">bun: build, serve, proxy /board/* with the owner token from config.json or BOARD_URL/BOARD_TOKEN</span>
+<span class="add">+     check/inbox.png         </span><span class="c">written by test/web.check.test.ts</span>
 <span class="add">+   macos/                    </span><span class="c">the Mac app</span>
-<span class="add">+     Package.swift           </span><span class="c">one executable target, SwiftUI + AppKit</span>
-<span class="add">+     Sources/AgentBoard/     </span><span class="c">App.swift, Sidecar.swift (process + JSON lines), Tree.swift (decoding), NodeView.swift (drawing), Driver.swift (--driver port)</span>
-<span class="add">+     core/main.ts            </span><span class="c">the sidecar shell: PipeHost + appLayer + Program.run(Shell)</span>
+<span class="add">+     Package.swift           </span><span class="c">one executable target, SwiftUI + AppKit, macOS 14+</span>
+<span class="add">+     Sources/AgentBoard/     </span><span class="c">App, Config (config.json), Sidecar (process + JSON lines), Tree (decoding), NodeView (drawing), Driver (--driver port)</span>
+<span class="add">+     core/main.ts            </span><span class="c">the sidecar shell: config from the first stdin line, PipeHost, appLayer, Program.run(Shell)</span>
 <span class="add">+     core/PipeHost.ts        </span><span class="c">contract A over stdin/stdout, contract E on the wire</span>
-<span class="add">+     build.sh                </span><span class="c">bun build --compile core → swift build → AgentBoard.app</span>
-<span class="add">+     check/macos.check.test.ts  </span><span class="c">the scripted check through --driver; screenshots beside it</span>
+<span class="add">+     core/demo.ts            </span><span class="c">the Demo sidecar the host check uses</span>
+<span class="add">+     build.sh                </span><span class="c">bun build --compile core → swift build → .build/AgentBoard.app</span>
+<span class="add">+     check/*.png             </span><span class="c">inbox, tree, thread, answered: written by test/macos.check.test.ts</span>
+<span class="add">+ test/</span>
+<span class="add">+   protocol-watch.test.ts  protocol-watch.check.test.ts</span>
+<span class="add">+   ui-runtime-{story,play,program,provider,query,failure,check}.test.ts</span>
+<span class="add">+   ui-app-{story,play,author,check}.test.ts   support/fake-protocol.ts</span>
+<span class="add">+   web-host.check.test.ts  web-host-check.test.ts  web.check.test.ts</span>
+<span class="add">+   macos-host.check.test.ts  macos-host-check.test.ts  macos.check.test.ts   support/ui-scenario.ts  support/ui-scenario-macos.ts</span>
   docs/design/ui-layers.html  <span class="c">this page</span>
 </pre></div>
   <div class="scroll"><table>
@@ -380,12 +388,14 @@ export type Node =
 <span class="c">// Host.ts (contract A)</span>
 export type HandlerId = string &amp; Brand.Brand&lt;"HandlerId"&gt;
 export interface HostEvent { readonly handler: HandlerId; readonly payload?: unknown }
+export interface RenderInfo { readonly processed: number }   <span class="c">// host events the loop has fully processed since mount</span>
 export interface Host {
-  readonly mount: (dispatch: (event: HostEvent) =&gt; void) =&gt; Effect.Effect&lt;{ readonly render: (tree: Node) =&gt; Effect.Effect&lt;void&gt; }, never, Scope.Scope&gt;
+  readonly mount: (dispatch: (event: HostEvent) =&gt; void) =&gt; Effect.Effect&lt;{ readonly render: (tree: Node, info: RenderInfo) =&gt; Effect.Effect&lt;void&gt; }, never, Scope.Scope&gt;
 }
 
 <span class="c">// Component.ts (contract B)</span>
 export interface Component&lt;Model, Message extends { _tag: string }, Props, R&gt; {
+  readonly name: string
   readonly Model: Schema.Schema&lt;Model&gt;
   readonly Message: Schema.Schema&lt;Message&gt;
   readonly init: (props: Props) =&gt; Model
@@ -402,12 +412,12 @@ Subscription.make(key, Stream&lt;Message, never, R&gt;)
 Query.make(name, { args: Schema, run: (args) =&gt; Effect&lt;A, E, R&gt;, staleTime?: Duration })   <span class="c">// h.queries.name: AsyncResult&lt;A, E&gt;</span>
 
 <span class="c">// Program.ts</span>
-Program.run(root: Component, host: Host): Effect&lt;never, never, R | Scope&gt;
+Program.run(root: Component, host: Host, props?): Effect&lt;never, never, Exclude&lt;R, Scope&gt;&gt;   <span class="c">// scoped inside: interrupting it ends every fiber</span>
 Program.trace: Stream&lt;{ _tag: "Message" | "Command" | "Render"; … }&gt;
 
 <span class="c">// Story.ts (tests with no view)</span>
 const s = Story.make(Composer, { task })
-s.given({ text: "yes" }).send(Composer.Message.Send()).expectCommand(SendAnswer).resolve(SendAnswer, Composer.Message.Sent())
+s.given({ text: "yes" }).send(Msg.Submit()).expectCommand(SendAnswer, ask, "yes").resolve(SendAnswer, Msg.AnswerSent())
 </pre></div>
 
   <h3>App (contract D)</h3>
@@ -429,30 +439,41 @@ Program.run(Shell, host).pipe(Effect.provide(appLayer(config)), Effect.scoped, E
   <h3>The wire (contract E)</h3>
   <div class="scroll"><pre class="code">
 <span class="c">core → app, one JSON object per line</span>
-{ "t": "render", "tree": Node }
+{ "t": "render", "tree": Node, "processed": 12 }
 { "t": "title", "text": "Agent Board · 1 needs you" }
 <span class="c">app → core</span>
 { "t": "config", "boardUrl": "...", "token": "...", "machine": "mac-1", "projects": ["suppco"] }   <span class="c">// first line, once</span>
 { "t": "event", "handler": "h12", "payload": { "value": "yes" } }
 { "t": "stop" }
 <span class="c">driver → app (only with --driver &lt;port&gt;, 127.0.0.1)</span>
-{ "t": "dump" } → { "tree": Node }      { "t": "tap", "testId": "ask-14" }      { "t": "type", "testId": "answer", "text": "pg" }
+{ "t": "dump" } → { "tree": Node }      { "t": "tap", "testId": "task-14" } → { "ok": true } (or { "ok": false, "error": "disabled" })
+{ "t": "type", "testId": "answer", "text": "pg" }      { "t": "keys", "testId": "answer", "text": "pg←" } → { "value", "caret" }      { "t": "quit" }
 { "t": "screenshot", "path": "/abs/path.png" } → { "ok": true }
 </pre></div>
 </section>
 
+<section>
+  <h2>Known limits of v1</h2>
+  <ul class="decided">
+    <li><b>Runtime gaps ui-app works around</b><span>A Provider's <code>shares</code> cannot see query results, so <code>Session</code> learns project names from a one-time discover subscription and from the channels in <code>BoardChanged</code>. A component's queries are a fixed set, so "Running" reads each request's whereabouts through a <code>Where</code> child per (request, project). The query cache is not garbage-collected.</span></li>
+    <li><b>Answering readies the asker</b><span>An ask the owner sees was passed up by the orchestrator; answering it readies the orchestrator's question task, and the lead's own task becomes ready when the orchestrator passes the answer down. That is the chain, not the UI.</span></li>
+    <li><b>Web token source</b><span><code>serve.ts</code> reads <code>config.json</code> or <code>BOARD_URL</code>/<code>BOARD_TOKEN</code>; the Mac app reads only <code>config.json</code>. Keychain, settings and role editing are not in v1.</span></li>
+  </ul>
+</section>
+
 <section id="chunks">
   <h2>Build chunks</h2>
-  <p class="sub">Disjoint paths; each in its own worktree off <code>kevinpruett/ui</code>. A chunk's checker is from another model family.</p>
+  <p class="sub">Disjoint paths; each in its own worktree off <code>kevinpruett/ui</code>, built by Opus 5.5 and attacked by a Codex (GPT-6.1 Sol) checker before merging. Every defect listed was demonstrated by a failing test that now lives in <code>test/</code>.</p>
   <div class="scroll"><table>
-    <tr><th>Wave</th><th>Chunk</th><th>Paths</th><th>Done when</th></tr>
-    <tr><td>1</td><td><code>protocol-watch</code></td><td><code>packages/protocol</code>, <code>test/protocol-watch.test.ts</code></td><td><code>Read.requests</code> and <code>Read.watch</code> pass against the in-process board</td></tr>
-    <tr><td>1</td><td><code>ui-runtime</code></td><td><code>packages/ui-runtime</code></td><td>Story and Play tests pass; <code>Demo</code> runs on <code>TestHost</code></td></tr>
-    <tr><td>2</td><td><code>ui-app</code></td><td><code>packages/ui-app</code></td><td>every component has a Story test; Shell's Play test passes on the fake protocol</td></tr>
-    <tr><td>2</td><td><code>web-host</code></td><td><code>apps/web</code></td><td><code>Demo</code> renders in Chromium through <code>DomHost</code>; <code>serve.ts</code> proxies</td></tr>
-    <tr><td>2</td><td><code>macos-host</code></td><td><code>apps/macos</code></td><td><code>Demo</code> renders in the Mac app through <code>PipeHost</code>; <code>--driver</code> taps and dumps</td></tr>
-    <tr><td>3</td><td><code>web-check</code></td><td><code>apps/web</code></td><td>the scripted acceptance check passes</td></tr>
-    <tr><td>3</td><td><code>macos-check</code></td><td><code>apps/macos</code></td><td>the same scenario through the driver, screenshots saved</td></tr>
+    <tr><th>Wave</th><th>Chunk</th><th>Paths</th><th>Result</th></tr>
+    <tr><td>1</td><td><code>protocol-watch</code></td><td><code>packages/protocol</code>, <code>test/protocol-watch*</code></td><td>done. Checker: a plain-text 4xx was retried; fixed.</td></tr>
+    <tr><td>1</td><td><code>ui-runtime</code></td><td><code>packages/ui-runtime</code>, <code>test/ui-runtime-*</code></td><td>done. Checker: an invalidate during a run was lost, a stale handler id mapped to another message, fibers outlived <code>Program.run</code>; all fixed. Then <code>processed</code> added to render.</td></tr>
+    <tr><td>2</td><td><code>ui-app</code></td><td><code>packages/ui-app</code>, <code>test/ui-app-*</code>, <code>test/support/fake-protocol.ts</code></td><td>done. Checker: bursts refetched per change, a removed task kept its stale thread, duplicate sibling keys; all fixed.</td></tr>
+    <tr><td>2</td><td><code>web-host</code></td><td><code>apps/web</code>, <code>test/web-host*</code></td><td>done. Checker: a core-set value was ignored in a focused field; fixed through <code>processed</code>.</td></tr>
+    <tr><td>2</td><td><code>macos-host</code></td><td><code>apps/macos</code>, <code>test/macos-host*</code></td><td>done. Checker: a malformed stdin line was echoed with the token, the driver tapped disabled buttons; both fixed.</td></tr>
+    <tr><td>3</td><td><code>web-check</code></td><td><code>apps/web</code>, <code>test/web.check.test.ts</code>, <code>test/support/ui-scenario.ts</code></td><td>done: the scenario passes in Chromium.</td></tr>
+    <tr><td>3</td><td><code>macos-check</code></td><td><code>apps/macos</code>, <code>test/macos.check.test.ts</code></td><td>done: the scenario passes through the driver, four screenshots.</td></tr>
+    <tr><td>4</td><td><code>ui-polish</code></td><td><code>packages/ui-app</code>, <code>apps/macos/Sources</code>, <code>apps/web/src/styles.css</code></td><td>author names as role · machine, message blocks, Mac sections sized to content.</td></tr>
   </table></div>
 </section>
 </main>
