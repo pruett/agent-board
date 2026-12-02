@@ -1,5 +1,5 @@
 {
-  "name": "board-workspace",
+  "name": "agent-board",
   "private": true,
   "type": "module",
   "workspaces": [

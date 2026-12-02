@@ -1,4 +1,4 @@
-# board
+# agent-board
 
 [Vercel Board](https://github.com/vercel/board) hosted on Cloudflare: one Board on one
 Durable Object, with storage adapters we own.
@@ -82,8 +82,8 @@ under `wrangler dev`; see `spike/README.md`.
 ## Set up on a new machine
 
 ```bash
-git clone git@github.com:pruett/board.git ~/projects/board
-cd ~/projects/board && bun install   # also applies the Board patch
+git clone git@github.com:pruett/board.git ~/Projects/personal/agent-board
+cd ~/Projects/personal/agent-board && bun install   # also applies the Board patch
 bun test
 ```
 

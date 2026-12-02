@@ -1,4 +1,4 @@
-# Board
+# Agent Board
 
 ## Packages
 
