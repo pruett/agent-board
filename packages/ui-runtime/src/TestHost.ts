@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import type { Host, HostEvent } from "./Host.ts"
+import type { Host, HostEvent, RenderInfo } from "./Host.ts"
 import type { HandlerId, Node } from "./Node.ts"
 
 /** An in-memory host: keeps every tree it is handed and drives handlers by testId. */
@@ -9,6 +9,8 @@ export interface TestHost {
   readonly tree: () => Node
   /** Every tree rendered so far, oldest first. */
   readonly trees: () => ReadonlyArray<Node>
+  /** The RenderInfo of the latest render; throws before the first render. */
+  readonly info: () => RenderInfo
   readonly find: (testId: string) => Node | undefined
   /** The text of the node with this testId: a text's text, a button's label, a field's value. */
   readonly text: (testId: string) => string | undefined
@@ -42,6 +44,7 @@ const search = (tree: Node, testId: string): Node | undefined => {
 
 export const make = (): TestHost => {
   const rendered: Array<Node> = []
+  let lastInfo: RenderInfo | undefined
   let dispatch: ((event: HostEvent) => void) | undefined
   const tree = () => {
     const last = rendered.at(-1)
@@ -63,13 +66,23 @@ export const make = (): TestHost => {
         Effect.acquireRelease(
           Effect.sync(() => {
             dispatch = d
-            return { render: (tree: Node) => Effect.sync(() => void rendered.push(tree)) }
+            return {
+              render: (tree: Node, info: RenderInfo) =>
+                Effect.sync(() => {
+                  rendered.push(tree)
+                  lastInfo = info
+                })
+            }
           }),
           () => Effect.sync(() => (dispatch = undefined))
         )
     },
     tree,
     trees: () => rendered,
+    info: () => {
+      if (!lastInfo) throw new Error("TestHost: nothing rendered yet")
+      return lastInfo
+    },
     find,
     text: (testId) => {
       const node = find(testId)

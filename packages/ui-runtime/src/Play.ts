@@ -34,6 +34,7 @@ export const make = <Props, R>(
     return {
       tree: host.tree,
       trees: host.trees,
+      info: host.info,
       find: host.find,
       text: host.text,
       tap: (testId) => step(() => host.tap(testId)),
