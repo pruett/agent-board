@@ -285,8 +285,10 @@ describe("closing a project", () => {
     expect(await stateOf(impl.id)).toBe("canceled")
     expect(await stateOf(request.id)).toBe("ready")
     expect(await as("owner", Entries.use((e) => e.projects()))).not.toContain(C)
+    expect(await as("owner", Entries.use((e) => e.closedProjects()))).toEqual([C])
     // Made again, it is back.
     expect(await as("owner", Entries.use((e) => e.makeProject(C)))).toBe(true)
+    expect(await as("owner", Entries.use((e) => e.closedProjects()))).toEqual([])
     // The orchestrator wakes to it, as its runner would, and reports.
     expect((await claimed("orchestrator")).task.id).toBe(request.id)
     await talk("orchestrator", request.id, (t) => t.done("closed"))

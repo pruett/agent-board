@@ -260,6 +260,15 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
       return (yield* projectNotes).map((n) => projectOfNote(n.text)!)
     })
 
+    const closedProjects = Effect.fn("Entries.closedProjects")(function*() {
+      const open = yield* projects()
+      const retired = (yield* threadsOf("org", "note")).filter((t) => !live(t)).flatMap((t) => {
+        const project = projectOfNote(t.root.text)
+        return project === undefined || open.includes(project) ? [] : [project]
+      })
+      return [...new Set(retired)]
+    })
+
     const makeProject = Effect.fn("Entries.makeProject")(function*(name: string) {
       yield* mayChange("project new")
       if ((yield* projects()).includes(name)) return false
@@ -306,6 +315,7 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
       roleReset,
       resolve,
       projects,
+      closedProjects,
       makeProject,
       closeProject,
     })

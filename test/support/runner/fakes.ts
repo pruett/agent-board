@@ -60,6 +60,8 @@ export class FakeBoard {
   readonly tasks = new Map<string, Held>()
   /** The org's open projects. */
   projects: Array<string> = []
+  /** Projects closed with `project close`. */
+  closedProjects: Array<string> = []
   readonly calls = {
     next: 0,
     nextProjects: [] as Array<ReadonlyArray<string> | undefined>,
@@ -204,6 +206,7 @@ export class FakeBoard {
     roleReset: () => Effect.void,
     resolve: (session) => Effect.sync(() => this.resolved(session.project, session.role)),
     projects: () => Effect.sync(() => [...this.projects]),
+    closedProjects: () => Effect.sync(() => [...this.closedProjects]),
     makeProject: (name) => Effect.sync(() => !this.projects.includes(name) && this.projects.push(name) > 0),
     closeProject: (name) => Effect.sync(() => {
       this.projects = this.projects.filter((p) => p !== name)

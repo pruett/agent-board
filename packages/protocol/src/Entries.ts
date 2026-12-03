@@ -95,6 +95,11 @@ export class Entries extends Context.Service<Entries, {
   roleReset(role: Role): Effect.Effect<void, ProtocolError>
   /** The org's projects: one note each in the org's context, which the orchestrator reads. */
   projects(): Effect.Effect<ReadonlyArray<string>, BoardError>
+  /**
+   * The projects closed with `closeProject` and not made again. A runner closes only these: a
+   * project the board never listed (one made before project notes) is left alone.
+   */
+  closedProjects(): Effect.Effect<ReadonlyArray<string>, BoardError>
   /** Make a project; false when it already exists. */
   makeProject(name: string): Effect.Effect<boolean, ProtocolError>
   /**

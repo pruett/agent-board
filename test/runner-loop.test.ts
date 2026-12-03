@@ -32,11 +32,12 @@ const withRunner = async (
 const seconds = (n: number) => TestClock.adjust(`${n} seconds`)
 
 describe("runner: closed projects", () => {
-  test("a project the host keeps open but the board no longer lists is closed in the host, once", async () => {
+  test("a project closed on the board is closed in the host, once; one the board never listed is left alone", async () => {
     const board = new FakeBoard()
     const host = new FakeHost()
     board.projects = ["keep"]
-    host.open = ["keep", "gone"]
+    board.closedProjects = ["gone"]
+    host.open = ["keep", "gone", "unlisted"]
     await withRunner(board, host, seconds(150), { roles: ["lead"] })
     expect(host.closed).toEqual(["gone"])
   })
@@ -45,6 +46,7 @@ describe("runner: closed projects", () => {
     const board = new FakeBoard()
     const host = new FakeHost()
     host.open = ["gone"]
+    board.closedProjects = ["gone"]
     await withRunner(board, host, seconds(150), { roles: ["implementer"] })
     expect(host.closed).toEqual([])
   })

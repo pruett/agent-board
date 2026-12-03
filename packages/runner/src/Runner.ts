@@ -419,8 +419,8 @@ const adoptOrphans = (config: RunnerConfig, supervising: Supervising, slots: Sem
 const closeEvery = Duration.minutes(1)
 
 /**
- * Every minute: each project the host keeps something open for (Herdr: a standing lead) that the
- * board no longer lists, the host closes. Only the lead's runner does this, so one runner per
+ * Every minute: each project the host keeps something open for (Herdr: a standing lead) that was
+ * closed on the board (`project close`), the host closes. A project the board never listed is left alone. Only the lead's runner does this, so one runner per
  * machine closes each project once; a failed look is logged and tried again next time.
  */
 const closeProjects = (config: RunnerConfig) =>
@@ -429,8 +429,8 @@ const closeProjects = (config: RunnerConfig) =>
     const entries = yield* Entries
     const open = yield* host.projects()
     if (open.length === 0) return
-    const known = yield* entries.projects()
-    for (const project of open.filter((p) => !known.includes(p))) {
+    const closed = yield* entries.closedProjects()
+    for (const project of open.filter((p) => closed.includes(p))) {
       yield* host.closeProject(project)
       yield* Effect.logInfo("project closed").pipe(Effect.annotateLogs({ project }))
     }
