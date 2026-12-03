@@ -125,7 +125,8 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         // thread); this task waits, blocked, until the owner replies there and the runner lets it go.
         const root = yield* ownerThread("ask", id)
         yield* board.block(id, summary(question))
-        yield* board.reply(root, `❓ ${question}`)
+        // Labelled with the task it is about, so the question in the owner's thread points back down the chain.
+        yield* board.reply(root, `❓ ${question}`, { [label.kind]: "ask", [label.about]: id })
         yield* board.addLabels(root, { [label.asking]: id })
         // A question held from below (not the thread's own task) notes in its own thread that it went up.
         if (root !== id) yield* board.reply(id, `ask #${root} → owner: ${summary(question)}`)
