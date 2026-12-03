@@ -67,30 +67,77 @@ describe("herdr host, fake hc", () => {
     ])
   })
 
-  test("a project gets its own space, opened by its tree pane; a lead opens a tab there, a contributor nests under the pane", async () => {
-    let paneUp = false
-    const answer = (argv: ReadonlyArray<string>) => {
-      if (argv[0] === "herdr-app") return ok({})
-      if (argv[1] === "get" && argv[2] === "t1") return ok({ address: "t1", state: "live", labels: { "herdr.space": "sp1" } })
-      if (argv[1] === "get") return paneUp ? ok({ address: "t2", state: "live" }) : notFound(argv[2]!)
-      if (argv[1] === "run" && argv.includes("tree")) {
-        paneUp = true
-        return ok({ address: "t2" })
-      }
-      return ok({ address: "t7" })
+  /** A fake hc that keeps which named terminals are live. */
+  const standingHc = (live: Set<string>) => (argv: ReadonlyArray<string>) => {
+    if (argv[0] === "herdr-app") return ok({})
+    if (argv[1] === "get" && argv[2] === "t1") return ok({ address: "t1", state: "live", labels: { "herdr.space": "sp1" } })
+    if (argv[1] === "get") return live.has(argv[2]!) ? ok({ address: "t2", state: "live" }) : notFound(argv[2]!)
+    if (argv[1] === "run") {
+      live.add(argv[argv.indexOf("--name") + 1]!)
+      return ok({ address: "t2" })
     }
-    const lead = new SessionSpec({ ...spec, name: "suppco-15-lead", role: "lead", project: "suppco" })
-    const worker = new SessionSpec({ ...spec, project: "suppco" })
-    const { calls, run } = withTerminal(answer, Effect.forEach([lead, worker], (s) => Host.use((h) => h.start(s))))
-    await run
+    return ok({})
+  }
+  const lead = new SessionSpec({
+    ...spec,
+    name: "suppco-15-lead",
+    role: "lead",
+    project: "suppco",
+    prompt: "Manual, role, task 15",
+    followUp: "Task 15 alone",
+    env: { AGENT_BOARD_ROLE: "lead", AGENT_BOARD_PROJECT: "suppco", AGENT_BOARD_TASK: "15" },
+  })
+
+  test("a lead is its project's standing session: the first pane of the project's space, with no task in its env", async () => {
+    const { calls, run } = withTerminal(standingHc(new Set()), Host.use((h) => h.start(lead)))
+    const started = await run
+    expect(started.id).toBe("ab-lead-suppco")
     const runs = calls.filter((c) => c[0] === "hc" && c[1] === "run")
-    expect(runs).toHaveLength(3)
-    expect(runs[0]).toContain("herdr.space=ab-suppco")
-    expect(runs[0]).toContain("--no-parent")
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toEqual(expect.arrayContaining(["--no-parent", "--keep", "--label", "herdr.space=ab-suppco", "--name", "ab-lead-suppco"]))
+    expect(runs[0]).not.toContain("AGENT_BOARD_TASK=15")
+    expect(runs[0]!.at(-1)).toBe("Manual, role, task 15")
     expect(calls).toContainEqual(["herdr-app", "do", "space.rename", "--id", "ab-suppco", "--name", "suppco"])
-    expect(runs[1]).toEqual(expect.arrayContaining(["--parent", "ab-suppco", "--label", "herdr.space=ab-suppco"]))
-    expect(runs[2]).toEqual(expect.arrayContaining(["--parent", "ab-suppco"]))
-    expect(runs[2]!.some((a) => a.startsWith("herdr.space="))).toBe(false)
+  })
+
+  test("a later task for a running standing session is sent into it, the task alone", async () => {
+    const { calls, run } = withTerminal(standingHc(new Set(["ab-lead-suppco"])), Host.use((h) => h.start(lead)))
+    const started = await run
+    expect(started.id).toBe("ab-lead-suppco")
+    expect(calls.filter((c) => c[1] === "run")).toHaveLength(0)
+    expect(calls).toContainEqual(["hc", "send", "ab-lead-suppco", "Task 15 alone"])
+  })
+
+  test("two tasks for one lead claimed together open it once", async () => {
+    const { calls, run } = withTerminal(
+      standingHc(new Set()),
+      Effect.forEach([lead, lead], (s) => Host.use((h) => h.start(s)), { concurrency: 2 }),
+    )
+    await run
+    expect(calls.filter((c) => c[1] === "run")).toHaveLength(1)
+    expect(calls.filter((c) => c[1] === "send")).toHaveLength(1)
+  })
+
+  test("the orchestrator is standing in the runner's space; stop leaves a standing session running", async () => {
+    const orchestrator = new SessionSpec({ ...spec, name: "orchestrator-3-orchestrator", role: "orchestrator" })
+    const { calls, run } = withTerminal(
+      standingHc(new Set()),
+      Host.use((h) => h.start(orchestrator).pipe(Effect.tap((handle) => h.stop(handle)))),
+    )
+    const started = await run
+    expect(started.id).toBe("ab-orchestrator")
+    expect(calls.find((c) => c[1] === "run")).toEqual(expect.arrayContaining(["--label", "herdr.space=sp1", "--name", "ab-orchestrator"]))
+    expect(calls.filter((c) => c[1] === "kill")).toHaveLength(0)
+  })
+
+  test("a contributor nests under its project's running lead; with no lead, it opens a tab in the project's space", async () => {
+    const worker = new SessionSpec({ ...spec, project: "suppco" })
+    const nested = withTerminal(standingHc(new Set(["ab-lead-suppco"])), Host.use((h) => h.start(worker)))
+    expect((await nested.run).where).toContain("under the suppco lead")
+    expect(nested.calls.find((c) => c[1] === "run")).toEqual(expect.arrayContaining(["--parent", "ab-lead-suppco"]))
+    const alone = withTerminal(standingHc(new Set()), Host.use((h) => h.start(worker)))
+    await alone.run
+    expect(alone.calls.find((c) => c[1] === "run")).toEqual(expect.arrayContaining(["--no-parent", "--label", "herdr.space=ab-suppco"]))
   })
 
   test("a runner's terminal without a space, or one hc cannot find, leaves the session in the runner's tab", async () => {

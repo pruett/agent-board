@@ -160,6 +160,23 @@ parent hears. A session that cannot start (say its working directory does not ex
 task with the reason. A session that runs past `--session-limit` is stopped and its task failed.
 `runner --json` logs one JSON object per line.
 
+In Herdr, the layout follows fleet's: the orchestrator is one standing session (`ab-orchestrator`)
+in the runner's space; each project's lead is one standing session (`ab-lead-<project>`), the
+first pane of the project's own space; contributors open beneath their lead. A standing session
+outlives its tasks: the first task starts it, each later one is sent into it with the task alone,
+and you can type to it directly (the orchestrator answers from the board and files new work with
+`request`).
+
+**Prompts and roles, per machine.** `agent-board prompt init` writes files to edit; each session
+reads them fresh, so an edit applies to the next session without restarting the runner.
+
+| File | What it sets |
+|---|---|
+| `~/.config/agent-board/prompt.md` | The template every prompt is rendered from: `{{role}}`, `{{env}}`, `{{commands}}`, `{{role_prompt}}`, `{{notes}}`, `{{task}}`, `{{manual}}` |
+| `~/.config/agent-board/roles/<role>.md` | Frontmatter `model`, `command`, `env`, then the role prompt; wins over the board's role and `<role>.model` |
+
+`agent-board prompt show <role> [--task <id>]` prints the command and prompt a session would get.
+
 **3. Talk to it as the owner** (outside a session the caller is the owner). You talk in threads in
 `main`; the orchestrator's runner reacts 👀 and makes the thread itself the orchestrator's task,
 and results and questions come back as replies. Watch it in VB's inspector: `bunx vb inspect`.

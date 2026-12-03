@@ -95,7 +95,7 @@ describe("agent-board end to end", () => {
     expect(leadPrompts).toHaveLength(2)
     for (const p of leadPrompts) {
       expect(p.text).toContain(CUSTOM)
-      expect(p.text).toContain("## Manual")
+      expect(p.text).toContain("## Commands")
     }
   }, 120_000)
 

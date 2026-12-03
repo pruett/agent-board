@@ -80,7 +80,7 @@ describe("chain: channels", () => {
 describe("chain: verbs", () => {
   test("who may use what", () => {
     expect(allowedVerbs("owner")).toEqual(["request", "answer", "remember"])
-    expect(allowedVerbs("orchestrator")).toEqual(["assign", "ask", "answer", "done", "fail", "wait", "cancel", "remember"])
+    expect(allowedVerbs("orchestrator")).toEqual(["request", "assign", "ask", "answer", "done", "fail", "wait", "cancel", "remember"])
     expect(allowedVerbs("lead")).toEqual(["assign", "ask", "answer", "done", "fail", "wait", "cancel", "remember"])
     for (const c of contributors) expect(allowedVerbs(c)).toEqual(["ask", "done", "fail", "remember"])
   })
@@ -91,7 +91,7 @@ describe("chain: verbs", () => {
     expect(refusal("owner", "ask")).toEqual(Option.some("the owner has no role above it"))
     expect(refusal("owner", "done")).toEqual(Option.some("the owner has no role above it"))
     expect(refusal("owner", "assign")).toEqual(Option.some("the owner requests; the orchestrator assigns"))
-    expect(refusal("lead", "request")).toEqual(Option.some("only the owner requests; a lead assigns or asks"))
+    expect(refusal("lead", "request")).toEqual(Option.some("only the owner and the orchestrator request; a lead assigns or asks"))
     expect(refusal("lead", "assign")).toEqual(Option.none())
     expect(mayUse("implementer", "assign")).toBe(false)
     expect(mayUse("owner", "ask")).toBe(false)

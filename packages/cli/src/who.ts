@@ -93,12 +93,19 @@ export const whoIsCalling = (env: Record<string, string | undefined> = process.e
 /** Every protocol service, as the caller. */
 export type Protocol = Talk | Read | Entries | Claims | Caller
 
-/** Run an effect with the protocol services for whoever is calling. */
+/**
+ * Run an effect with the protocol services for whoever is calling. `task` names the task the verb
+ * acts on, over AGENT_BOARD_TASK: a standing session (one per orchestrator and lead) works on many
+ * tasks and has none in its environment.
+ */
 export const asCaller = <A, E, R>(
   f: (who: Who) => Effect.Effect<A, E, R>,
+  options: { readonly task?: Option.Option<TaskId> } = {},
 ): Effect.Effect<A, E | Refused, Exclude<R, Protocol>> =>
   Effect.gen(function*() {
-    const who = yield* whoIsCalling()
+    const found = yield* whoIsCalling()
+    const task = options.task ?? Option.none()
+    const who: Who = Option.isSome(task) ? { ...found, caller: { ...found.caller, task } } : found
     const layer: Layer.Layer<Protocol> = protocolLayer(who.board, who.caller)
     return yield* f(who).pipe(Effect.provide(layer))
   }) as Effect.Effect<A, E | Refused, Exclude<R, Protocol>>

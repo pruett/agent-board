@@ -7,8 +7,7 @@
  * of `hc run` carries the session's environment (tokens included); nothing here logs an argv.
  */
 import { createHash } from "node:crypto"
-import { homedir } from "node:os"
-import { Context, Effect, Layer, Option, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { Host, HostError, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
 
 export interface HerdrConfig {
@@ -81,6 +80,27 @@ export const herdrName = (name: string): string => {
   return `${kept === "" ? "session" : kept}-${shortHash(name)}`
 }
 
+/** The Herdr space of the orchestrator when the runner has none of its own. */
+export const hqSpace = "ab-hq"
+
+/** The hc name of a role's standing session: `ab-orchestrator`, or `ab-lead-<project>`. */
+export const standingName = (role: "orchestrator" | "lead", project?: string): string =>
+  role === "orchestrator" ? "ab-orchestrator" : herdrName(`ab-lead-${project ?? ""}`)
+
+/** The standing session a spec belongs to: the orchestrator's, or its project's lead's. Contributors have none. */
+const standingNameOf = (spec: SessionSpec): Option.Option<string> =>
+  spec.role === "orchestrator"
+    ? Option.some(standingName("orchestrator"))
+    : spec.role === "lead" && spec.project !== undefined
+    ? Option.some(standingName("lead", spec.project))
+    : Option.none()
+
+/**
+ * Whether a handle's id names a standing session. Those are hc names starting `ab-`; every other
+ * session's id is its terminal address (`t7`), which never does.
+ */
+export const isStanding = (id: string): boolean => id.startsWith("ab-")
+
 /** Replaces every env value (longest first) in text meant for an error, so tokens never reach a log. */
 export const redact = (text: string, env: Readonly<Record<string, string>>): string =>
   Object.values(env)
@@ -103,6 +123,7 @@ const LabelsOutput = Schema.Struct({
 })
 
 const GetOutput = Schema.Struct({
+  address: Schema.optionalKey(Schema.String),
   state: Schema.String,
   exit_code: Schema.optionalKey(Schema.NullOr(Schema.Int)),
   signal: Schema.optionalKey(Schema.NullOr(Schema.Int)),
@@ -162,57 +183,84 @@ export const make = (config: HerdrConfig = {}) =>
     /** A project's Herdr space: a fixed id, so every session of the project finds it without a lookup. */
     const projectSpace = (project: string) => `ab-${herdrName(project)}`
 
-    /**
-     * The project's own pane: the first in its space, showing `agent-board tree <project>` every 5 s.
-     * It never ends, so the space stays open while sessions come and go, and contributors nest under
-     * it. Started once; a later call finds it running by its name.
-     */
-    const projectPane = (project: string) =>
-      Effect.gen(function*() {
-        const name = herdrName(`ab-${project}`)
-        const got = yield* commands.run([hc, "get", name, "--json"]).pipe(Effect.option)
-        const live = Option.isSome(got) && got.value.exitCode === 0 &&
-          Option.match(decodeJson(GetOutput, got.value.stdout), { onNone: () => false, onSome: (g) => g.state === "live" })
-        if (live) return name
-        if (Option.isSome(got) && got.value.exitCode === 0) yield* commands.run([hc, "rm", name]).pipe(Effect.ignore)
-        // The project goes in as $1, never as AGENT_BOARD_PROJECT: that variable makes the CLI read itself as a session.
-        const watch = `while :; do clear; agent-board tree "$1"; sleep 5; done`
-        const made = yield* commands.run([
-          hc, "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--no-notify",
-          "--label", `herdr.space=${projectSpace(project)}`, "--label", `agent-board.project=${project}`,
-          // In the home folder, never the session's: that may be a worktree deleted under it.
-          "--name", name, "--cwd", homedir(), "--", "sh", "-c", watch, "tree", project,
-        ]).pipe(Effect.mapError((e) => fail("start", e.reason)))
-        if (made.exitCode !== 0) return yield* fail("start", `hc run failed for the ${project} pane: ${describe(made)}`)
-        yield* Effect.sleep("300 millis")
-        yield* commands.run([herdrApp, "do", "space.rename", "--id", projectSpace(project), "--name", project]).pipe(Effect.ignore)
-        return name
-      })
+    /** The terminal's state (`live`, `exited`, ...) and address, or none when hc has no such terminal. */
+    const lookup = (terminal: string) =>
+      commands.run([hc, "get", terminal, "--json"]).pipe(
+        Effect.map((result) => result.exitCode === 0 ? decodeJson(GetOutput, result.stdout) : Option.none()),
+        Effect.orElseSucceed(() => Option.none<typeof GetOutput.Type>()),
+      )
+    const isLive = (terminal: string) =>
+      lookup(terminal).pipe(Effect.map((got) => Option.isSome(got) && got.value.state === "live"))
+
+    /** One start at a time per standing session, so two tasks claimed together never open it twice. */
+    const locks = new Map<string, Semaphore.Semaphore>()
+    const locked = (name: string) => {
+      let lock = locks.get(name)
+      if (lock === undefined) locks.set(name, lock = Semaphore.makeUnsafe(1))
+      return lock.withPermit
+    }
 
     /**
-     * Where a session goes, after fleet's layout: a lead opens a tab in its project's space; a
-     * contributor is a child of the project's pane there, listed under it; the orchestrator, and
-     * anything outside a project, opens a tab in the runner's space.
+     * A standing session, after fleet's Captain and leads: one orchestrator for the board, opened as
+     * the first pane of the runner's space (else `ab-hq`), and one lead per project, opened as the
+     * first pane of the project's space. It lives across tasks: the first task starts it with the
+     * whole prompt; each later one is sent into it as a message with the task alone.
+     */
+    const startStanding = (spec: SessionSpec, name: string) =>
+      locked(name)(Effect.gen(function*() {
+        const startFailed = (reason: string) => fail("start", redact(reason, spec.env))
+        const got = yield* lookup(name)
+        if (Option.isSome(got) && got.value.state === "live") {
+          const sent = yield* commands.run([hc, "send", name, spec.followUp ?? spec.prompt]).pipe(
+            Effect.mapError((e) => startFailed(e.reason)),
+          )
+          if (sent.exitCode !== 0) return yield* startFailed(`hc send failed for "${name}": ${describe(sent)}`)
+          return new SessionHandle({ host, id: name, where: `Herdr: sent to the standing ${spec.role}, "${name}"` })
+        }
+        if (Option.isSome(got)) yield* commands.run([hc, "rm", name]).pipe(Effect.ignore)
+        const [spaceId, spaceName] = spec.role === "lead" && spec.project !== undefined
+          ? [projectSpace(spec.project), spec.project]
+          : [Option.getOrElse(space, () => hqSpace), Option.isSome(space) ? undefined : "agent-board"]
+        // A standing session works on many tasks, so its environment names none; each task's message does.
+        const { AGENT_BOARD_TASK: _, ...env } = spec.env
+        const envArgs = Object.entries(env).map(([k, v]) => `${k}=${v}`)
+        const result = yield* commands.run([
+          hc, "run", "--bg", "--json", "--no-parent", "--keep", "--no-notify",
+          "--label", `herdr.space=${spaceId}`, "--label", `agent-board.role=${spec.role}`,
+          ...(spec.project === undefined ? [] : ["--label", `agent-board.project=${spec.project}`]),
+          "--name", name, "--cwd", spec.cwd, "--", "env", ...envArgs, ...spec.command, spec.prompt,
+        ]).pipe(Effect.mapError((e) => startFailed(e.reason)))
+        if (result.exitCode !== 0) return yield* startFailed(`hc run failed for "${name}": ${describe(result)}`)
+        const out = decodeJson(RunOutput, result.stdout)
+        if (Option.isNone(out)) return yield* startFailed(`hc run printed no terminal address for "${name}"`)
+        if (spaceName !== undefined) {
+          yield* commands.run([herdrApp, "do", "space.rename", "--id", spaceId, "--name", spaceName]).pipe(Effect.ignore)
+        }
+        const where = spec.role === "lead" ? `space ${spec.project}` : "the board's space"
+        return new SessionHandle({ host, id: name, where: `Herdr: standing ${spec.role} in ${where}, "${name}" (${out.value.address})` })
+      }))
+
+    /**
+     * Where a contributor goes: under its project's standing lead, listed beneath it, when the lead
+     * runs; else a tab in the project's space; anything outside a project opens a tab in the runner's space.
      */
     const layout = (spec: SessionSpec) =>
       Effect.gen(function*() {
-        if (Option.isNone(space) || spec.project === undefined || spec.role === "orchestrator") {
-          return { args: placement, where: "tab" as const }
-        }
-        const pane = yield* projectPane(spec.project)
-        if (spec.role === "lead") {
-          return { args: ["--parent", pane, "--label", `herdr.space=${projectSpace(spec.project)}`], where: "tab" as const }
-        }
-        return { args: ["--parent", pane], where: "child" as const }
+        if (spec.project === undefined) return { args: placement, where: "tab" as const }
+        const lead = standingName("lead", spec.project)
+        if (yield* isLive(lead)) return { args: ["--parent", lead], where: "child" as const }
+        return { args: ["--no-parent", "--label", `herdr.space=${projectSpace(spec.project)}`], where: "tab" as const }
       })
 
     const start = Effect.fn("HerdrHost.start")(function*(spec: SessionSpec) {
+      const standing = standingNameOf(spec)
+      if (Option.isSome(standing)) return yield* startStanding(spec, standing.value)
       const name = herdrName(spec.name)
       // Everything start puts in an error goes through here: hc may echo the argv, which holds the env.
       const startFailed = (reason: string) => fail("start", redact(reason, spec.env))
       // hc run does not pass our environment on, so the agent gets it through `env`.
       const envArgs = Object.entries(spec.env).map(([k, v]) => `${k}=${v}`)
-      const placed = yield* layout(spec).pipe(Effect.mapError((e) => startFailed(e.reason)))
+      const placed = yield* layout(spec)
       const labels = [
         "--label", `agent-board.role=${spec.role}`,
         ...(spec.project === undefined ? [] : ["--label", `agent-board.project=${spec.project}`]),
@@ -233,8 +281,8 @@ export const make = (config: HerdrConfig = {}) =>
         )
       }
       const where = placed.where === "child"
-        ? `Herdr: under the ${spec.project} pane, "${spec.name}" (${address})`
-        : spec.project !== undefined && spec.role === "lead" && Option.isSome(space)
+        ? `Herdr: under the ${spec.project} lead, "${spec.name}" (${address})`
+        : spec.project !== undefined && Option.isSome(space)
         ? `Herdr: tab in space ${spec.project}, "${spec.name}" (${address})`
         : `Herdr tab "${spec.name}" (${address})`
       return new SessionHandle({ host, id: address, where })
@@ -257,13 +305,19 @@ export const make = (config: HerdrConfig = {}) =>
 
     const stop = Effect.fn("HerdrHost.stop")(function*(handle: SessionHandle) {
       const address = yield* addressOf("stop", handle)
+      // A standing session outlives each of its tasks; only its own exit, or a person, ends it.
+      if (isStanding(address)) return
       // `hc kill` hangs up, then escalates; a finished terminal succeeds, a missing one is already gone.
       const result = yield* commands.run([hc, "kill", address, "--json"]).pipe(Effect.mapError((e) => fail("stop", e.reason, e)))
       if (result.exitCode !== 0 && !isNotFound(result)) return yield* fail("stop", `hc kill ${address} failed: ${describe(result)}`)
     })
 
     const show = Effect.fn("HerdrHost.show")(function*(handle: SessionHandle) {
-      const address = yield* addressOf("show", handle)
+      const id = yield* addressOf("show", handle)
+      // A standing session's handle is its name; herdr-app focuses by address.
+      const address = isStanding(id)
+        ? Option.match(yield* lookup(id), { onNone: () => id, onSome: (got) => got.address ?? id })
+        : id
       const focused = yield* commands.run([herdrApp, "do", "agent.focus", "--terminal", address]).pipe(Effect.option)
       if (Option.isSome(focused) && focused.value.exitCode === 0) return
       // No window (or no herdr-app at all) is fine: there is nothing to bring forward.

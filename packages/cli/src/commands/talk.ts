@@ -9,9 +9,16 @@ import { asCaller } from "../who.ts"
 const taskId = (name: string, description: string) =>
   Argument.String(name).pipe(Argument.withDescription(description), Argument.withSchema(TaskId))
 
-/** Run a Talk call as the caller; a protocol refusal becomes a printed reason. */
-const talk = <A>(f: (talk: Talk["Service"]) => Effect.Effect<A, ProtocolError>) =>
-  asCaller(() => Talk.use(f).pipe(Effect.mapError(refused)))
+/** The task a verb acts on, for a standing session; a per-task session's is in AGENT_BOARD_TASK. */
+const task = Flag.String("task").pipe(
+  Flag.withDescription("The task this acts on (a standing session names it; default AGENT_BOARD_TASK)"),
+  Flag.withSchema(TaskId),
+  Flag.optional,
+)
+
+/** Run a Talk call as the caller, on `on` when given; a protocol refusal becomes a printed reason. */
+const talk = <A>(f: (talk: Talk["Service"]) => Effect.Effect<A, ProtocolError>, on: Option.Option<TaskId> = Option.none()) =>
+  asCaller(() => Talk.use(f).pipe(Effect.mapError(refused)), { task: on })
 
 const printRef = (verb: string, ref: TaskRef, asJson: boolean) =>
   asJson ? printJson({ id: ref.id, channel: ref.channel }) : Console.log(`${verb} #${ref.id} in ${ref.channel}`)
@@ -26,7 +33,7 @@ export const request = Command.make(
     const ref = yield* talk((t) => t.request(body))
     yield* printRef("request", ref, json)
   }),
-).pipe(Command.withDescription("Owner: start a thread in main; the orchestrator reacts 👀 and replies with its task"))
+).pipe(Command.withDescription("Owner, or the orchestrator for the owner: start a thread in main; the orchestrator reacts 👀 and replies with its task"))
 
 export const assign = Command.make(
   "assign",
@@ -42,10 +49,11 @@ export const assign = Command.make(
       Flag.withDescription("The project to assign in (the orchestrator names it; a lead's is its own)"),
       Flag.optional,
     ),
+    task,
     file,
     json,
   },
-  Effect.fn(function*({ role, brief, after, project, file, json }) {
+  Effect.fn(function*({ role, brief, after, project, task, file, json }) {
     const body = yield* resolveText("brief", brief, file)
     const ref = yield* talk((t) =>
       t.assign({
@@ -53,31 +61,30 @@ export const assign = Command.make(
         brief: body,
         ...(after.length > 0 ? { after } : {}),
         ...(Option.isSome(project) ? { project: project.value } : {}),
-      })
-    )
+      }), task)
     yield* printRef(`assign ${role}`, ref, json)
   }),
 ).pipe(Command.withDescription("Orchestrator or lead: give a task to the role below you, from your current task"))
 
 export const wait = Command.make(
   "wait",
-  { json },
-  Effect.fn(function*({ json }) {
-    yield* talk((t) => t.wait())
-    yield* printDone("waiting: your task is parked until the tasks you assigned complete; end your session now", json)
+  { task, json },
+  Effect.fn(function*({ task, json }) {
+    yield* talk((t) => t.wait(), task)
+    yield* printDone("waiting: your task is parked until the tasks you assigned complete; stop work on it now", json)
   }),
-).pipe(Command.withDescription("Orchestrator or lead: park your task until what you assigned completes; ends your session"))
+).pipe(Command.withDescription("Orchestrator or lead: park your task until what you assigned completes"))
 
 export const ask = Command.make(
   "ask",
-  { question: textArg("question", "Your question, with your recommendation"), file, json },
-  Effect.fn(function*({ question, file, json }) {
+  { question: textArg("question", "Your question, with your recommendation"), task, file, json },
+  Effect.fn(function*({ question, task, file, json }) {
     const body = yield* resolveText("question", question, file)
-    const ref = yield* talk((t) => t.ask(body))
+    const ref = yield* talk((t) => t.ask(body), task)
     if (json) yield* printJson({ id: ref.id, channel: ref.channel })
-    else yield* Console.log(`ask #${ref.id} in ${ref.channel}: your task waits for the answer; end your session now`)
+    else yield* Console.log(`ask #${ref.id} in ${ref.channel}: your task waits for the answer; stop work on it now`)
   }),
-).pipe(Command.withDescription("Ask the role above you; your task waits for the answer; ends your session"))
+).pipe(Command.withDescription("Ask the role above you; your task waits for the answer"))
 
 export const answer = Command.make(
   "answer",
@@ -91,23 +98,23 @@ export const answer = Command.make(
 
 export const done = Command.make(
   "done",
-  { result: textArg("result", "The result: what you did and how to check it"), file, json },
-  Effect.fn(function*({ result, file, json }) {
+  { result: textArg("result", "The result: what you did and how to check it"), task, file, json },
+  Effect.fn(function*({ result, task, file, json }) {
     const body = yield* resolveText("result", result, file)
-    yield* talk((t) => t.done(body))
-    yield* printDone("done: your task is closed; end your session now", json)
+    yield* talk((t) => t.done(body), task)
+    yield* printDone("done: your task is closed; stop work on it now", json)
   }),
-).pipe(Command.withDescription("Close your current task with its result; ends your session"))
+).pipe(Command.withDescription("Close your current task with its result"))
 
 export const fail = Command.make(
   "fail",
-  { reason: textArg("reason", "Why the task cannot be done"), file, json },
-  Effect.fn(function*({ reason, file, json }) {
+  { reason: textArg("reason", "Why the task cannot be done"), task, file, json },
+  Effect.fn(function*({ reason, task, file, json }) {
     const body = yield* resolveText("reason", reason, file)
-    yield* talk((t) => t.fail(body))
-    yield* printDone("failed: your task is closed and your parent hears of it; end your session now", json)
+    yield* talk((t) => t.fail(body), task)
+    yield* printDone("failed: your task is closed and your parent hears of it; stop work on it now", json)
   }),
-).pipe(Command.withDescription("Close your current task as failed, with the reason; ends your session"))
+).pipe(Command.withDescription("Close your current task as failed, with the reason"))
 
 export const cancel = Command.make(
   "cancel",

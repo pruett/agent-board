@@ -24,19 +24,35 @@ describe("buildPrompt", () => {
     ],
   })
 
-  test("manual, role, notes, then the thread with brief first and messages in order", () => {
+  test("the default template: role, env, commands, role prompt, notes, then the thread with brief first", () => {
     const prompt = buildPrompt({
       manual: "THE MANUAL",
       role: "implementer",
       roleDescription: "THE ROLE",
       notes: [note("n1", "Run the full suite.", "implementer"), note("n2", "Never test against prod.")],
       thread,
+      env: { AGENT_BOARD_ROLE: "implementer", AGENT_BOARD_TASK: "412" },
     })
-    const order = ["## Manual", "THE MANUAL", "## Your role: implementer", "THE ROLE", "## Notes", "Run the full suite.",
-      "Never test against prod.", "## Task 412", "Add retry to the export job.", "retry 3 times?", "3 times, 2 s apart"]
+    const order = ["You are the implementer", "## Environment", "AGENT_BOARD_TASK=412", "## Commands", "agent-board done",
+      "## Your role", "THE ROLE", "## Notes", "Run the full suite.", "Never test against prod.", "## Task 412",
+      "Add retry to the export job.", "retry 3 times?", "3 times, 2 s apart"]
     const positions = order.map((s) => prompt.indexOf(s))
     expect(positions.every((p) => p >= 0)).toBe(true)
     expect([...positions].sort((a, b) => a - b)).toEqual(positions)
+    expect(prompt).not.toContain("THE MANUAL")
+    expect(prompt).not.toContain("agent-board assign")
+  })
+
+  test("a custom template: placeholders filled, the manual only when asked, unknown ones left alone", () => {
+    const prompt = buildPrompt({
+      template: "{{role}}|{{manual}}|{{ role_prompt }}|{{nope}}\n\n\n\n{{task}}",
+      manual: "THE MANUAL",
+      role: "lead",
+      roleDescription: "R",
+      notes: [],
+      thread,
+    })
+    expect(prompt.startsWith("lead|THE MANUAL|R|{{nope}}\n\n## Task 412")).toBe(true)
   })
 
   test("a parent woken after wait sees each task it assigned, where it stands and its result", () => {
@@ -54,6 +70,8 @@ describe("buildPrompt", () => {
       thread: new Thread({ task: parent, messages: [], assigned: [lead] }),
     })
     expect(prompt).toContain("### Assigned from this task\n\n- #330 lead [agent-board] completed: Fixed in c2ddb53, pushed to main")
+    // A role that may stand is told which task to name with --task, from its first prompt.
+    expect(prompt).toContain("pass `--task 323`")
   })
 
   test("the brief appears once: the thread's opening message, which is the task's root, is not repeated", () => {

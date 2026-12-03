@@ -20,6 +20,12 @@ export class SessionSpec extends Schema.Class<SessionSpec>("@agent-board/runner/
   role: Schema.String,
   /** The project, when the task has one; a host may group a project's sessions (Herdr: one space each). */
   project: Schema.optionalKey(Schema.String),
+  /**
+   * The task alone, without the manual and role: what a host that keeps one standing session per
+   * orchestrator and lead (Herdr) sends into that session when it is already running. The full
+   * `prompt` starts it.
+   */
+  followUp: Schema.optionalKey(Schema.String),
 }) {}
 
 /** A running session as the host names it: which host, its own id, and where to look for it. */

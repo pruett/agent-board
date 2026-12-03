@@ -57,7 +57,7 @@ describe("runner: one task", () => {
       AGENT_BOARD_TASK: "412",
       AGENT_BOARD_MACHINE: "mac-1",
     })
-    const order = ["MANUAL: use the verbs.", "ORG implementer description.", "Run the full test suite before done.",
+    const order = ["AGENT_BOARD_TASK=412", "ORG implementer description.", "Run the full test suite before done.",
       "Add retry to the export job.", "answer: 3 times, 2 s apart"].map((s) => spec.prompt.indexOf(s))
     expect(order.every((p) => p >= 0)).toBe(true)
     expect([...order].sort((a, b) => a - b)).toEqual(order)
@@ -68,6 +68,28 @@ describe("runner: one task", () => {
     expect(lines.filter((l) => l.message === "started")).toHaveLength(1)
     expect(lines.filter((l) => l.message === "claimed")).toHaveLength(1)
     expect(lines.some((l) => JSON.stringify(l).includes("token-for"))).toBe(false)
+  })
+
+  test("the machine's role config wins: its template, role prompt, model and env", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("412", "implementer", "suppco", "Add retry."))
+    board.resolved = () => ({
+      settings: { "implementer.model": "opus" },
+      workingDirectory: Option.some("/srv/suppco"),
+      roleDescription: Option.some("ORG implementer description."),
+      notes: [],
+    })
+    const roleConfig = () =>
+      Effect.succeed({ template: "MINE {{role_prompt}} {{env}} {{task}}", prompt: "LOCAL role.", model: "sonnet", env: { X: "1" } })
+    await withRunner(board, host, seconds(60), { roleConfig })
+    const spec = host.starts[0]!
+    expect(spec.command).toEqual(["claude", "--model", "sonnet"])
+    expect(spec.env.X).toBe("1")
+    expect(spec.prompt.startsWith("MINE LOCAL role.")).toBe(true)
+    expect(spec.prompt).toContain("X=1")
+    expect(spec.prompt).not.toContain("ORG implementer")
+    expect(spec.followUp).toContain("--task 412")
   })
 
   test("with no org role description the built-in default is used, and the default directory is named", async () => {

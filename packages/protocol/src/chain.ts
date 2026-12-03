@@ -105,7 +105,8 @@ const agents: ReadonlyArray<Role> = ["orchestrator", "lead", ...contributors]
 
 /** Which roles may use each verb. */
 const allowed: Record<Verb, ReadonlyArray<Role>> = {
-  request: ["owner"],
+  // The orchestrator files a request for the owner, when the owner asks for work in its standing session.
+  request: ["owner", "orchestrator"],
   assign: ["orchestrator", "lead"],
   ask: agents,
   answer: ["owner", "orchestrator", "lead"],
@@ -121,7 +122,7 @@ export const refusal = (role: Role, verb: Verb): Option.Option<string> => {
   if (allowed[verb].includes(role)) return Option.none()
   switch (verb) {
     case "request":
-      return Option.some(`only the owner requests; ${a(role)} assigns or asks`)
+      return Option.some(`only the owner and the orchestrator request; ${a(role)} assigns or asks`)
     case "assign":
     case "cancel":
     case "wait":

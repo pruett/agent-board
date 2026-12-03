@@ -9,6 +9,7 @@ import { Host, run as runRunner, Runner, type RunnerConfig, SessionSpec } from "
 import * as Headless from "@agent-board/host-headless"
 import * as Herdr from "@agent-board/host-herdr"
 import { builtInRoles, manual } from "../assets.ts"
+import { readRoleConfig } from "../roleConfig.ts"
 import { Refused, Usage } from "../errors.ts"
 import { json, printJson } from "../io.ts"
 import {
@@ -177,6 +178,7 @@ export const runner = Command.make(
       ...(settings.commands !== undefined ? { commands: settings.commands } : {}),
       manual,
       defaultRoles: builtInRoles,
+      roleConfig: (role) => readRoleConfig(role),
       boardUrl: settings.url,
       token,
     }
