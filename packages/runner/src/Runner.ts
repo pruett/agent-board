@@ -26,7 +26,6 @@ import {
   Claims,
   Entries,
   Intake,
-  isContributor,
   type Orphan,
   Read,
   RecordedSession,
@@ -268,13 +267,9 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       notes: resolved.notes,
       thread,
     })
-    // A contributor opens in its lead's place (its parent task's), anyone else where its own last session was.
-    const placeFrom = isContributor(task.for) ? task.parent : Option.some(task.id)
-    const place = Option.isNone(placeFrom)
-      ? Option.none<string>()
-      : yield* Claims.use((claims) => claims.placeOf(placeFrom.value)).pipe(Effect.orElseSucceed(() => Option.none<string>()))
     const spec = new SessionSpec({
-      ...(Option.isSome(place) ? { place: place.value } : {}),
+      role: task.for,
+      ...(Option.isSome(task.project) ? { project: task.project.value } : {}),
       name: sessionName(task),
       cwd: dir.path,
       command: agentCommand(task.for, resolved, config.commands),
@@ -300,7 +295,6 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       id: handle.id,
       where: redact(handle.where),
       startedAt,
-      ...(handle.place === undefined ? {} : { place: handle.place }),
     })
     // One attempt only: a start line that committed but lost its reply must not be posted twice.
     yield* Claims.use((claims) => claims.started(claim, where, record)).pipe(

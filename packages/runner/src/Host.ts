@@ -16,11 +16,10 @@ export class SessionSpec extends Schema.Class<SessionSpec>("@agent-board/runner/
   prompt: Schema.String,
   /** AGENT_BOARD_ROLE, AGENT_BOARD_PROJECT, AGENT_BOARD_TASK, AGENT_BOARD_MACHINE. Never a token. */
   env: Schema.Record(Schema.String, Schema.String),
-  /**
-   * Where to open it: a place an earlier session's handle named (in Herdr, a tab), so a lead's
-   * sessions and its contributors' share one. Absent: a new place.
-   */
-  place: Schema.optionalKey(Schema.String),
+  /** The role the session works as; a host may lay sessions out by it (Herdr nests contributors). */
+  role: Schema.String,
+  /** The project, when the task has one; a host may group a project's sessions (Herdr: one space each). */
+  project: Schema.optionalKey(Schema.String),
 }) {}
 
 /** A running session as the host names it: which host, its own id, and where to look for it. */
@@ -31,8 +30,6 @@ export class SessionHandle extends Schema.Class<SessionHandle>("@agent-board/run
   id: Schema.String,
   /** Shown in the task's start line, e.g. `Herdr tab "suppco-412-implementer"`. */
   where: Schema.String,
-  /** The place it opened in (a Herdr tab), for later sessions to open beside it; absent when the host has none. */
-  place: Schema.optionalKey(Schema.String),
 }) {}
 
 /** Whether a session is still running, or how it ended. */

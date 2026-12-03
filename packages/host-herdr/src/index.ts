@@ -107,17 +107,6 @@ const GetOutput = Schema.Struct({
   signal: Schema.optionalKey(Schema.NullOr(Schema.Int)),
 })
 
-/** `herdr-app ls`: the window's spaces, their tabs and the terminals in each. */
-const LsOutput = Schema.Struct({
-  spaces: Schema.Array(Schema.Struct({
-    id: Schema.String,
-    tabs: Schema.Array(Schema.Struct({
-      id: Schema.String,
-      terminals: Schema.Array(Schema.Struct({ terminal: Schema.String })),
-    })),
-  })),
-})
-
 const ErrorOutput = Schema.Struct({
   error: Schema.Struct({ kind: Schema.String, message: Schema.optionalKey(Schema.String) }),
 })
@@ -169,46 +158,50 @@ export const make = (config: HerdrConfig = {}) =>
       onSome: (id) => ["--no-parent", "--label", `herdr.space=${id}`],
     })
 
-    /** The tab a terminal sits in, once the window has placed it (it does so a moment after hc run). */
-    const tabOf = (address: string) =>
+    /** A project's Herdr space: a fixed id, so every session of the project finds it without a lookup. */
+    const projectSpace = (project: string) => `ab-${herdrName(project)}`
+
+    /**
+     * The project's own pane: the first in its space, showing `agent-board tree <project>` every 5 s.
+     * It never ends, so the space stays open while sessions come and go, and contributors nest under
+     * it. Started once; a later call finds it running by its name.
+     */
+    const projectPane = (project: string, cwd: string) =>
       Effect.gen(function*() {
-        for (let i = 0; i < 10; i++) {
-          const ls = yield* commands.run([herdrApp, "ls"]).pipe(Effect.option)
-          if (Option.isSome(ls) && ls.value.exitCode === 0) {
-            const out = decodeJson(LsOutput, ls.value.stdout)
-            if (Option.isSome(out)) {
-              for (const s of out.value.spaces) {
-                for (const t of s.tabs) if (t.terminals.some((x) => x.terminal === address)) return Option.some(t.id)
-              }
-            }
-          }
-          yield* Effect.sleep("200 millis")
-        }
-        return Option.none<string>()
+        const name = herdrName(`ab-${project}`)
+        const got = yield* commands.run([hc, "get", name, "--json"]).pipe(Effect.option)
+        const live = Option.isSome(got) && got.value.exitCode === 0 &&
+          Option.match(decodeJson(GetOutput, got.value.stdout), { onNone: () => false, onSome: (g) => g.state === "live" })
+        if (live) return name
+        if (Option.isSome(got) && got.value.exitCode === 0) yield* commands.run([hc, "rm", name]).pipe(Effect.ignore)
+        // The project goes in as $1, never as AGENT_BOARD_PROJECT: that variable makes the CLI read itself as a session.
+        const watch = `while :; do clear; agent-board tree "$1"; sleep 5; done`
+        const made = yield* commands.run([
+          hc, "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--no-notify",
+          "--label", `herdr.space=${projectSpace(project)}`, "--label", `agent-board.project=${project}`,
+          "--name", name, "--cwd", cwd, "--", "sh", "-c", watch, "tree", project,
+        ]).pipe(Effect.mapError((e) => fail("start", e.reason)))
+        if (made.exitCode !== 0) return yield* fail("start", `hc run failed for the ${project} pane: ${describe(made)}`)
+        yield* Effect.sleep("300 millis")
+        yield* commands.run([herdrApp, "do", "space.rename", "--id", projectSpace(project), "--name", project]).pipe(Effect.ignore)
+        return name
       })
 
     /**
-     * A new tab for a project, opened by a pane that shows `agent-board tree <project>` every 5 s and
-     * holds the tab open between sessions. Named after the project; none when Herdr won't place it.
+     * Where a session goes, after fleet's layout: a lead opens a tab in its project's space; a
+     * contributor is a child of the project's pane there, listed under it; the orchestrator, and
+     * anything outside a project, opens a tab in the runner's space.
      */
-    const projectTab = (spec: SessionSpec, project: string) =>
+    const layout = (spec: SessionSpec) =>
       Effect.gen(function*() {
-        if (Option.isNone(space)) return Option.none<string>()
-        // The project goes in as $1, never as AGENT_BOARD_PROJECT: that variable makes the CLI read itself as a session.
-        const watch = `while :; do clear; agent-board tree "$1"; sleep 5; done`
-        const result = yield* commands.run([
-          hc, "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--label", `herdr.space=${space.value}`,
-          "--name", herdrName(`${spec.name}-tree`), "--cwd", spec.cwd, "--",
-          "sh", "-c", watch, "tree", project,
-        ]).pipe(Effect.option)
-        if (Option.isNone(result) || result.value.exitCode !== 0) return Option.none<string>()
-        const out = decodeJson(RunOutput, result.value.stdout)
-        if (Option.isNone(out)) return Option.none<string>()
-        const tab = yield* tabOf(out.value.address)
-        if (Option.isSome(tab)) {
-          yield* commands.run([herdrApp, "do", "tab.rename", "--id", tab.value, "--name", project]).pipe(Effect.ignore)
+        if (Option.isNone(space) || spec.project === undefined || spec.role === "orchestrator") {
+          return { args: placement, where: "tab" as const }
         }
-        return tab
+        const pane = yield* projectPane(spec.project, spec.cwd)
+        if (spec.role === "lead") {
+          return { args: ["--parent", pane, "--label", `herdr.space=${projectSpace(spec.project)}`], where: "tab" as const }
+        }
+        return { args: ["--parent", pane], where: "child" as const }
       })
 
     const start = Effect.fn("HerdrHost.start")(function*(spec: SessionSpec) {
@@ -217,26 +210,17 @@ export const make = (config: HerdrConfig = {}) =>
       const startFailed = (reason: string) => fail("start", redact(reason, spec.env))
       // hc run does not pass our environment on, so the agent gets it through `env`.
       const envArgs = Object.entries(spec.env).map(([k, v]) => `${k}=${v}`)
-      // In a space, a session opens in the tab it was given (a split beside the others there). A
-      // project's first session (its lead's) gets a tab of its own, held open by a pane showing the
-      // project's tree, so the tab outlives each session and its contributors open there too.
-      const project = spec.env.AGENT_BOARD_PROJECT
-      const tabFor = spec.place !== undefined
-        ? Option.some(spec.place)
-        : Option.isSome(space) && project !== undefined
-        ? yield* projectTab(spec, project)
-        : Option.none<string>()
-      const intoTab = Option.isSome(space) && Option.isSome(tabFor) ? ["--label", `herdr.tab=${tabFor.value}`] : []
-      const place = Option.getOrUndefined(tabFor)
-      const argvWith = (tab: ReadonlyArray<string>) => [
-        hc, "run", "--bg", "--json", "--outlive-parent", ...placement, ...tab, "--name", name, "--cwd", spec.cwd, "--",
-        "env", ...envArgs, ...spec.command, spec.prompt,
+      const placed = yield* layout(spec).pipe(Effect.mapError((e) => startFailed(e.reason)))
+      const labels = [
+        "--label", `agent-board.role=${spec.role}`,
+        ...(spec.project === undefined ? [] : ["--label", `agent-board.project=${spec.project}`]),
+        ...(spec.env.AGENT_BOARD_TASK === undefined ? [] : ["--label", `agent-board.task=${spec.env.AGENT_BOARD_TASK}`]),
       ]
-      let result = yield* commands.run(argvWith(intoTab)).pipe(Effect.mapError((e) => startFailed(e.reason)))
-      // The tab may be gone (closed by hand): open a new one instead.
-      if (result.exitCode !== 0 && intoTab.length > 0) {
-        result = yield* commands.run(argvWith([])).pipe(Effect.mapError((e) => startFailed(e.reason)))
-      }
+      const argv = [
+        hc, "run", "--bg", "--json", "--outlive-parent", "--no-notify", ...placed.args, ...labels,
+        "--name", name, "--cwd", spec.cwd, "--", "env", ...envArgs, ...spec.command, spec.prompt,
+      ]
+      const result = yield* commands.run(argv).pipe(Effect.mapError((e) => startFailed(e.reason)))
       if (result.exitCode !== 0) return yield* startFailed(`hc run failed for "${name}": ${describe(result)}`)
       const out = decodeJson(RunOutput, result.stdout)
       if (Option.isNone(out)) return yield* startFailed(`hc run printed no terminal address for "${name}"`)
@@ -246,16 +230,12 @@ export const make = (config: HerdrConfig = {}) =>
           `first message not sent to ${address} ("${name}")${first_message.reason ? `: ${first_message.reason}` : ""}`,
         )
       }
-      if (Option.isNone(space)) return new SessionHandle({ host, id: address, where: `Herdr tab "${spec.name}" (${address})` })
-      const tab = yield* tabOf(address)
-      // A new tab is named after the session that opened it.
-      if (Option.isSome(tab) && tab.value !== place) {
-        yield* commands.run([herdrApp, "do", "tab.rename", "--id", tab.value, "--name", spec.name]).pipe(Effect.ignore)
-      }
-      const where = Option.isSome(tab) && tab.value === place
-        ? `Herdr pane "${spec.name}" (${address}) in tab ${tab.value}`
+      const where = placed.where === "child"
+        ? `Herdr: under the ${spec.project} pane, "${spec.name}" (${address})`
+        : spec.project !== undefined && spec.role === "lead" && Option.isSome(space)
+        ? `Herdr: tab in space ${spec.project}, "${spec.name}" (${address})`
         : `Herdr tab "${spec.name}" (${address})`
-      return new SessionHandle({ host, id: address, where, ...(Option.isSome(tab) ? { place: tab.value } : {}) })
+      return new SessionHandle({ host, id: address, where })
     })
 
     const status = Effect.fn("HerdrHost.status")(function*(handle: SessionHandle) {

@@ -11,6 +11,7 @@ import { pollUntil } from "./support/hosts/util.ts"
 
 const spec = new SessionSpec({
   name: "suppco-412-implementer",
+  role: "implementer",
   cwd: "/work/suppco",
   command: ["claude", "--model", "opus"],
   prompt: "Implement task 412",
@@ -43,7 +44,8 @@ describe("herdr host, fake hc", () => {
     const { calls, run } = withFake(() => ok({ address: "t7", name: "suppco-412-implementer", state: "live" }), Host.use((h) => h.start(spec)))
     expect(await run).toEqual(handle)
     expect(calls).toEqual([[
-      "hc", "run", "--bg", "--json", "--outlive-parent", "--name", "suppco-412-implementer", "--cwd", "/work/suppco", "--",
+      "hc", "run", "--bg", "--json", "--outlive-parent", "--no-notify", "--label", "agent-board.role=implementer",
+      "--name", "suppco-412-implementer", "--cwd", "/work/suppco", "--",
       "env", "BOARD_TASK=412", "BOARD_ROLE=implementer", "claude", "--model", "opus", "Implement task 412",
     ]])
   })
@@ -61,8 +63,34 @@ describe("herdr host, fake hc", () => {
     await run
     expect(calls[0]).toEqual(["hc", "get", "t1", "--json"])
     expect(calls[1]!.slice(0, 9)).toEqual([
-      "hc", "run", "--bg", "--json", "--outlive-parent", "--no-parent", "--label", "herdr.space=sp1", "--name",
+      "hc", "run", "--bg", "--json", "--outlive-parent", "--no-notify", "--no-parent", "--label", "herdr.space=sp1",
     ])
+  })
+
+  test("a project gets its own space, opened by its tree pane; a lead opens a tab there, a contributor nests under the pane", async () => {
+    let paneUp = false
+    const answer = (argv: ReadonlyArray<string>) => {
+      if (argv[0] === "herdr-app") return ok({})
+      if (argv[1] === "get" && argv[2] === "t1") return ok({ address: "t1", state: "live", labels: { "herdr.space": "sp1" } })
+      if (argv[1] === "get") return paneUp ? ok({ address: "t2", state: "live" }) : notFound(argv[2]!)
+      if (argv[1] === "run" && argv.includes("tree")) {
+        paneUp = true
+        return ok({ address: "t2" })
+      }
+      return ok({ address: "t7" })
+    }
+    const lead = new SessionSpec({ ...spec, name: "suppco-15-lead", role: "lead", project: "suppco" })
+    const worker = new SessionSpec({ ...spec, project: "suppco" })
+    const { calls, run } = withTerminal(answer, Effect.forEach([lead, worker], (s) => Host.use((h) => h.start(s))))
+    await run
+    const runs = calls.filter((c) => c[0] === "hc" && c[1] === "run")
+    expect(runs).toHaveLength(3)
+    expect(runs[0]).toContain("herdr.space=ab-suppco")
+    expect(runs[0]).toContain("--no-parent")
+    expect(calls).toContainEqual(["herdr-app", "do", "space.rename", "--id", "ab-suppco", "--name", "suppco"])
+    expect(runs[1]).toEqual(expect.arrayContaining(["--parent", "ab-suppco", "--label", "herdr.space=ab-suppco"]))
+    expect(runs[2]).toEqual(expect.arrayContaining(["--parent", "ab-suppco"]))
+    expect(runs[2]!.some((a) => a.startsWith("herdr.space="))).toBe(false)
   })
 
   test("a runner's terminal without a space, or one hc cannot find, leaves the session in the runner's tab", async () => {
@@ -91,8 +119,9 @@ describe("herdr host, fake hc", () => {
       Effect.forEach([first, second], (name) => Host.use((h) => h.start(new SessionSpec({ ...spec, name })))),
     )
     await run
-    expect(calls[0]![6]).toMatch(/^[a-z0-9_-]{1,32}$/)
-    expect(calls[0]![6]).not.toBe(calls[1]![6])
+    const nameOf = (c: ReadonlyArray<string>) => c[c.indexOf("--name") + 1]
+    expect(nameOf(calls[0]!)).toMatch(/^[a-z0-9_-]{1,32}$/)
+    expect(nameOf(calls[0]!)).not.toBe(nameOf(calls[1]!))
   })
 
   for (const shape of ["stderr", "json-error", "first-message"] as const) {
@@ -203,6 +232,7 @@ describe.skipIf(!realHc)("herdr host, real hc", () => {
     const name = `ab-hosts-test-${process.pid}`
     const h = await run(Host.use((host) => host.start(new SessionSpec({
       name,
+      role: "implementer",
       cwd: process.cwd(),
       command: ["sh", "-c", "sleep 20"],
       prompt: "unused",

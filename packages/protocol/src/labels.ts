@@ -37,8 +37,6 @@ export const label = {
   sessionId: "ab.session.id",
   /** Task root: where the session runs, as the host describes it (a tab, a process and its log). */
   sessionWhere: "ab.session.where",
-  /** Task root: the host's place the session opened in (a Herdr tab); its children's sessions open there too. */
-  sessionPlace: "ab.session.place",
   /** Task root: when the session started, in milliseconds since the epoch. */
   sessionAt: "ab.session.at",
   /** Task root: the claim (`<epoch>.<nonce>`) the session works under; the record is current only while it matches `ab.claim`. */

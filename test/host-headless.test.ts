@@ -15,7 +15,7 @@ const run = <A, E>(effect: Effect.Effect<A, E, Host>, config: Parameters<typeof 
   Effect.runPromise(effect.pipe(Effect.provide(layer(config))))
 
 const spec = (name: string, script: string, env: Record<string, string> = {}) =>
-  new SessionSpec({ name, cwd, command: ["sh", "-c", script, "agent"], prompt: "do the task", env })
+  new SessionSpec({ name, role: "implementer", cwd, command: ["sh", "-c", script, "agent"], prompt: "do the task", env })
 
 const start = (s: SessionSpec) =>
   run(Host.use((h) => h.start(s))).then((handle) => {

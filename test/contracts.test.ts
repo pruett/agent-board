@@ -424,6 +424,7 @@ const hostStub = Layer.succeed(
 
 const spec = new SessionSpec({
   name: "suppco-412-implementer",
+  role: "implementer",
   cwd: "/tmp/suppco",
   command: ["claude", "--model", "opus"],
   prompt: "You are the implementer. Add retry.",
