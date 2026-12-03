@@ -82,8 +82,9 @@ export const herdrName = (name: string): string => {
   return `${kept === "" ? "session" : kept}-${shortHash(name)}`
 }
 
-/** The Herdr space of the orchestrator when the runner has none of its own. */
+/** The orchestrator's own space, agent-board's HQ (like fleet's `fleet-hq`), and the name it shows. */
 export const hqSpace = "ab-hq"
+export const hqName = "🧭 agent-board"
 
 /** The hc name of a role's standing session: `ab-orchestrator`, or `ab-lead-<project>`. */
 export const standingName = (role: "orchestrator" | "lead", project?: string): string =>
@@ -235,7 +236,7 @@ export const make = (config: HerdrConfig = {}) =>
 
     /**
      * A standing session, after fleet's Captain and leads: one orchestrator for the board, opened as
-     * the first pane of the runner's space (else `ab-hq`), and one lead per project, opened as the
+     * the first pane of its own HQ space (`ab-hq`), and one lead per project, opened as the
      * first pane of the project's space. It lives across tasks: the first task starts it with the
      * whole prompt; each later one is sent into it as a message with the task alone.
      */
@@ -253,7 +254,7 @@ export const make = (config: HerdrConfig = {}) =>
         if (Option.isSome(got)) yield* commands.run([hc, "rm", name]).pipe(Effect.ignore)
         const [spaceId, spaceName] = spec.role === "lead" && spec.project !== undefined
           ? [projectSpace(spec.project), spec.project]
-          : [Option.getOrElse(space, () => hqSpace), Option.isSome(space) ? undefined : "agent-board"]
+          : [hqSpace, hqName]
         // A standing session works on many tasks, so its environment names none; each task's message does.
         const { AGENT_BOARD_TASK: _, ...env } = spec.env
         const envArgs = Object.entries(env).map(([k, v]) => `${k}=${v}`)
@@ -270,7 +271,7 @@ export const make = (config: HerdrConfig = {}) =>
         if (spaceName !== undefined) {
           yield* commands.run([herdrApp, "do", "space.rename", "--id", spaceId, "--name", spaceName]).pipe(Effect.ignore)
         }
-        const where = spec.role === "lead" ? `space ${spec.project}` : "the board's space"
+        const where = spec.role === "lead" ? `space ${spec.project}` : "HQ"
         return new SessionHandle({ host, id: name, where: `Herdr: standing ${spec.role} in ${where}, "${name}" (${out.value.address})` })
       }))
 

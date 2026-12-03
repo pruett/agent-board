@@ -118,7 +118,7 @@ describe("herdr host, fake hc", () => {
     expect(calls.filter((c) => c[1] === "send")).toHaveLength(1)
   })
 
-  test("the orchestrator is standing in the runner's space; stop leaves a standing session running", async () => {
+  test("the orchestrator is standing in its own HQ space; stop leaves a standing session running", async () => {
     const orchestrator = new SessionSpec({ ...spec, name: "orchestrator-3-orchestrator", role: "orchestrator" })
     const { calls, run } = withTerminal(
       standingHc(new Set()),
@@ -126,7 +126,8 @@ describe("herdr host, fake hc", () => {
     )
     const started = await run
     expect(started.id).toBe("ab-orchestrator")
-    expect(calls.find((c) => c[1] === "run")).toEqual(expect.arrayContaining(["--label", "herdr.space=sp1", "--name", "ab-orchestrator"]))
+    expect(calls.find((c) => c[1] === "run")).toEqual(expect.arrayContaining(["--label", "herdr.space=ab-hq", "--name", "ab-orchestrator"]))
+    expect(calls).toContainEqual(["herdr-app", "do", "space.rename", "--id", "ab-hq", "--name", "🧭 agent-board"])
     expect(calls.filter((c) => c[1] === "kill")).toHaveLength(0)
   })
 

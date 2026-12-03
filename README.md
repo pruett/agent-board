@@ -161,7 +161,7 @@ task with the reason. A session that runs past `--session-limit` is stopped and 
 `runner --json` logs one JSON object per line.
 
 In Herdr, the layout follows fleet's: the orchestrator is one standing session (`ab-orchestrator`)
-in the runner's space; each project's lead is one standing session (`ab-lead-<project>`), the
+in its own HQ space (`ab-hq`, shown as 🧭 agent-board); each project's lead is one standing session (`ab-lead-<project>`), the
 first pane of the project's own space; contributors open beneath their lead. A standing session
 outlives its tasks: the first task starts it, each later one is sent into it with the task alone,
 and you can type to it directly (the orchestrator answers from the board and files new work with
