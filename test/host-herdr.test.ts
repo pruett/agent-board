@@ -21,7 +21,7 @@ const handle = new SessionHandle({ host: "herdr", id: "t7", where: `Herdr tab "s
 
 const withFake = <A, E>(answer: (argv: ReadonlyArray<string>) => CommandResult, effect: Effect.Effect<A, E, Host>) => {
   const fake = fakeHerdr(answer)
-  const run = Effect.runPromise(effect.pipe(Effect.provide(layerNoDeps().pipe(Layer.provide(fake.layer)))))
+  const run = Effect.runPromise(effect.pipe(Effect.provide(layerNoDeps({ settleSeconds: 0 }).pipe(Layer.provide(fake.layer)))))
   return { calls: fake.calls, run }
 }
 
@@ -54,7 +54,7 @@ describe("herdr host, fake hc", () => {
     argv[1] === "get" ? ok({ address: "t1", state: "live", labels }) : ok({ address: "t7" })
   const withTerminal = <A, E>(answer: (argv: ReadonlyArray<string>) => CommandResult, effect: Effect.Effect<A, E, Host>) => {
     const fake = fakeHerdr(answer)
-    const run = Effect.runPromise(effect.pipe(Effect.provide(layerNoDeps({ terminal: "t1" }).pipe(Layer.provide(fake.layer)))))
+    const run = Effect.runPromise(effect.pipe(Effect.provide(layerNoDeps({ terminal: "t1", settleSeconds: 0 }).pipe(Layer.provide(fake.layer)))))
     return { calls: fake.calls, run }
   }
 
@@ -266,7 +266,7 @@ const realHc = Boolean(process.env.HC_TERMINAL_ID) && Bun.which("hc") !== null
 
 describe.skipIf(!realHc)("herdr host, real hc", () => {
   const started: Array<SessionHandle> = []
-  const run = <A, E>(effect: Effect.Effect<A, E, Host>) => Effect.runPromise(effect.pipe(Effect.provide(layer())))
+  const run = <A, E>(effect: Effect.Effect<A, E, Host>) => Effect.runPromise(effect.pipe(Effect.provide(layer({ settleSeconds: 0 }))))
 
   afterAll(async () => {
     for (const h of started) {
@@ -292,4 +292,15 @@ describe.skipIf(!realHc)("herdr host, real hc", () => {
     const after = await run(pollUntil(Host.use((host) => host.status(h)), (s) => s._tag === "Exited"))
     expect(after._tag).toBe("Exited")
   }, 15_000)
+})
+
+describe("herdr host, Claude's folder trust", () => {
+  test("a new session showing the trust question gets 'Yes, I trust this folder' chosen", async () => {
+    const fake = fakeHerdr((argv) => {
+      if (argv[1] === "read") return { exitCode: 0, stdout: " Is this a project you trust?\n ❯ No, exit\n   Yes, I trust this folder\n", stderr: "" }
+      return ok({ address: "t7", state: "live" })
+    })
+    await Effect.runPromise(Host.use((h) => h.start(spec)).pipe(Effect.provide(layerNoDeps({ settleSeconds: 1 }).pipe(Layer.provide(fake.layer)))))
+    expect(fake.calls).toContainEqual(["hc", "keys", "t7", "down", "enter"])
+  })
 })

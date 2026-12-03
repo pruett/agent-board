@@ -20,6 +20,8 @@ export interface HerdrConfig {
    * each session opens as its own tab in that space instead of inside the runner's tab.
    */
   readonly terminal?: string
+  /** How long to watch a new session for Claude's folder-trust question. Default 20 seconds. */
+  readonly settleSeconds?: number
 }
 
 export const defaults = { hc: "hc", herdrApp: "herdr-app" } as const
@@ -125,6 +127,8 @@ const LabelsOutput = Schema.Struct({
 const GetOutput = Schema.Struct({
   address: Schema.optionalKey(Schema.String),
   state: Schema.String,
+  /** What the agent reports, once it does: `{ state: "working" | "done" | "blocked", ... }`. */
+  status: Schema.optionalKey(Schema.NullOr(Schema.Struct({ state: Schema.optionalKey(Schema.String) }))),
   exit_code: Schema.optionalKey(Schema.NullOr(Schema.Int)),
   signal: Schema.optionalKey(Schema.NullOr(Schema.Int)),
 })
@@ -201,6 +205,31 @@ export const make = (config: HerdrConfig = {}) =>
     }
 
     /**
+     * After fleet's `settle`: Claude asks before working in a folder it has not seen, and would wait
+     * there for a person. Watch the new session until it works or is idle, choosing "Yes, I trust
+     * this folder" if asked; give up quietly after about 20 seconds. The runner chose the folder.
+     */
+    const settle = (terminal: string) =>
+      Effect.gen(function*() {
+        for (let i = 0; i < (config.settleSeconds ?? 20) * 2; i++) {
+          const screen = yield* commands.run([hc, "read", terminal, "--lines", "0"]).pipe(
+            Effect.map((r) => (r.exitCode === 0 ? r.stdout : "")),
+            Effect.orElseSucceed(() => ""),
+          )
+          if (screen.includes("trust this folder")) {
+            const chosen = screen.split("\n").find((line) => line.includes("❯")) ?? ""
+            yield* commands.run([hc, "keys", terminal, ...(chosen.includes("Yes") ? [] : ["down"]), "enter"]).pipe(Effect.ignore)
+            return
+          }
+          const got = yield* lookup(terminal)
+          if (Option.isNone(got) || got.value.state !== "live") return
+          const agent = got.value.status?.state
+          if (agent === "working" || agent === "done") return
+          yield* Effect.sleep("500 millis")
+        }
+      })
+
+    /**
      * A standing session, after fleet's Captain and leads: one orchestrator for the board, opened as
      * the first pane of the runner's space (else `ab-hq`), and one lead per project, opened as the
      * first pane of the project's space. It lives across tasks: the first task starts it with the
@@ -233,6 +262,7 @@ export const make = (config: HerdrConfig = {}) =>
         if (result.exitCode !== 0) return yield* startFailed(`hc run failed for "${name}": ${describe(result)}`)
         const out = decodeJson(RunOutput, result.stdout)
         if (Option.isNone(out)) return yield* startFailed(`hc run printed no terminal address for "${name}"`)
+        yield* settle(out.value.address)
         if (spaceName !== undefined) {
           yield* commands.run([herdrApp, "do", "space.rename", "--id", spaceId, "--name", spaceName]).pipe(Effect.ignore)
         }
@@ -280,6 +310,7 @@ export const make = (config: HerdrConfig = {}) =>
           `first message not sent to ${address} ("${name}")${first_message.reason ? `: ${first_message.reason}` : ""}`,
         )
       }
+      yield* settle(address)
       const where = placed.where === "child"
         ? `Herdr: under the ${spec.project} lead, "${spec.name}" (${address})`
         : spec.project !== undefined && Option.isSome(space)
