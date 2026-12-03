@@ -1,6 +1,6 @@
 /** The runner's side over the board: claim the oldest ready task for its roles, keep it, report on it. */
 import { Duration, Effect, Layer, Option } from "effect"
-import { Board, BoardClaim } from "./Board.ts"
+import { Board, BoardClaim, type TaskId } from "./Board.ts"
 import { Caller } from "./Caller.ts"
 import type { Role } from "./chain.ts"
 import { Claim, Claims, ClaimState, type NextOptions, Orphan, RecordedSession } from "./Claims.ts"
@@ -83,6 +83,7 @@ export const ClaimsLive = (options: ClaimsOptions = {}): Layer.Layer<Claims, nev
           [label.sessionWhere]: session.where.slice(0, 256),
           [label.sessionAt]: String(session.startedAt),
           [label.sessionClaim]: claim.lease,
+          ...(session.place === undefined ? {} : { [label.sessionPlace]: session.place }),
         })
         yield* board.reply(claim.task.id, `started · ${caller.machine} · ${where}`)
       })
@@ -111,6 +112,7 @@ export const ClaimsLive = (options: ClaimsOptions = {}): Layer.Layer<Claims, nev
             id,
             where: l[label.sessionWhere] ?? "",
             startedAt: Number(l[label.sessionAt] ?? "0"),
+            ...(l[label.sessionPlace] === undefined ? {} : { place: l[label.sessionPlace] }),
           })
           if (t.state === "claimed" && l[label.claim] === lease && t.epoch === epoch) {
             found.push(new Orphan({ task: task.value, session, claim: Option.some(new Claim({ task: task.value, lease })) }))
@@ -128,6 +130,11 @@ export const ClaimsLive = (options: ClaimsOptions = {}): Layer.Layer<Claims, nev
         return new Claim({ task: claimed, lease: won.lease })
       })
 
-      return Claims.of({ next, renew, release, state, fail, started, orphans, reclaim })
+      const placeOf = Effect.fn("Claims.placeOf")(function*(id: TaskId) {
+        const t = yield* board.task(id)
+        return Option.fromNullishOr(t.labels[label.sessionPlace])
+      })
+
+      return Claims.of({ next, renew, release, state, fail, started, orphans, reclaim, placeOf })
     }),
   )

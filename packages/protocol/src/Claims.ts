@@ -3,7 +3,7 @@
  * session. Wraps the board's task claim; nothing else may claim.
  */
 import { Context, type Effect, type Option, Schema } from "effect"
-import { TaskState } from "./Board.ts"
+import { type TaskId, TaskState } from "./Board.ts"
 import type { Role } from "./chain.ts"
 import type { BoardError } from "./errors.ts"
 import { Task } from "./Read.ts"
@@ -36,6 +36,8 @@ export class RecordedSession extends Schema.Class<RecordedSession>("@agent-board
   where: Schema.String,
   /** When it started, in milliseconds since the epoch. */
   startedAt: Schema.Number,
+  /** The host's place it opened in (a Herdr tab), which later sessions of its task and its children open in. */
+  place: Schema.optionalKey(Schema.String),
 }) {}
 
 /**
@@ -55,7 +57,7 @@ export interface NextOptions {
   readonly exclude?: ReadonlyArray<string>
 }
 
-/** The runner's verbs: next, renew, release, state, fail, started, orphans, reclaim. */
+/** The runner's verbs: next, renew, release, state, fail, started, orphans, reclaim, placeOf. */
 export class Claims extends Context.Service<Claims, {
   /** The oldest ready task for any of these roles; waits a while, then none. */
   next(roles: ReadonlyArray<Role>, options?: NextOptions): Effect.Effect<Option.Option<Claim>, BoardError>
@@ -80,4 +82,6 @@ export class Claims extends Context.Service<Claims, {
   orphans(roles: ReadonlyArray<Role>, options?: NextOptions): Effect.Effect<ReadonlyArray<Orphan>, BoardError>
   /** Claim a ready task again for the session already working on it; the record moves to the new claim. */
   reclaim(task: Task): Effect.Effect<Claim, BoardError>
+  /** The place the last session on a task opened in (a Herdr tab), if one was recorded. */
+  placeOf(task: TaskId): Effect.Effect<Option.Option<string>, BoardError>
 }>()("@agent-board/protocol/Claims") {}

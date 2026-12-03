@@ -107,6 +107,17 @@ const GetOutput = Schema.Struct({
   signal: Schema.optionalKey(Schema.NullOr(Schema.Int)),
 })
 
+/** `herdr-app ls`: the window's spaces, their tabs and the terminals in each. */
+const LsOutput = Schema.Struct({
+  spaces: Schema.Array(Schema.Struct({
+    id: Schema.String,
+    tabs: Schema.Array(Schema.Struct({
+      id: Schema.String,
+      terminals: Schema.Array(Schema.Struct({ terminal: Schema.String })),
+    })),
+  })),
+})
+
 const ErrorOutput = Schema.Struct({
   error: Schema.Struct({ kind: Schema.String, message: Schema.optionalKey(Schema.String) }),
 })
@@ -158,17 +169,73 @@ export const make = (config: HerdrConfig = {}) =>
       onSome: (id) => ["--no-parent", "--label", `herdr.space=${id}`],
     })
 
+    /** The tab a terminal sits in, once the window has placed it (it does so a moment after hc run). */
+    const tabOf = (address: string) =>
+      Effect.gen(function*() {
+        for (let i = 0; i < 10; i++) {
+          const ls = yield* commands.run([herdrApp, "ls"]).pipe(Effect.option)
+          if (Option.isSome(ls) && ls.value.exitCode === 0) {
+            const out = decodeJson(LsOutput, ls.value.stdout)
+            if (Option.isSome(out)) {
+              for (const s of out.value.spaces) {
+                for (const t of s.tabs) if (t.terminals.some((x) => x.terminal === address)) return Option.some(t.id)
+              }
+            }
+          }
+          yield* Effect.sleep("200 millis")
+        }
+        return Option.none<string>()
+      })
+
+    /**
+     * A new tab for a project, opened by a pane that shows `agent-board tree <project>` every 5 s and
+     * holds the tab open between sessions. Named after the project; none when Herdr won't place it.
+     */
+    const projectTab = (spec: SessionSpec, project: string) =>
+      Effect.gen(function*() {
+        if (Option.isNone(space)) return Option.none<string>()
+        const watch = `while :; do clear; agent-board tree "$AGENT_BOARD_PROJECT"; sleep 5; done`
+        const result = yield* commands.run([
+          hc, "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--label", `herdr.space=${space.value}`,
+          "--name", herdrName(`${spec.name}-tree`), "--cwd", spec.cwd, "--",
+          "env", `AGENT_BOARD_PROJECT=${project}`, "sh", "-c", watch,
+        ]).pipe(Effect.option)
+        if (Option.isNone(result) || result.value.exitCode !== 0) return Option.none<string>()
+        const out = decodeJson(RunOutput, result.value.stdout)
+        if (Option.isNone(out)) return Option.none<string>()
+        const tab = yield* tabOf(out.value.address)
+        if (Option.isSome(tab)) {
+          yield* commands.run([herdrApp, "do", "tab.rename", "--id", tab.value, "--name", project]).pipe(Effect.ignore)
+        }
+        return tab
+      })
+
     const start = Effect.fn("HerdrHost.start")(function*(spec: SessionSpec) {
       const name = herdrName(spec.name)
       // Everything start puts in an error goes through here: hc may echo the argv, which holds the env.
       const startFailed = (reason: string) => fail("start", redact(reason, spec.env))
       // hc run does not pass our environment on, so the agent gets it through `env`.
       const envArgs = Object.entries(spec.env).map(([k, v]) => `${k}=${v}`)
-      const argv = [
-        hc, "run", "--bg", "--json", "--outlive-parent", ...placement, "--name", name, "--cwd", spec.cwd, "--",
+      // In a space, a session opens in the tab it was given (a split beside the others there). A
+      // project's first session (its lead's) gets a tab of its own, held open by a pane showing the
+      // project's tree, so the tab outlives each session and its contributors open there too.
+      const project = spec.env.AGENT_BOARD_PROJECT
+      const tabFor = spec.place !== undefined
+        ? Option.some(spec.place)
+        : Option.isSome(space) && project !== undefined
+        ? yield* projectTab(spec, project)
+        : Option.none<string>()
+      const intoTab = Option.isSome(space) && Option.isSome(tabFor) ? ["--label", `herdr.tab=${tabFor.value}`] : []
+      const place = Option.getOrUndefined(tabFor)
+      const argvWith = (tab: ReadonlyArray<string>) => [
+        hc, "run", "--bg", "--json", "--outlive-parent", ...placement, ...tab, "--name", name, "--cwd", spec.cwd, "--",
         "env", ...envArgs, ...spec.command, spec.prompt,
       ]
-      const result = yield* commands.run(argv).pipe(Effect.mapError((e) => startFailed(e.reason)))
+      let result = yield* commands.run(argvWith(intoTab)).pipe(Effect.mapError((e) => startFailed(e.reason)))
+      // The tab may be gone (closed by hand): open a new one instead.
+      if (result.exitCode !== 0 && intoTab.length > 0) {
+        result = yield* commands.run(argvWith([])).pipe(Effect.mapError((e) => startFailed(e.reason)))
+      }
       if (result.exitCode !== 0) return yield* startFailed(`hc run failed for "${name}": ${describe(result)}`)
       const out = decodeJson(RunOutput, result.stdout)
       if (Option.isNone(out)) return yield* startFailed(`hc run printed no terminal address for "${name}"`)
@@ -178,7 +245,16 @@ export const make = (config: HerdrConfig = {}) =>
           `first message not sent to ${address} ("${name}")${first_message.reason ? `: ${first_message.reason}` : ""}`,
         )
       }
-      return new SessionHandle({ host, id: address, where: `Herdr tab "${spec.name}" (${address})` })
+      if (Option.isNone(space)) return new SessionHandle({ host, id: address, where: `Herdr tab "${spec.name}" (${address})` })
+      const tab = yield* tabOf(address)
+      // A new tab is named after the session that opened it.
+      if (Option.isSome(tab) && tab.value !== place) {
+        yield* commands.run([herdrApp, "do", "tab.rename", "--id", tab.value, "--name", spec.name]).pipe(Effect.ignore)
+      }
+      const where = Option.isSome(tab) && tab.value === place
+        ? `Herdr pane "${spec.name}" (${address}) in tab ${tab.value}`
+        : `Herdr tab "${spec.name}" (${address})`
+      return new SessionHandle({ host, id: address, where, ...(Option.isSome(tab) ? { place: tab.value } : {}) })
     })
 
     const status = Effect.fn("HerdrHost.status")(function*(handle: SessionHandle) {
