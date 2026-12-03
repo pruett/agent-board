@@ -160,6 +160,10 @@ parent hears. A session that cannot start (say its working directory does not ex
 task with the reason. A session that runs past `--session-limit` is stopped and its task failed.
 `runner --json` logs one JSON object per line.
 
+In Herdr, `agent-board up` opens HQ, like `fleet up`: the orchestrator, standing and idle so you
+can talk to it at once, and this machine's runner as a tab beside it (`ab-runner`), then shows
+that space. It starts only what is not running, so it is safe to rerun.
+
 In Herdr, the layout follows fleet's: the orchestrator is one standing session (`ab-orchestrator`)
 in its own HQ space (`ab-hq`, shown as 🧭 agent-board); each project's lead is one standing session (`ab-lead-<project>`), the
 first pane of the project's own space; contributors open beneath their lead. A standing session
