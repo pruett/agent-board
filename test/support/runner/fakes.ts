@@ -58,6 +58,8 @@ interface Held {
 /** The in-memory board. */
 export class FakeBoard {
   readonly tasks = new Map<string, Held>()
+  /** The org's open projects. */
+  projects: Array<string> = []
   readonly calls = {
     next: 0,
     nextProjects: [] as Array<ReadonlyArray<string> | undefined>,
@@ -201,6 +203,12 @@ export class FakeBoard {
     roleHistory: () => Effect.succeed([]),
     roleReset: () => Effect.void,
     resolve: (session) => Effect.sync(() => this.resolved(session.project, session.role)),
+    projects: () => Effect.sync(() => [...this.projects]),
+    makeProject: (name) => Effect.sync(() => !this.projects.includes(name) && this.projects.push(name) > 0),
+    closeProject: (name) => Effect.sync(() => {
+      this.projects = this.projects.filter((p) => p !== name)
+      return []
+    }),
   }))
 }
 
@@ -211,6 +219,9 @@ export const note = (id: string, text: string, role?: Role): Note =>
 /** The fake host: sessions by id, each running until the test ends it. */
 export class FakeHost {
   readonly starts: Array<SessionSpec> = []
+  /** Projects the host keeps something open for, and those it was told to close. */
+  open: Array<string> = []
+  readonly closed: Array<string> = []
   readonly stops: Array<string> = []
   readonly status = new Map<string, SessionStatus>()
   /** How many upcoming `start` calls fail. */
@@ -243,6 +254,12 @@ export class FakeHost {
         this.status.set(handle.id, { _tag: "Exited", code: 143 })
       }),
     show: () => Effect.void,
+    projects: () => Effect.sync(() => [...this.open]),
+    closeProject: (project) =>
+      Effect.sync(() => {
+        this.closed.push(project)
+        this.open = this.open.filter((p) => p !== project)
+      }),
   }))
 }
 

@@ -31,6 +31,25 @@ const withRunner = async (
 
 const seconds = (n: number) => TestClock.adjust(`${n} seconds`)
 
+describe("runner: closed projects", () => {
+  test("a project the host keeps open but the board no longer lists is closed in the host, once", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.projects = ["keep"]
+    host.open = ["keep", "gone"]
+    await withRunner(board, host, seconds(150), { roles: ["lead"] })
+    expect(host.closed).toEqual(["gone"])
+  })
+
+  test("only a runner serving leads closes projects", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    host.open = ["gone"]
+    await withRunner(board, host, seconds(150), { roles: ["implementer"] })
+    expect(host.closed).toEqual([])
+  })
+})
+
 describe("runner: one task", () => {
   test("a ready task starts exactly one session with the right spec and one start line", async () => {
     const board = new FakeBoard()

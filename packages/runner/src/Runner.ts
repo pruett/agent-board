@@ -415,6 +415,31 @@ const adoptOrphans = (config: RunnerConfig, supervising: Supervising, slots: Sem
     }
   })
 
+/** How often the runner looks for projects that closed. */
+const closeEvery = Duration.minutes(1)
+
+/**
+ * Every minute: each project the host keeps something open for (Herdr: a standing lead) that the
+ * board no longer lists, the host closes. Only the lead's runner does this, so one runner per
+ * machine closes each project once; a failed look is logged and tried again next time.
+ */
+const closeProjects = (config: RunnerConfig) =>
+  Effect.gen(function*() {
+    const host = yield* Host
+    const entries = yield* Entries
+    const open = yield* host.projects()
+    if (open.length === 0) return
+    const known = yield* entries.projects()
+    for (const project of open.filter((p) => !known.includes(p))) {
+      yield* host.closeProject(project)
+      yield* Effect.logInfo("project closed").pipe(Effect.annotateLogs({ project }))
+    }
+  }).pipe(
+    Effect.catchCause((cause) => Effect.logWarning("could not close projects", Cause.pretty(cause))),
+    Effect.repeat(Schedule.spaced(closeEvery)),
+    Effect.when(Effect.succeed(config.roles.includes("lead"))),
+  )
+
 /**
  * Run until interrupted: pick up this machine's sessions left by an earlier runner, then claim
  * ready tasks for the configured roles, up to `maxSessions` at once, and supervise each session
@@ -439,6 +464,9 @@ export const run: Effect.Effect<never, never, Runner | Claims | Read | Entries |
     const intake = yield* Effect.serviceOption(Intake)
     if (Option.isSome(intake)) yield* Effect.forkScoped(intake.value.run)
   }
+
+  // Close what the host keeps open for a project the board no longer has (`project close`).
+  yield* Effect.forkScoped(closeProjects(config))
 
   const next = Effect.gen(function*() {
     // Wait until a session slot is free, without holding it while no task is ready.

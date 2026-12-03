@@ -1,5 +1,5 @@
 /**
- * Contract 3: a host is an app that sessions run inside (headless, Herdr, Rex, cloud). Four calls,
+ * Contract 3: a host is an app that sessions run inside (headless, Herdr, Rex, cloud). Six calls,
  * plain data in and out, so a host can become a separate program later.
  */
 import { Context, type Effect, Schema } from "effect"
@@ -53,7 +53,7 @@ export class HostError extends Schema.TaggedError<HostError>()("HostError", {
   cause: Schema.optionalKey(Schema.Defect()),
 }) {}
 
-/** The host contract: start, status, stop, show. */
+/** The host contract: start, status, stop, show; and the projects it keeps sessions open for. */
 export class Host extends Context.Service<Host, {
   /** Open a session for the spec; returns where it is running. */
   start(spec: SessionSpec): Effect.Effect<SessionHandle, HostError>
@@ -63,4 +63,8 @@ export class Host extends Context.Service<Host, {
   stop(handle: SessionHandle): Effect.Effect<void, HostError>
   /** Bring the session in front of you; may do nothing. */
   show(handle: SessionHandle): Effect.Effect<void, HostError>
+  /** The projects this host keeps something open for between tasks (Herdr: a standing lead); none for most hosts. */
+  projects(): Effect.Effect<ReadonlyArray<string>, HostError>
+  /** Close what this host keeps open for a closed project (Herdr: its standing lead and space); may do nothing. */
+  closeProject(project: string): Effect.Effect<void, HostError>
 }>()("@agent-board/runner/Host") {}

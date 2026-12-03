@@ -304,3 +304,21 @@ describe("herdr host, Claude's folder trust", () => {
     expect(fake.calls).toContainEqual(["hc", "keys", "t7", "down", "enter"])
   })
 })
+
+describe("herdr host, projects", () => {
+  test("projects are the standing leads' agent-board.project labels; closing one kills its lead and closes its space", async () => {
+    const fake = fakeHerdr((argv) => {
+      if (argv[1] === "ls") return ok({ terminals: [{ name: "ab-lead-suppco" }, { name: "ab-orchestrator" }, { name: "suppco-9-implementer" }] })
+      if (argv[1] === "get") return ok({ address: "t2", state: "live", labels: { "agent-board.project": "suppco", "agent-board.role": "lead" } })
+      return ok({})
+    })
+    const found = await Effect.runPromise(
+      Host.use((h) => h.projects().pipe(Effect.tap(() => h.closeProject("suppco")))).pipe(
+        Effect.provide(layerNoDeps({ settleSeconds: 0 }).pipe(Layer.provide(fake.layer))),
+      ),
+    )
+    expect(found).toEqual(["suppco"])
+    expect(fake.calls).toContainEqual(["hc", "kill", "ab-lead-suppco", "--json"])
+    expect(fake.calls).toContainEqual(["herdr-app", "do", "space.close", "--id", "ab-suppco", "--confirmed", "true"])
+  })
+})

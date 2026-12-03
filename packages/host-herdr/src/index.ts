@@ -133,6 +133,10 @@ const GetOutput = Schema.Struct({
   signal: Schema.optionalKey(Schema.NullOr(Schema.Int)),
 })
 
+const LsOutput = Schema.Struct({
+  terminals: Schema.Array(Schema.Struct({ name: Schema.optionalKey(Schema.NullOr(Schema.String)) })),
+})
+
 const ErrorOutput = Schema.Struct({
   error: Schema.Struct({ kind: Schema.String, message: Schema.optionalKey(Schema.String) }),
 })
@@ -357,7 +361,34 @@ export const make = (config: HerdrConfig = {}) =>
       return yield* fail("show", `herdr-app could not focus ${address}: ${Option.isSome(focused) ? describe(focused.value) : "did not run"}`)
     })
 
-    return Host.of({ start, status, stop, show })
+    /** The projects with a standing lead: live terminals named ab-lead-…, read for their agent-board.project label. */
+    const projects = Effect.fn("HerdrHost.projects")(function*() {
+      const result = yield* commands.run([hc, "ls", "--json"]).pipe(Effect.mapError((e) => fail("projects", e.reason, e)))
+      if (result.exitCode !== 0) return yield* fail("projects", `hc ls failed: ${describe(result)}`)
+      const listed = decodeJson(LsOutput, result.stdout)
+      if (Option.isNone(listed)) return yield* fail("projects", "hc ls printed something unexpected")
+      const found = new Set<string>()
+      for (const t of listed.value.terminals) {
+        if (!t.name?.startsWith("ab-lead-")) continue
+        const got = yield* commands.run([hc, "get", t.name, "--json"]).pipe(Effect.option)
+        if (Option.isNone(got) || got.value.exitCode !== 0) continue
+        const labels = decodeJson(LabelsOutput, got.value.stdout).pipe(Option.flatMap((o) => Option.fromNullishOr(o.labels)))
+        const project = Option.getOrUndefined(labels)?.["agent-board.project"]
+        if (project !== undefined && t.name === standingName("lead", project)) found.add(project)
+      }
+      return [...found]
+    })
+
+    /** End the project's standing lead (its contributors are its children and end with it) and close its space. */
+    const closeProject = Effect.fn("HerdrHost.closeProject")(function*(project: string) {
+      const lead = standingName("lead", project)
+      const killed = yield* commands.run([hc, "kill", lead, "--json"]).pipe(Effect.mapError((e) => fail("closeProject", e.reason, e)))
+      if (killed.exitCode !== 0 && !isNotFound(killed)) return yield* fail("closeProject", `hc kill ${lead} failed: ${describe(killed)}`)
+      yield* commands.run([hc, "rm", lead]).pipe(Effect.ignore)
+      yield* commands.run([herdrApp, "do", "space.close", "--id", projectSpace(project), "--confirmed", "true"]).pipe(Effect.ignore)
+    })
+
+    return Host.of({ start, status, stop, show, projects, closeProject })
   })
 
 /** The Herdr Host over a `HerdrCommands` the caller provides (tests use a fake). */

@@ -5,6 +5,7 @@
  */
 import { Context, type DateTime, type Effect, type Option, Schema } from "effect"
 import { Role } from "./chain.ts"
+import type { TaskId } from "./Board.ts"
 import type { BoardError, ProtocolError, UnknownSetting } from "./errors.ts"
 
 /** Where an entry lives: the org, or one project. */
@@ -35,6 +36,13 @@ export type Note = typeof Note.Type
 /** A role description: how a role behaves, the same in every project. Org scope only. */
 export const RoleDescription = Schema.Struct({ kind: Schema.Literal("role"), role: Role, text: Schema.String })
 export type RoleDescription = typeof RoleDescription.Type
+
+/** The org note that says a project exists; the orchestrator reads it in its prompt. */
+export const projectNote = (name: string): string => `Project ${name} exists: its lead works in p/${name}.`
+
+/** The project a note says exists, if it is a project note. */
+export const projectOfNote = (text: string): string | undefined =>
+  /^Project ([a-z0-9][a-z0-9-]*) exists: its lead works in p\/\1\.$/.exec(text)?.[1]
 
 /** One entry of context: a setting, a note or a role description. */
 export const Entry = Schema.Union([Setting, Note, RoleDescription])
@@ -85,6 +93,16 @@ export class Entries extends Context.Service<Entries, {
   roleHistory(role: Role): Effect.Effect<ReadonlyArray<EntryVersion>, BoardError>
   /** Drop the board's description for a role, so the CLI's default applies again. */
   roleReset(role: Role): Effect.Effect<void, ProtocolError>
+  /** The org's projects: one note each in the org's context, which the orchestrator reads. */
+  projects(): Effect.Effect<ReadonlyArray<string>, BoardError>
+  /** Make a project; false when it already exists. */
+  makeProject(name: string): Effect.Effect<boolean, ProtocolError>
+  /**
+   * Close a project (the owner or the orchestrator): cancel its open tasks, freeing any parent that
+   * waits on them, and drop it from the org's projects, so runners close what they keep open for it.
+   * Its own context stays, so making it again brings it back. Returns the tasks canceled.
+   */
+  closeProject(name: string, reason: string): Effect.Effect<ReadonlyArray<TaskId>, ProtocolError>
   /** Everything one session needs: effective settings, its working directory, its role description, its notes. */
   resolve(session: SessionContext): Effect.Effect<Resolved, BoardError>
 }>()("@agent-board/protocol/Entries") {}

@@ -9,6 +9,7 @@ import {
   BoardError,
   type Claim,
   Claims,
+  Entries,
   NotAllowed,
   Read,
   RecordedSession,
@@ -257,6 +258,38 @@ describe("cancel", () => {
     await claimed("lead")
     await talk("lead", lead.id, (t) => t.done("ok"))
     await claimed("orchestrator")
+  })
+})
+
+describe("closing a project", () => {
+  test("cancels its open tasks, frees the orchestrator's task that waited on its lead, and drops it from the projects", async () => {
+    const C = "closing"
+    expect(await as("owner", Entries.use((e) => e.makeProject(C)))).toBe(true)
+    expect(await as("owner", Entries.use((e) => e.makeProject(C)))).toBe(false)
+    expect(await as("owner", Entries.use((e) => e.projects()))).toContain(C)
+    const request = await tb.request("close test")
+    await claimed("orchestrator")
+    const lead = await talk("orchestrator", request.id, (t) => t.assign({ to: "lead", brief: "lead it", project: C }))
+    await talk("orchestrator", request.id, (t) => t.wait())
+    const leadClaim = await as("lead", Claims.use((c) => c.next(["lead"], { projects: [C] })), { project: C })
+    expect(Option.isSome(leadClaim)).toBe(true)
+    const impl = await as("lead", Talk.use((t) => t.assign({ to: "implementer", brief: "do it" })), { project: C, task: lead.id })
+    await as("lead", Talk.use((t) => t.wait()), { project: C, task: lead.id })
+
+    const refused = await exitAs("lead", Entries.use((e) => e.closeProject(C, "done")), { project: C })
+    expect(Exit.isFailure(refused)).toBe(true)
+
+    const canceled = await as("owner", Entries.use((e) => e.closeProject(C, "demo over")))
+    expect([...canceled].sort()).toEqual([lead.id, impl.id].sort())
+    expect(await stateOf(lead.id)).toBe("canceled")
+    expect(await stateOf(impl.id)).toBe("canceled")
+    expect(await stateOf(request.id)).toBe("ready")
+    expect(await as("owner", Entries.use((e) => e.projects()))).not.toContain(C)
+    // Made again, it is back.
+    expect(await as("owner", Entries.use((e) => e.makeProject(C)))).toBe(true)
+    // The orchestrator wakes to it, as its runner would, and reports.
+    expect((await claimed("orchestrator")).task.id).toBe(request.id)
+    await talk("orchestrator", request.id, (t) => t.done("closed"))
   })
 })
 

@@ -4,14 +4,16 @@
  * labels the root retired, so its history stays.
  */
 import { Effect, Layer, Option, Result, Schema } from "effect"
-import { Board, type Message, type ThreadSummary } from "./Board.ts"
+import { Board, type Message, type TaskId, type ThreadSummary } from "./Board.ts"
 import { Caller } from "./Caller.ts"
-import { contextRefusal, orgContextChannel, projectContextChannel, refusal, type Role, Role as RoleSchema } from "./chain.ts"
+import { contextRefusal, orgContextChannel, projectChannel, projectContextChannel, refusal, workChannel, type Role, Role as RoleSchema } from "./chain.ts"
 import {
   Entries,
   type Entry,
   type EntryVersion,
   type Note,
+  projectNote,
+  projectOfNote,
   type Resolved,
   type RoleDescription,
   type Scope,
@@ -250,7 +252,63 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
       return resolved
     })
 
-    return Entries.of({ show, set, remember, remove, history, roleShow, roleEdit, roleHistory, roleReset, resolve })
+    const projectNotes = show("org").pipe(
+      Effect.map((all) => all.flatMap((e) => (e.kind === "note" && projectOfNote(e.text) !== undefined ? [e] : []))),
+    )
+
+    const projects = Effect.fn("Entries.projects")(function*() {
+      return (yield* projectNotes).map((n) => projectOfNote(n.text)!)
+    })
+
+    const makeProject = Effect.fn("Entries.makeProject")(function*(name: string) {
+      yield* mayChange("project new")
+      if ((yield* projects()).includes(name)) return false
+      yield* remember("org", projectNote(name), "orchestrator")
+      return true
+    })
+
+    const closeProject = Effect.fn("Entries.closeProject")(function*(name: string, reason: string) {
+      if (role !== "owner" && role !== "orchestrator") {
+        return yield* new NotAllowed({ role, verb: "project close", reason: "the owner or the orchestrator closes a project" })
+      }
+      const notes = (yield* projectNotes).filter((n) => projectOfNote(n.text) === name)
+      if (notes.length === 0) return yield* new NotAllowed({ role, verb: "project close", reason: `there is no open project ${name}` })
+      const canceled: Array<TaskId> = []
+      for (const channel of [projectChannel(name), workChannel(name)]) {
+        for (const t of yield* board.listTasks(channel, { state: "all" })) {
+          if (t.state === "completed" || t.state === "canceled") continue
+          yield* board.cancel(t.id, `project ${name} closed: ${reason}`)
+          canceled.push(t.id)
+          // A parent outside the project (the orchestrator's task) stops waiting on it.
+          const parent = t.labels[label.parent]
+          if (parent !== undefined) {
+            const up = yield* board.task(parent as TaskId).pipe(Effect.option)
+            const open = Option.isSome(up) && up.value.state !== "canceled" && up.value.state !== "completed"
+            if (open && up.value.needs.includes(t.id)) {
+              yield* board.setNeeds(up.value.id, up.value.needs.filter((n) => n !== t.id))
+            }
+          }
+        }
+      }
+      for (const n of notes) yield* retire("org", "note", n.id, "project close")
+      return canceled
+    })
+
+    return Entries.of({
+      show,
+      set,
+      remember,
+      remove,
+      history,
+      roleShow,
+      roleEdit,
+      roleHistory,
+      roleReset,
+      resolve,
+      projects,
+      makeProject,
+      closeProject,
+    })
   }),
 )
 

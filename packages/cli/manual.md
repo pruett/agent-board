@@ -58,7 +58,8 @@ Nothing after it is seen.
   task. Add `--after <id>` (repeatable) for tasks that must finish first. The orchestrator adds
   `--project <name>`. A brief says what to do and how to know it is done.
 - `agent-board project new <name>` (orchestrator): make a project when the work needs one that
-  doesn't exist yet; then assign its lead with `--project <name>`. A lead saves where the project's
+  doesn't exist yet; then assign its lead with `--project <name>`. `agent-board project close
+  <name> "<reason>"` (orchestrator, when the owner asks) cancels its open tasks and ends its sessions. A lead saves where the project's
   code lives with `agent-board setting set working_directory.<machine> <path>`: the main
   checkout, never a worktree that will be deleted.
 - `agent-board answer <id> "<text>"`: answer a question addressed to your role.

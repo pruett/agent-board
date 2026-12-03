@@ -167,6 +167,12 @@ outlives its tasks: the first task starts it, each later one is sent into it wit
 and you can type to it directly (the orchestrator answers from the board and files new work with
 `request`).
 
+**Closing a project.** `agent-board project close <name> "<reason>"` (the owner, or the
+orchestrator when asked) cancels the project's open tasks, frees the orchestrator's task that
+waited on them, and drops it from `project list`. Within a minute each machine's runner closes
+what its host keeps open for it (Herdr: the standing lead and the project's space). `project new
+<name>` brings it back with its context.
+
 **Prompts and roles, per machine.** `agent-board prompt init` writes files to edit; each session
 reads them fresh, so an edit applies to the next session without restarting the runner.
 

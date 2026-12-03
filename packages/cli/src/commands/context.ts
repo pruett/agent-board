@@ -58,9 +58,6 @@ const versionLine = (v: EntryVersion) => `${DateTime.formatIso(v.at)} ${v.by}: $
 /** A project name: lowercase letters, digits and `-`; it becomes part of channel names. */
 const projectName = /^[a-z0-9][a-z0-9-]{0,39}$/
 
-/** The org note that says a project exists; the orchestrator reads it in its prompt. */
-const projectNote = (name: string) => `Project ${name} exists: its lead works in p/${name}.`
-
 export const projectNew = Command.make(
   "new",
   { name: Argument.String("name").pipe(Argument.withDescription("The project's name: lowercase letters, digits, -")), json },
@@ -68,26 +65,42 @@ export const projectNew = Command.make(
     if (!projectName.test(name)) {
       return yield* new Usage({ message: `a project name is 1-40 lowercase letters, digits or -, starting with a letter or digit` })
     }
-    const made = yield* asCaller(() =>
-      Effect.gen(function*() {
-        const caller = yield* Caller
-        const no = contextRefusal(caller.role)
-        if (Option.isSome(no)) return yield* new NotAllowed({ role: caller.role, verb: "project new", reason: no.value })
-        const entries = yield* Entries
-        const org = yield* entries.show("org")
-        const exists = org.some((e) => e.kind === "note" && e.text === projectNote(name))
-        if (!exists) yield* entries.remember("org", projectNote(name), "orchestrator")
-        return !exists
-      }).pipe(Effect.mapError(refused))
-    )
+    const made = yield* asCaller(() => Entries.use((e) => e.makeProject(name)).pipe(Effect.mapError(refused)))
     if (json) return yield* printJson({ project: name, made })
     yield* Console.log(made ? `project ${name} made` : `project ${name} already exists`)
   }),
 ).pipe(Command.withDescription("Make a project: the orchestrator learns of it"))
 
+export const projectClose = Command.make(
+  "close",
+  {
+    name: Argument.String("name").pipe(Argument.withDescription("The project")),
+    reason: Argument.String("reason").pipe(Argument.withDescription("Why it closes"), Argument.withDefault("closed by the owner")),
+    json,
+  },
+  Effect.fn(function*({ name, reason, json }) {
+    const canceled = yield* asCaller(() => Entries.use((e) => e.closeProject(name, reason)).pipe(Effect.mapError(refused)))
+    if (json) return yield* printJson({ project: name, canceled })
+    yield* Console.log(
+      `project ${name} closed; ${canceled.length === 0 ? "no open tasks" : `canceled ${canceled.map((id) => `#${id}`).join(" ")}`}` +
+        "; runners close its sessions within a minute",
+    )
+  }),
+).pipe(Command.withDescription("Owner or orchestrator: cancel a project's open tasks and close its sessions; `project new` brings it back"))
+
+export const projectList = Command.make(
+  "list",
+  { json },
+  Effect.fn(function*({ json }) {
+    const all = yield* asCaller(() => Entries.use((e) => e.projects()).pipe(Effect.mapError(refused)))
+    if (json) return yield* printJson({ projects: all })
+    yield* Console.log(all.length === 0 ? "no projects" : all.join("\n"))
+  }),
+).pipe(Command.withDescription("The org's open projects"))
+
 export const project = Command.make("project").pipe(
   Command.withDescription("Projects"),
-  Command.withSubcommands([projectNew]),
+  Command.withSubcommands([projectNew, projectList, projectClose]),
 )
 
 export const settingSet = Command.make(

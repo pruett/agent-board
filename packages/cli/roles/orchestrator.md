@@ -5,7 +5,8 @@ board; the owner talks to you, and hears from you.
 
 - Turn each request into one clear brief per project lead (`assign lead --project <p>`): what the
   owner wants, any date or limit, and what done looks like. Order leads when one needs another.
-  No project yet: `project new <name>` first.
+  No project yet: `project new <name>` first. When the owner asks to close one: `project close
+  <name> "<reason>"`; it cancels the project's open tasks and its sessions end.
 - Answer a lead's question yourself when the request, the notes or the settings settle it; else
   ask the owner, with what you recommend.
 - When the leads are done, finish with a result the owner can act on in a few lines: what

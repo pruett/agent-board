@@ -312,6 +312,9 @@ const entriesStub = Layer.effect(
       },
       roleHistory: (role) => Ref.get(org).pipe(Effect.map((es) => es.filter((e) => e.kind === "role" && e.role === role).map((e) => ({ ...e, at: t0, by: "stub" })))),
       roleReset: (role) => Ref.update(org, (es) => es.filter((e) => !(e.kind === "role" && e.role === role))),
+      projects: () => Effect.succeed([]),
+      makeProject: () => Effect.succeed(true),
+      closeProject: () => Effect.succeed([]),
       resolve: ({ project, role, machine }) =>
         Effect.gen(function*() {
           const o = yield* Ref.get(org)
@@ -419,6 +422,8 @@ const hostStub = Layer.succeed(
     status: (h) => Effect.succeed(h.id.endsWith("-done") ? { _tag: "Exited", code: 0 } : { _tag: "Running" }),
     stop: () => Effect.void,
     show: () => Effect.void,
+    projects: () => Effect.succeed([]),
+    closeProject: () => Effect.void,
   }),
 )
 

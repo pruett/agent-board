@@ -164,7 +164,8 @@ export const make = (config: HeadlessConfig = {}): Host["Service"] => {
   /** Nothing to bring forward: the output is in the log. */
   const show = (_handle: SessionHandle) => Effect.void
 
-  return Host.of({ start, status, stop, show })
+  // Every headless session ends with its task: nothing stays open for a project.
+  return Host.of({ start, status, stop, show, projects: () => Effect.succeed([]), closeProject: () => Effect.void })
 }
 
 /** The headless Host. */
