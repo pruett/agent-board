@@ -255,12 +255,16 @@ const base64Url = (bytes: Uint8Array): string =>
   btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 
 const make = Effect.fnUntraced(function*(config: BoardConfig) {
+  const profile = config.from === undefined || config.from === "owner" ? undefined : config.from
   const base = config.url.replace(/\/+$/, "")
   const client = (yield* HttpClient.HttpClient).pipe(
     HttpClient.mapRequest((request) =>
       request.pipe(
         HttpClientRequest.prependUrl(base),
         HttpClientRequest.bearerToken(config.token),
+        // Every role shares one token; each but the owner writes as its own VB profile, so the
+        // board shows "orchestrator" or "lead" as the author, and the owner as themselves.
+        profile === undefined ? (r) => r : HttpClientRequest.setHeader("x-board-profile", profile),
         HttpClientRequest.acceptJson,
       )
     ),
