@@ -194,11 +194,12 @@ export const make = (config: HerdrConfig = {}) =>
     const projectTab = (spec: SessionSpec, project: string) =>
       Effect.gen(function*() {
         if (Option.isNone(space)) return Option.none<string>()
-        const watch = `while :; do clear; agent-board tree "$AGENT_BOARD_PROJECT"; sleep 5; done`
+        // The project goes in as $1, never as AGENT_BOARD_PROJECT: that variable makes the CLI read itself as a session.
+        const watch = `while :; do clear; agent-board tree "$1"; sleep 5; done`
         const result = yield* commands.run([
           hc, "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--label", `herdr.space=${space.value}`,
           "--name", herdrName(`${spec.name}-tree`), "--cwd", spec.cwd, "--",
-          "env", `AGENT_BOARD_PROJECT=${project}`, "sh", "-c", watch,
+          "sh", "-c", watch, "tree", project,
         ]).pipe(Effect.option)
         if (Option.isNone(result) || result.value.exitCode !== 0) return Option.none<string>()
         const out = decodeJson(RunOutput, result.value.stdout)
