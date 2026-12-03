@@ -44,7 +44,8 @@ Run exactly one of these when you stop, then exit. Nothing after it is seen.
   `--project <name>`. A brief says what to do and how to know it is done.
 - `agent-board project new <name>` (orchestrator): make a project when the work needs one that
   doesn't exist yet; then assign its lead with `--project <name>`. A lead saves where the project's
-  code lives with `agent-board setting set working_directory.<machine> <path>`.
+  code lives with `agent-board setting set working_directory.<machine> <path>`: the main
+  checkout, never a worktree that will be deleted.
 - `agent-board answer <id> "<text>"`: answer a question addressed to your role.
 - `agent-board cancel <id> "<reason>"`: cancel a task you assigned.
 

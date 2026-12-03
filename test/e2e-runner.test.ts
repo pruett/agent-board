@@ -37,27 +37,19 @@ const implStarted = async (request: string, project: string) => {
 }
 
 describe("runner: sessions that cannot start or never finish", () => {
-  test("a working directory that does not exist fails the task with the reason; other work goes on", async () => {
+  test("a saved working directory that is gone (a deleted worktree) falls back to the default one; the work goes on", async () => {
     const bad = await w.request("add retry [badwd] [projects:bad]")
-    const good = await w.request("add retry [projects:demo]")
     const r = w.startRunner()
     try {
-      await w.waitState(good, "completed", 90_000)
-      // Every session in project bad starts in the missing directory, the lead's too: the failure
-      // climbs to the owner, with the reason, instead of looping.
-      await until(async () => (await w.ownerThread(bad)).some((text) => text.includes("failed") && text.includes("does not exist")), 90_000, "the failure to reach the owner")
+      await w.waitState(bad, "completed", 120_000)
     } finally {
       await w.stopRunner(r)
     }
     const impl = (await implOf(bad, "bad"))!
-    expect(impl.state).toBe("failed")
-    const thread = await w.thread(impl.id)
-    const failed = thread.messages.find((m) => m.text.startsWith("failed: "))!
-    expect(failed.text).toContain("could not start a session")
-    expect(failed.text).toContain("does not exist")
-    // It was tried once, not over and over.
-    expect(w.starts(impl.id)).toHaveLength(0)
-    expect(thread.messages.filter((m) => m.text.startsWith("failed: "))).toHaveLength(1)
+    expect(impl.state).toBe("completed")
+    const starts = w.starts(impl.id)
+    expect(starts.length).toBeGreaterThan(0)
+    expect(starts.every((e) => e.cwd.endsWith("/bad"))).toBe(true)
   }, 150_000)
 
   test("a session that hangs past the time limit is stopped and its task failed, saying how long it ran", async () => {

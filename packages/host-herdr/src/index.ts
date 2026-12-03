@@ -7,6 +7,7 @@
  * of `hc run` carries the session's environment (tokens included); nothing here logs an argv.
  */
 import { createHash } from "node:crypto"
+import { homedir } from "node:os"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { Host, HostError, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
 
@@ -166,7 +167,7 @@ export const make = (config: HerdrConfig = {}) =>
      * It never ends, so the space stays open while sessions come and go, and contributors nest under
      * it. Started once; a later call finds it running by its name.
      */
-    const projectPane = (project: string, cwd: string) =>
+    const projectPane = (project: string) =>
       Effect.gen(function*() {
         const name = herdrName(`ab-${project}`)
         const got = yield* commands.run([hc, "get", name, "--json"]).pipe(Effect.option)
@@ -179,7 +180,8 @@ export const make = (config: HerdrConfig = {}) =>
         const made = yield* commands.run([
           hc, "run", "--bg", "--json", "--no-parent", "--outlive-parent", "--no-notify",
           "--label", `herdr.space=${projectSpace(project)}`, "--label", `agent-board.project=${project}`,
-          "--name", name, "--cwd", cwd, "--", "sh", "-c", watch, "tree", project,
+          // In the home folder, never the session's: that may be a worktree deleted under it.
+          "--name", name, "--cwd", homedir(), "--", "sh", "-c", watch, "tree", project,
         ]).pipe(Effect.mapError((e) => fail("start", e.reason)))
         if (made.exitCode !== 0) return yield* fail("start", `hc run failed for the ${project} pane: ${describe(made)}`)
         yield* Effect.sleep("300 millis")
@@ -197,7 +199,7 @@ export const make = (config: HerdrConfig = {}) =>
         if (Option.isNone(space) || spec.project === undefined || spec.role === "orchestrator") {
           return { args: placement, where: "tab" as const }
         }
-        const pane = yield* projectPane(spec.project, spec.cwd)
+        const pane = yield* projectPane(spec.project)
         if (spec.role === "lead") {
           return { args: ["--parent", pane, "--label", `herdr.space=${projectSpace(spec.project)}`], where: "tab" as const }
         }

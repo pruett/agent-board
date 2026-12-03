@@ -5,7 +5,7 @@ import { resolve, sep } from "node:path"
 import { Console, Duration, Effect, Layer, Logger, Option, Redacted, Schema, Semaphore } from "effect"
 import { Command, Flag } from "effect/cli"
 import { protocolLayer, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
-import { Host, run as runRunner, Runner, type RunnerConfig } from "@agent-board/runner"
+import { Host, run as runRunner, Runner, type RunnerConfig, SessionSpec } from "@agent-board/runner"
 import * as Headless from "@agent-board/host-headless"
 import * as Herdr from "@agent-board/host-herdr"
 import { builtInRoles, manual } from "../assets.ts"
@@ -100,7 +100,11 @@ export const init = Command.make(
   }),
 ).pipe(Command.withDescription("Write this machine's settings file; refuses to replace one without --force"))
 
-/** Makes a missing default working directory before the host starts a session there. */
+/**
+ * Makes a missing default working directory before the host starts a session there. A saved
+ * working directory that is gone (a worktree deleted when its work landed) falls back to the
+ * default one, so the session still starts, and says so in the runner's log.
+ */
 const makingDefaultDirs = (defaultRoot: string) =>
   Layer.effect(
     Host,
@@ -110,9 +114,18 @@ const makingDefaultDirs = (defaultRoot: string) =>
       return Host.of({
         ...host,
         start: (spec) =>
-          Effect.sync(() => {
-            if (spec.cwd.startsWith(root) && !existsSync(spec.cwd)) mkdirSync(spec.cwd, { recursive: true })
-          }).pipe(Effect.andThen(host.start(spec))),
+          Effect.gen(function*() {
+            let cwd = spec.cwd
+            if (!cwd.startsWith(root) && !existsSync(cwd)) {
+              const fallback = root + (spec.project ?? "orchestrator")
+              yield* Effect.logWarning("working directory is gone; using the default").pipe(
+                Effect.annotateLogs({ gone: cwd, using: fallback }),
+              )
+              cwd = fallback
+            }
+            if (cwd.startsWith(root) && !existsSync(cwd)) mkdirSync(cwd, { recursive: true })
+            return yield* host.start(cwd === spec.cwd ? spec : new SessionSpec({ ...spec, cwd }))
+          }),
       })
     }),
   )

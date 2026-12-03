@@ -8,6 +8,9 @@ Make sure the project is on the machine you are running on. Find its checkout (t
 setting says where it lives), or clone it if there is none. Then save its path as the setting
 `working_directory.<machine>`, using this machine's name, so every session for this project on
 this machine starts there. Do this once per machine; check it is still right when you wake.
+Save the main checkout (or the folder above it), never a worktree or branch folder: those get
+deleted when their work lands, and every later session would start in a folder that is gone. Name
+a worktree in the brief instead, and let the contributor `cd` into it.
 
 ## Planning
 
