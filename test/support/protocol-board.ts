@@ -50,8 +50,11 @@ export interface TestBoard {
   readonly close: () => void
 }
 
-/** A fresh board. */
-export async function startBoard(_projects: ReadonlyArray<string> = []): Promise<TestBoard> {
+/** A fresh board. `fetch`, when given, sits between the protocol and the board (to inject faults). */
+export async function startBoard(
+  _projects: ReadonlyArray<string> = [],
+  opts: { readonly fetch?: (request: Request, board: (request: Request) => Promise<Response>) => Promise<Response> } = {},
+): Promise<TestBoard> {
   const env = {
     BOARD_TOKEN: PERSON,
     BOARD_OWNER_ID: "token:user:person",
@@ -66,8 +69,11 @@ export async function startBoard(_projects: ReadonlyArray<string> = []): Promise
   const store = { log: a2SqliteStore({ path: name }), tables: sqlTables(boardDb(driver)), close: async () => {} }
   const team = board({ url: URL, backend: a2({ store, blob: memoryBlob() }), authenticate })
   const fetchLayer = FetchHttpClient.layer.pipe(
-    Layer.provide(Layer.succeed(FetchHttpClient.Fetch, ((input: RequestInfo | URL, init?: RequestInit) =>
-      team.fetch(new Request(input, init))) as typeof fetch)),
+    Layer.provide(Layer.succeed(FetchHttpClient.Fetch, ((input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      const direct = (r: Request) => Promise.resolve(team.fetch(r))
+      return opts.fetch ? opts.fetch(request, direct) : direct(request)
+    }) as typeof fetch)),
   )
   const boardAs = (role: Role) => Board.layer({ url: URL, token: PERSON, from: role }).pipe(Layer.provide(fetchLayer))
   const as: TestBoard["as"] = (role, opts = {}) =>
