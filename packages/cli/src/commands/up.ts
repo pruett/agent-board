@@ -14,12 +14,12 @@ import { homedir } from "node:os"
 import { Console, Effect, Option } from "effect"
 import { Command, Flag } from "effect/cli"
 import { Entries } from "@agent-board/protocol"
-import { agentCommand, buildPrompt, Host, SessionSpec } from "@agent-board/runner"
+import { buildPrompt, Host, SessionSpec } from "@agent-board/runner"
 import * as Herdr from "@agent-board/host-herdr"
 import * as Rex from "@agent-board/host-rex"
-import { builtInRole, manual } from "../assets.ts"
+import { manual } from "../assets.ts"
 import { Refused, refused } from "../errors.ts"
-import { readRoleConfig } from "../roleConfig.ts"
+import { loadMachineAgents, rolePrompt, sessionAgent } from "../agentsConfig.ts"
 import { readSettings, type Settings } from "../settings.ts"
 import { asCaller } from "../who.ts"
 
@@ -54,38 +54,31 @@ const live = (name: string) =>
   )
 
 /** The idle orchestrator's spec, as `up` starts it in either host. */
-const orchestratorSpec = Effect.fn(function*(machine: string, defaultRoot: string, commands: Settings["commands"]) {
-  const local = yield* readRoleConfig("orchestrator").pipe(Effect.mapError((e) => new Refused({ message: e.reason })))
+const orchestratorSpec = Effect.fn(function*(machine: string, defaultRoot: string) {
   const resolved = yield* asCaller(() =>
     Entries.use((e) => e.resolve({ project: Option.none(), role: "orchestrator", machine })).pipe(
       Effect.mapError(refused),
     )
   )
+  const agent = yield* sessionAgent(yield* loadMachineAgents(), "orchestrator", resolved.settings)
   const cwd = `${defaultRoot.replace(/\/+$/, "")}/orchestrator`
   mkdirSync(cwd, { recursive: true })
-  const env = { AGENT_BOARD_ROLE: "orchestrator", AGENT_BOARD_MACHINE: machine, ...local.env }
-  const withModel = local.model === undefined
-    ? resolved
-    : { ...resolved, settings: { ...resolved.settings, "orchestrator.model": local.model } }
+  const base = { AGENT_BOARD_ROLE: "orchestrator", AGENT_BOARD_MACHINE: machine }
   return new SessionSpec({
     name: "orchestrator",
     role: "orchestrator",
     cwd: Option.getOrElse(resolved.workingDirectory, () => cwd),
-    command: agentCommand(
-      "orchestrator",
-      withModel,
-      local.command === undefined ? commands : { ...commands, orchestrator: local.command },
-    ),
+    command: agent.command,
     prompt: buildPrompt({
-      ...(local.template === undefined ? {} : { template: local.template }),
+      ...(agent.template === undefined ? {} : { template: agent.template }),
       manual,
       role: "orchestrator",
-      roleDescription: local.prompt ?? Option.getOrElse(resolved.roleDescription, () => builtInRole("orchestrator") ?? ""),
+      roleDescription: rolePrompt(agent, "orchestrator", resolved.roleDescription),
       notes: resolved.notes,
       taskText: noTask,
-      env,
+      env: { ...base, ...agent.promptEnv },
     }),
-    env,
+    env: { ...base, ...agent.env },
   })
 })
 
@@ -106,7 +99,7 @@ const upRex = Effect.fn(function*(settings: Settings) {
   if (Option.isSome(orchestrator)) {
     yield* Console.log(`orchestrator: running (${orchestrator.value})`)
   } else {
-    const spec = yield* orchestratorSpec(settings.machine, settings.defaultRoot, settings.commands)
+    const spec = yield* orchestratorSpec(settings.machine, settings.defaultRoot)
     const handle = yield* Host.use((h) => h.start(spec)).pipe(
       Effect.provide(Rex.layer()),
       Effect.mapError((e) => new Refused({ message: `could not start the orchestrator: ${e.reason}` })),
@@ -166,7 +159,7 @@ export const up = Command.make(
     if (yield* live(orchestrator)) {
       yield* Console.log(`orchestrator: running (${orchestrator})`)
     } else {
-      const spec = yield* orchestratorSpec(settings.machine, settings.defaultRoot, settings.commands)
+      const spec = yield* orchestratorSpec(settings.machine, settings.defaultRoot)
       const handle = yield* Host.use((h) => h.start(spec)).pipe(
         Effect.provide(Herdr.layer()),
         Effect.mapError((e) => new Refused({ message: `could not start the orchestrator: ${e.reason}` })),

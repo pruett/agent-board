@@ -1,0 +1,111 @@
+/**
+ * The agents file on this machine: `~/.config/agent-board/agents.json`, beside the settings file.
+ * It layers over the built-in one (`packages/cli/agents.json`, compiled into the binary): objects
+ * merge key by key, arrays and values are replaced, `null` removes a key. See
+ * `@agent-board/runner`'s agents.ts for what each key means.
+ *
+ * The settings file's older `commands` (a command per role) still apply, under the agents file.
+ * Read for every session, so an edit applies to the next one without restarting the runner.
+ */
+import { existsSync, readFileSync } from "node:fs"
+import { dirname, isAbsolute, join } from "node:path"
+import { Effect, Option, Result, Schema } from "effect"
+import { type Role, roles } from "@agent-board/protocol"
+import { type AgentsConfig, AgentsError, AgentsFile, mergeLayers, resolveAgent, type SessionAgent } from "@agent-board/runner"
+import builtInFile from "../agents.json" with { type: "json" }
+import { builtInRole } from "./assets.ts"
+import { Refused } from "./errors.ts"
+import { expandHome, readSettingsIfAny, type Settings, settingsPath } from "./settings.ts"
+
+type Env = Record<string, string | undefined>
+
+/** The roles that run as agents. */
+export const agentRoles = roles.filter((r): r is Exclude<Role, "owner"> => r !== "owner")
+
+/** The folder that holds config.json and agents.json. */
+export const configDir = (env: Env = process.env): string => dirname(settingsPath(env))
+export const agentsPath = (env: Env = process.env): string => join(configDir(env), "agents.json")
+export const agentsSchemaPath = (env: Env = process.env): string => join(configDir(env), "agents.schema.json")
+
+/** The built-in agents file. */
+export const builtInAgents: unknown = builtInFile
+
+/** The agents file's JSON Schema (draft 2020-12), for editors. */
+export const agentsJsonSchema = (): unknown => {
+  const doc = Schema.toJsonSchemaDocument(AgentsFile)
+  return {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    title: "agent-board agents.json",
+    ...doc.schema,
+    ...(Object.keys(doc.definitions).length === 0 ? {} : { $defs: doc.definitions }),
+  }
+}
+
+/** The settings file's `commands`, as an agents layer. */
+const legacyLayer = (settings: Settings | undefined): unknown =>
+  settings?.commands === undefined
+    ? {}
+    : { roles: Object.fromEntries(Object.entries(settings.commands).map(([role, command]) => [role, { command }])) }
+
+const readText = (path: string) =>
+  Effect.try({
+    try: () => readFileSync(path, "utf8"),
+    catch: (cause) => new AgentsError({ reason: `could not read ${path}: ${String(cause)}` }),
+  })
+
+/** The built-in, legacy and machine layers, merged and decoded, with prompt and template files read. */
+export const loadAgents = (
+  options: { readonly env?: Env; readonly settings?: Settings | undefined } = {},
+): Effect.Effect<AgentsConfig, AgentsError> =>
+  Effect.gen(function*() {
+    const env = options.env ?? process.env
+    const path = agentsPath(env)
+    const own = existsSync(path)
+      ? yield* readText(path).pipe(
+        Effect.flatMap((text) =>
+          Effect.try({
+            try: () => JSON.parse(text) as unknown,
+            catch: (cause) => new AgentsError({ reason: `${path} is not JSON: ${String(cause)}` }),
+          })
+        ),
+      )
+      : {}
+    const merged = mergeLayers(builtInAgents, legacyLayer(options.settings), own)
+    const decoded = Schema.decodeUnknownResult(AgentsFile)(merged)
+    if (Result.isFailure(decoded)) {
+      return yield* new AgentsError({ reason: `${path}: ${decoded.failure.message.replace(/\n\s*/g, " ")}` })
+    }
+    const file = decoded.success
+    const where = (ref: string) => {
+      const p = expandHome(ref)
+      return isAbsolute(p) ? p : join(dirname(path), p)
+    }
+    const prompts: Partial<Record<Role, string>> = {}
+    for (const role of agentRoles) {
+      const ref = file.roles?.[role]?.promptFile
+      if (ref !== undefined) prompts[role] = yield* readText(where(ref))
+    }
+    const template = file.templateFile === undefined ? undefined : yield* readText(where(file.templateFile))
+    return { file, prompts, ...(template === undefined ? {} : { template }) }
+  })
+
+/** The agents config with this machine's settings file, as a refusal on failure. */
+export const loadMachineAgents = (env: Env = process.env): Effect.Effect<AgentsConfig, Refused> =>
+  readSettingsIfAny(settingsPath(env)).pipe(
+    Effect.flatMap((settings) => loadAgents({ env, settings })),
+    Effect.mapError((e) => (e._tag === "Refused" ? e : new Refused({ message: e.reason }))),
+  )
+
+/** One role's session from the agents config and the board settings, as a refusal on failure. */
+export const sessionAgent = (
+  agents: AgentsConfig,
+  role: Role,
+  boardSettings: Readonly<Record<string, string | undefined>> = {},
+): Effect.Effect<SessionAgent, Refused> =>
+  Effect.fromResult(resolveAgent(agents, role, boardSettings, process.env)).pipe(
+    Effect.mapError((e) => new Refused({ message: `agents file: ${e.reason}` })),
+  )
+
+/** The role prompt a session gets: the agents file's, else the board's, else the built-in. */
+export const rolePrompt = (agent: SessionAgent, role: Role, board: Option.Option<string> = Option.none()): string =>
+  agent.prompt ?? Option.getOrElse(board, () => builtInRole(role) ?? "")

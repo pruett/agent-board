@@ -11,7 +11,7 @@ import { Duration, Effect, Layer } from "effect"
 import { Host, HostError, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
 
 export interface HeadlessConfig {
-  /** Put between the command and the prompt. Default `-p`. */
+  /** Put between the command and the prompt when the harness gives no `printArgs`. Default `-p`. */
   readonly printFlag?: string
   /** Where `<name>.log` and `<name>.exit` go. Default `~/.local/state/agent-board/sessions`. */
   readonly logDir?: string
@@ -106,7 +106,7 @@ export const make = (config: HeadlessConfig = {}): Host["Service"] => {
     // Unique per session: two names that clean up to the same stem never share files.
     const logPath = join(logDir, `${fileStem(spec.name)}-${randomBytes(4).toString("hex")}.log`)
     const exitFile = exitFileFor(logPath)
-    const argv = [...spec.command, ...(printFlag === "" ? [] : [printFlag]), spec.prompt]
+    const argv = [...spec.command, ...(spec.printArgs ?? (printFlag === "" ? [] : [printFlag])), spec.prompt]
     const pid = yield* Effect.try({
       try: () => {
         mkdirSync(logDir, { recursive: true })

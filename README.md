@@ -137,7 +137,7 @@ agent-board init --url http://localhost:8788/api/board --token <BOARD_TOKEN> --m
 | `--host` | `herdr` when `hc` is on the PATH, else `headless` | Where sessions run: a Herdr tab you can watch, or `claude -p` in the background with its log under `~/.local/state/agent-board/sessions` |
 | `--max` | `4` | Sessions at once on this machine |
 | `--root` | `~/agent-board/work` | Where a session runs until its lead saves `working_directory.<machine>`: `<root>/<project>`, and `<root>/orchestrator` for the orchestrator |
-| `--agent` | `claude` | The agent command for every role, without the prompt |
+| `--agent` | `claude` | The agent command for every role, without the prompt (`config init` moves it into `agents.json`) |
 | `--print-flag` | `-p` | Headless: the flag put before the prompt |
 | `--log-dir` | `~/.local/state/agent-board/sessions` | Headless: where session logs go |
 | `--check-every` | `15` | Seconds between checks on a running session |
@@ -177,14 +177,43 @@ waited on them, and drops it from `project list`. Within a minute each machine's
 what its host keeps open for it (Herdr: the standing lead and the project's space). `project new
 <name>` brings it back with its context.
 
-**Prompts and roles, per machine.** `agent-board prompt init` writes files to edit; each session
-reads them fresh, so an edit applies to the next session without restarting the runner.
+**Agents, models, prompts and keys: one file per machine.** `~/.config/agent-board/agents.json`
+holds every dynamic part of a session; each session reads it fresh, so an edit applies to the next
+session without restarting the runner. `agent-board config init` writes it (with the built-in
+defaults, your old `commands` moved in), its JSON Schema for editor completion, and the prompt
+files it points at; `agent-board config show` prints what each role would run.
 
-| File | What it sets |
+```json
+{
+  "$schema": "./agents.schema.json",
+  "templateFile": "prompts/template.md",
+  "harnesses": {
+    "claude": { "command": ["claude", "--permission-mode", "auto"], "modelFlag": "--model" },
+    "codex": { "command": ["codex"], "printArgs": ["exec"] }
+  },
+  "models": {
+    "fable": { "harness": "claude", "id": "claude-fable-5-2" },
+    "codex": { "harness": "codex" }
+  },
+  "roles": {
+    "orchestrator": { "model": "fable", "promptFile": "prompts/orchestrator.md" },
+    "reviewer": { "model": "codex", "args": ["--full-auto"] }
+  },
+  "env": { "TYPESAFE_API_KEY": "$TYPESAFE_API_KEY" }
+}
+```
+
+| Key | What it sets |
 |---|---|
-| `~/.config/agent-board/prompt.md` | The template every prompt is rendered from: `{{role}}`, `{{env}}`, `{{commands}}`, `{{role_prompt}}`, `{{notes}}`, `{{task}}`, `{{manual}}` |
-| `~/.config/agent-board/roles/<role>.md` | Frontmatter `model`, `command`, `env`, then the role prompt; wins over the board's role and `<role>.model` |
+| `harnesses.<name>` | An agent program: `command`, the `modelFlag` before a model id (default `--model`), `printArgs` a headless run puts before the prompt (default `-p`), `env` |
+| `models.<name>` | A short model name: the `harness` that runs it and the `id` passed (none: the harness's default) |
+| `roles.<role>` | `model` (a `models` name or a raw id; wins over the board's `<role>.model`), `harness`, `command` (replaces the harness's), `args`, `env`, `promptFile` (wins over the board's role description) |
+| `env` | Variables every session gets. A value `"$NAME"` is read from the runner's environment: it reaches the session, shows as `[hidden]` in the prompt and is cut out of logs |
+| `templateFile`, `defaultHarness` | The prompt template (`{{role}}`, `{{env}}`, `{{commands}}`, `{{role_prompt}}`, `{{notes}}`, `{{task}}`, `{{manual}}`); the harness a role uses when nothing names one (`claude`) |
 
+The file layers over the built-in one (`packages/cli/agents.json`): objects merge key by key,
+arrays and values are replaced, `null` removes a key. Roles themselves are fixed by the protocol
+(who may assign, ask and answer whom); everything about how each one runs is here.
 `agent-board prompt show <role> [--task <id>]` prints the command and prompt a session would get.
 
 **3. Talk to it as the owner** (outside a session the caller is the owner). You talk in threads in

@@ -91,7 +91,7 @@ describe("runner: one task", () => {
     expect(lines.some((l) => JSON.stringify(l).includes("token-for"))).toBe(false)
   })
 
-  test("the machine's role config wins: its template, role prompt, model and env", async () => {
+  test("the agents config wins: its template, role prompt, model and env; $NAME values stay out of the prompt", async () => {
     const board = new FakeBoard()
     const host = new FakeHost()
     board.add(makeTask("412", "implementer", "suppco", "Add retry."))
@@ -101,12 +101,23 @@ describe("runner: one task", () => {
       roleDescription: Option.some("ORG implementer description."),
       notes: [],
     })
-    const roleConfig = () =>
-      Effect.succeed({ template: "MINE {{role_prompt}} {{env}} {{task}}", prompt: "LOCAL role.", model: "sonnet", env: { X: "1" } })
-    await withRunner(board, host, seconds(60), { roleConfig })
+    const agents = () =>
+      Effect.succeed({
+        file: {
+          harnesses: { claude: { command: ["claude"] } },
+          models: { sonnet: { harness: "claude", id: "claude-sonnet-5-5" } },
+          roles: { implementer: { model: "sonnet", env: { X: "1", KEY: "$SECRET_KEY" } } },
+        },
+        prompts: { implementer: "LOCAL role." },
+        template: "MINE {{role_prompt}} {{env}} {{task}}",
+      })
+    await withRunner(board, host, seconds(60), { agents, hostEnv: { SECRET_KEY: "s3cret-value" } })
     const spec = host.starts[0]!
-    expect(spec.command).toEqual(["claude", "--model", "sonnet"])
+    expect(spec.command).toEqual(["claude", "--model", "claude-sonnet-5-5"])
     expect(spec.env.X).toBe("1")
+    expect(spec.env.KEY).toBe("s3cret-value")
+    expect(spec.prompt).toContain("KEY=[hidden]")
+    expect(spec.prompt).not.toContain("s3cret-value")
     expect(spec.prompt.startsWith("MINE LOCAL role.")).toBe(true)
     expect(spec.prompt).toContain("X=1")
     expect(spec.prompt).not.toContain("ORG implementer")

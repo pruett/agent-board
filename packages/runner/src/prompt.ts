@@ -1,7 +1,7 @@
 /**
  * The prompt a session starts with, rendered from a template. The template is plain text with
  * `{{placeholders}}`; the default is `defaultTemplate`, and a machine may replace it (the CLI reads
- * `~/.config/agent-board/prompt.md`). A pure function of what the runner read.
+ * the agents file's `templateFile`). A pure function of what the runner read.
  *
  * Placeholders: `{{role}}`, `{{env}}` (the session's variables, one `KEY=value` a line), `{{commands}}`
  * (the agent-board commands this role may use), `{{role_prompt}}` (how the role behaves and what it

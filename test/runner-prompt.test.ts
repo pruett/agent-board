@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test"
 import { DateTime, Option } from "effect"
 import { Task, Thread, ThreadMessage, type Resolved } from "@agent-board/protocol"
-import { agentCommand, buildPrompt, sessionEnv, sessionName, workingDirectory } from "@agent-board/runner"
+import { buildPrompt, sessionEnv, sessionName, workingDirectory } from "@agent-board/runner"
 import { makeTask, note } from "./support/runner/fakes.ts"
 
 const at = DateTime.makeUnsafe("2026-12-01T10:00:00Z")
@@ -111,14 +111,6 @@ describe("session spec pieces", () => {
     expect(workingDirectory(task, resolved({ workingDirectory: Option.some("/srv/suppco") }), "/root"))
       .toEqual({ path: "/srv/suppco", isDefault: false })
     expect(workingDirectory(task, resolved(), "/root/")).toEqual({ path: "/root/suppco", isDefault: true })
-  })
-
-  test("command: claude by default, with --model when the role's model is set", () => {
-    expect(agentCommand("implementer", resolved())).toEqual(["claude"])
-    expect(agentCommand("implementer", resolved({ settings: { "implementer.model": "opus" } })))
-      .toEqual(["claude", "--model", "opus"])
-    expect(agentCommand("reviewer", resolved({ settings: { "implementer.model": "opus" } }), { reviewer: ["codex"] }))
-      .toEqual(["codex"])
   })
 
   test("env: no AGENT_BOARD_PROJECT without a project, and never a URL or token", () => {

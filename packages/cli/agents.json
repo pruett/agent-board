@@ -1,0 +1,23 @@
+{
+  "defaultHarness": "claude",
+  "harnesses": {
+    "claude": {
+      "command": ["claude"],
+      "modelFlag": "--model"
+    },
+    "codex": {
+      "command": ["codex"],
+      "modelFlag": "--model",
+      "printArgs": ["exec"]
+    }
+  },
+  "models": {
+    "fable": { "harness": "claude", "id": "claude-fable-5-2" },
+    "opus": { "harness": "claude", "id": "claude-opus-5-5" },
+    "sonnet": { "harness": "claude", "id": "claude-sonnet-5-5" },
+    "haiku": { "harness": "claude", "id": "claude-haiku-5-5" },
+    "codex": { "harness": "codex" }
+  },
+  "roles": {},
+  "env": {}
+}

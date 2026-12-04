@@ -11,7 +11,7 @@ import * as Herdr from "@agent-board/host-herdr"
 import * as Rex from "@agent-board/host-rex"
 import { builtInRoles, manual } from "../assets.ts"
 import { jevClassifier } from "../jev.ts"
-import { readRoleConfig } from "../roleConfig.ts"
+import { loadAgents, sessionAgent } from "../agentsConfig.ts"
 import { Refused, Usage } from "../errors.ts"
 import { json, printJson } from "../io.ts"
 import {
@@ -179,10 +179,9 @@ export const runner = Command.make(
       ...(settings.checkEvery !== undefined ? { checkEvery: `${settings.checkEvery * 1000} millis` as const } : {}),
       ...(Option.isSome(sessionLimit) ? { sessionLimit: Duration.millis(sessionLimit.value * 60_000) } : {}),
       defaultRoot: settings.defaultRoot,
-      ...(settings.commands !== undefined ? { commands: settings.commands } : {}),
       manual,
       defaultRoles: builtInRoles,
-      roleConfig: (role) => readRoleConfig(role),
+      agents: () => loadAgents({ settings }),
       boardUrl: settings.url,
       token,
     }
@@ -194,7 +193,13 @@ export const runner = Command.make(
     }
     const caller = (role: Role) => ({ role, machine: settings.machine, project: Option.none(), task: Option.none() })
     // Jev proposes each owner request's intent, when this machine has a TypeSafe key.
-    const typesafeKey = settings.typesafeApiKey ?? process.env.TYPESAFE_API_KEY
+    // The key: the settings file's, else the orchestrator's TYPESAFE_API_KEY in the agents file, else this process's.
+    const orchestratorEnv = yield* loadAgents({ settings }).pipe(
+      Effect.mapError((e) => new Refused({ message: e.reason })),
+      Effect.flatMap((agents) => sessionAgent(agents, "orchestrator")),
+      Effect.map((agent) => agent.env),
+    )
+    const typesafeKey = settings.typesafeApiKey ?? orchestratorEnv.TYPESAFE_API_KEY ?? process.env.TYPESAFE_API_KEY
     const classifier = typesafeKey === undefined || typesafeKey === "" ? undefined : jevClassifier({
       key: Redacted.make(typesafeKey),
       projects: Entries.use((e) => e.projects()).pipe(

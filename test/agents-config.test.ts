@@ -1,0 +1,113 @@
+/** The agents file: harnesses, models, roles and env, layered over the built-in one. */
+import { describe, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Effect, Result } from "effect"
+import { type AgentsConfig, mergeLayers, resolveAgent } from "@agent-board/runner"
+import { loadAgents } from "../packages/cli/src/agentsConfig.ts"
+
+const config = (file: AgentsConfig["file"], prompts: AgentsConfig["prompts"] = {}): AgentsConfig => ({ file, prompts })
+
+const base = config({
+  defaultHarness: "claude",
+  harnesses: {
+    claude: { command: ["claude", "--permission-mode", "auto"] },
+    codex: { command: ["codex"], printArgs: ["exec"] },
+  },
+  models: { fable: { harness: "claude", id: "claude-fable-5-2" }, codex: { harness: "codex" } },
+  roles: { orchestrator: { model: "fable" }, reviewer: { model: "codex", args: ["--full-auto"] } },
+})
+
+describe("resolveAgent", () => {
+  test("a model name brings its harness and id; a model without an id passes no flag", () => {
+    const o = Result.getOrThrow(resolveAgent(base, "orchestrator"))
+    expect(o).toMatchObject({ harness: "claude", model: "claude-fable-5-2", command: ["claude", "--permission-mode", "auto", "--model", "claude-fable-5-2"] })
+    const r = Result.getOrThrow(resolveAgent(base, "reviewer"))
+    expect(r).toMatchObject({ harness: "codex", command: ["codex", "--full-auto"], printArgs: ["exec"] })
+    expect(r.model).toBeUndefined()
+  })
+
+  test("the role's model wins over the board's; the board's fills in; an unknown name is a raw id", () => {
+    expect(Result.getOrThrow(resolveAgent(base, "orchestrator", { "orchestrator.model": "x" })).model).toBe("claude-fable-5-2")
+    expect(Result.getOrThrow(resolveAgent(base, "lead", { "lead.model": "fable" })).model).toBe("claude-fable-5-2")
+    expect(Result.getOrThrow(resolveAgent(base, "lead", { "lead.model": "opus" })).command).toEqual(["claude", "--permission-mode", "auto", "--model", "opus"])
+    expect(Result.getOrThrow(resolveAgent(base, "lead")).command).toEqual(["claude", "--permission-mode", "auto"])
+  })
+
+  test("env layers file < harness < role; $NAME reads the runner's env, hidden in the prompt env", () => {
+    const c = config({
+      ...base.file,
+      env: { A: "file", B: "file", KEY: "$TOKEN_X" },
+      harnesses: { claude: { command: ["claude"], env: { B: "harness", C: "harness" } } },
+      roles: { lead: { env: { C: "role", MISSING: "${NOPE}" } } },
+    })
+    const a = Result.getOrThrow(resolveAgent(c, "lead", {}, { TOKEN_X: "abc" }))
+    expect(a.env).toEqual({ A: "file", B: "harness", C: "role", KEY: "abc" })
+    expect(a.promptEnv).toEqual({ A: "file", B: "harness", C: "role", KEY: "[hidden]" })
+    expect(a.secrets).toEqual(["abc"])
+    expect(a.unset).toEqual(["MISSING"])
+  })
+
+  test("a harness the file does not define is an error naming who asked for it", () => {
+    const bad = config({ ...base.file, models: { m: { harness: "gemini" } }, roles: { lead: { model: "m" } } })
+    const r = resolveAgent(bad, "lead")
+    expect(Result.isFailure(r)).toBe(true)
+    if (Result.isFailure(r)) expect(r.failure.reason).toContain("model m names harness gemini")
+  })
+})
+
+describe("mergeLayers", () => {
+  test("objects merge, arrays replace, null removes", () => {
+    expect(mergeLayers({ a: { x: 1, y: [1, 2] }, b: 1 }, { a: { y: [3] }, b: null, c: 2 })).toEqual({ a: { x: 1, y: [3] }, c: 2 })
+  })
+})
+
+describe("loadAgents", () => {
+  const home = () => {
+    const dir = mkdtempSync(join(tmpdir(), "ab-agents-"))
+    mkdirSync(join(dir, "agent-board", "prompts"), { recursive: true })
+    return dir
+  }
+
+  test("no file: the built-in harnesses and models", async () => {
+    const loaded = await Effect.runPromise(loadAgents({ env: { XDG_CONFIG_HOME: home() } }))
+    expect(Object.keys(loaded.file.harnesses ?? {})).toEqual(["claude", "codex"])
+    expect(loaded.file.models?.fable).toEqual({ harness: "claude", id: "claude-fable-5-2" })
+  })
+
+  test("the machine's file layers over the built-in one and reads its prompt and template files", async () => {
+    const dir = home()
+    const cfg = join(dir, "agent-board")
+    writeFileSync(join(cfg, "prompts", "lead.md"), "Lead well.\n")
+    writeFileSync(join(cfg, "prompts", "t.md"), "T {{task}}")
+    writeFileSync(join(cfg, "agents.json"), JSON.stringify({
+      templateFile: "prompts/t.md",
+      harnesses: { claude: { command: ["claude", "--verbose"] } },
+      roles: { lead: { model: "opus", promptFile: "prompts/lead.md" } },
+    }))
+    const loaded = await Effect.runPromise(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+    expect(loaded.file.harnesses?.claude).toEqual({ command: ["claude", "--verbose"], modelFlag: "--model" })
+    expect(loaded.file.harnesses?.codex).toBeDefined()
+    expect(loaded.prompts).toEqual({ lead: "Lead well.\n" })
+    expect(loaded.template).toBe("T {{task}}")
+    expect(Result.getOrThrow(resolveAgent(loaded, "lead")).command).toEqual(["claude", "--verbose", "--model", "claude-opus-5-5"])
+  })
+
+  test("the settings file's old commands still apply, under the agents file", async () => {
+    const settings = { commands: { reviewer: ["codex"], lead: ["claude", "-x"] } } as never
+    const dir = home()
+    writeFileSync(join(dir, "agent-board", "agents.json"), JSON.stringify({ roles: { lead: { command: ["mine"] } } }))
+    const loaded = await Effect.runPromise(loadAgents({ env: { XDG_CONFIG_HOME: dir }, settings }))
+    expect(Result.getOrThrow(resolveAgent(loaded, "reviewer")).command).toEqual(["codex"])
+    expect(Result.getOrThrow(resolveAgent(loaded, "lead")).command).toEqual(["mine"])
+  })
+
+  test("a bad value is an error naming the file", async () => {
+    const dir = home()
+    writeFileSync(join(dir, "agent-board", "agents.json"), JSON.stringify({ harnesses: { claude: { command: [] } } }))
+    const failed = await Effect.runPromise(Effect.flip(loadAgents({ env: { XDG_CONFIG_HOME: dir } })))
+    expect(failed.reason).toContain("agents.json")
+    expect(failed.reason).toContain("must name a program")
+  })
+})

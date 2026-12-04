@@ -32,9 +32,10 @@ import {
   type Role,
   type TaskId,
 } from "@agent-board/protocol"
+import { type AgentsConfig, type AgentsError, fallbackAgents, resolveAgent } from "./agents.ts"
 import { Host, type HostError, SessionHandle, SessionSpec } from "./Host.ts"
 import { buildPrompt, taskMessage } from "./prompt.ts"
-import { agentCommand, sessionEnv, sessionName, workingDirectory } from "./session.ts"
+import { sessionEnv, sessionName, workingDirectory } from "./session.ts"
 
 /** What the runner needs to know, as plain data. The CLI fills it in. */
 export interface RunnerConfig {
@@ -57,15 +58,15 @@ export interface RunnerConfig {
   readonly sessionLimit?: Duration.Input
   /** Where a project with no `working_directory.<machine>` runs: `<defaultRoot>/<project>`. */
   readonly defaultRoot: string
-  /** The agent command per role, without the prompt. Default `["claude"]`. */
-  readonly commands?: Partial<Record<Role, ReadonlyArray<string>>>
   /** The CLI's manual for agents; in the prompt only where the template asks for `{{manual}}`. */
   readonly manual: string
   /**
-   * This machine's own prompt template and role file, read fresh for every session so an edit
-   * applies to the next one. What it gives wins over the board's settings and the built-ins.
+   * The agents config (harnesses, models, roles, env), read fresh for every session so an edit
+   * applies to the next one. `fallbackAgents` (plain `claude`) when absent.
    */
-  readonly roleConfig?: (role: Role) => Effect.Effect<RoleConfig, RoleConfigError>
+  readonly agents?: () => Effect.Effect<AgentsConfig, AgentsError>
+  /** Where `$NAME` values in the agents config are read from; default this process's environment. */
+  readonly hostEnv?: Readonly<Record<string, string | undefined>>
   /** The built-in role descriptions, used when the org has none for a role. */
   readonly defaultRoles: Partial<Record<Role, string>>
   /** The board's URL; kept out of what the runner logs and posts. */
@@ -79,23 +80,6 @@ export class Runner extends Context.Service<Runner, RunnerConfig>()("@agent-boar
   /** A Runner from plain values. */
   static readonly layer = (config: RunnerConfig): Layer.Layer<Runner> => Layer.succeed(Runner, config)
 }
-
-/** A machine's own settings for one role: its prompt template, role prompt, model, command and extra env. */
-export interface RoleConfig {
-  /** The prompt template (see `buildPrompt`). */
-  readonly template?: string
-  /** How the role behaves and what it does; replaces the board's description and the built-in. */
-  readonly prompt?: string
-  /** The model, passed as `--model`; replaces the board's `<role>.model`. */
-  readonly model?: string
-  /** The agent command without the prompt; replaces the settings file's. */
-  readonly command?: ReadonlyArray<string>
-  /** Extra variables for the session, shown in the prompt's `{{env}}`. */
-  readonly env?: Readonly<Record<string, string>>
-}
-
-/** This machine's role file or template could not be read. */
-export class RoleConfigError extends Data.TaggedError("RoleConfigError")<{ readonly reason: string }> {}
 
 /** A claimed task in a project this runner does not serve; it is released for another machine. */
 export class NotServed extends Data.TaggedError("NotServed")<{ readonly project: string }> {}
@@ -115,7 +99,7 @@ const defaultLimit = Duration.minutes(120)
 /** Replaces each secret in a text, so nothing the runner logs or posts can carry it. */
 type Redact = (text: string) => string
 
-const reasonOf = (error: BoardError | HostError | NotServed | RoleConfigError): string =>
+const reasonOf = (error: BoardError | HostError | NotServed | AgentsError): string =>
   error._tag === "NotServed" ? `project ${error.project} is not served here` : `${error._tag}: ${error.reason}`
 
 const taskLog = (claim: Claim) => ({
@@ -282,32 +266,35 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     const resolved = yield* Entries.use((e) => e.resolve({ project: task.project, role: task.for, machine: config.machine }))
     const thread = yield* Read.use((r) => r.thread(task.id))
     const dir = workingDirectory(task, resolved, config.defaultRoot)
-    const local: RoleConfig = config.roleConfig === undefined ? {} : yield* config.roleConfig(task.for)
-    const env = { ...sessionEnv({ task, machine: config.machine }), ...local.env }
+    const agents = config.agents === undefined ? fallbackAgents : yield* config.agents()
+    const agent = yield* Effect.fromResult(resolveAgent(agents, task.for, resolved.settings, config.hostEnv ?? process.env))
+    const redactAll = agent.secrets.length === 0 ? redact : (text: string) => redactor(agent.secrets)(redact(text))
+    if (agent.unset.length > 0) yield* Effect.logWarning("agents file names unset variables", { unset: agent.unset.join(",") })
+    const base = sessionEnv({ task, machine: config.machine })
+    const env = { ...base, ...agent.env }
     const prompt = buildPrompt({
-      ...(local.template === undefined ? {} : { template: local.template }),
+      ...(agent.template === undefined ? {} : { template: agent.template }),
       manual: config.manual,
       role: task.for,
-      roleDescription: local.prompt ?? Option.getOrElse(resolved.roleDescription, () => config.defaultRoles[task.for] ?? ""),
+      roleDescription: agent.prompt ?? Option.getOrElse(resolved.roleDescription, () => config.defaultRoles[task.for] ?? ""),
       notes: resolved.notes,
       thread,
-      env,
+      env: { ...base, ...agent.promptEnv },
     })
-    const settings = local.model === undefined ? resolved : { ...resolved, settings: { ...resolved.settings, [`${task.for}.model`]: local.model } }
-    const commands = local.command === undefined ? config.commands : { ...config.commands, [task.for]: local.command }
     const spec = new SessionSpec({
       role: task.for,
       ...(Option.isSome(task.project) ? { project: task.project.value } : {}),
       name: sessionName(task),
       cwd: dir.path,
-      command: agentCommand(task.for, settings, commands),
+      command: agent.command,
+      ...(agent.printArgs === undefined ? {} : { printArgs: agent.printArgs }),
       prompt,
       followUp: taskMessage(thread),
       env,
     })
     const started = yield* Host.use((h) => h.start(spec)).pipe(Effect.result)
     if (Result.isFailure(started)) {
-      const reason = redact(`could not start a session: ${started.failure.reason}`)
+      const reason = redactAll(`could not start a session: ${started.failure.reason}`)
       yield* Claims.use((claims) => claims.fail(claim, reason))
       yield* Effect.logWarning("failed").pipe(Effect.annotateLogs({ reason }))
       return Effect.void
@@ -315,22 +302,22 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     const handle = started.success
     const startedAt = yield* Clock.currentTimeMillis
 
-    const where = redact(
+    const where = redactAll(
       [handle.host, handle.where, ...(dir.isDefault ? [`default directory ${dir.path}`] : [])].join(" · "),
     )
     const record = new RecordedSession({
       machine: config.machine,
       host: handle.host,
       id: handle.id,
-      where: redact(handle.where),
+      where: redactAll(handle.where),
       startedAt,
     })
     // One attempt only: a start line that committed but lost its reply must not be posted twice.
     yield* Claims.use((claims) => claims.started(claim, where, record)).pipe(
-      Effect.catchTag("BoardError", (e) => Effect.logWarning("start line not posted", { reason: redact(e.reason) })),
+      Effect.catchTag("BoardError", (e) => Effect.logWarning("start line not posted", { reason: redactAll(e.reason) })),
     )
     yield* Effect.logInfo("started").pipe(Effect.annotateLogs({ where }))
-    return supervise(supervising, claim, handle, startedAt, config, redact)
+    return supervise(supervising, claim, handle, startedAt, config, redactAll)
   })
 
 /**

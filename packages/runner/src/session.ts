@@ -2,7 +2,7 @@
  * Pure pieces of a session's spec: its name, working directory, command and environment.
  */
 import { Option } from "effect"
-import type { Resolved, Role, Task } from "@agent-board/protocol"
+import type { Resolved, Task } from "@agent-board/protocol"
 
 /** `<project>-<task id>-<role>`; a task with no project (the orchestrator's) uses `orchestrator`. */
 export const sessionName = (task: Task): string =>
@@ -23,17 +23,6 @@ export const workingDirectory = (task: Task, resolved: Resolved, defaultRoot: st
       isDefault: true,
     }),
   })
-
-/** The role's agent command (default `claude`), plus `--model <value>` when `<role>.model` is set. */
-export const agentCommand = (
-  role: Role,
-  resolved: Resolved,
-  commands: Partial<Record<Role, ReadonlyArray<string>>> = {},
-): ReadonlyArray<string> => {
-  const base = commands[role] ?? ["claude"]
-  const model = resolved.settings[`${role}.model`]
-  return model === undefined ? base : [...base, "--model", model]
-}
 
 /**
  * The session's environment: who it runs as and where. No URL and no token: the session's CLI
