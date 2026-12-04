@@ -21,6 +21,7 @@ function session(tb: TestBoard) {
   const lead = async (project = "a") => {
     const root = await tb.request("owner request")
     expect((await claim("orchestrator")).task.id).toBe(root.id)
+    await talk("orchestrator", root.id, (t) => t.triage({ intent: "work", summary: "test work", projects: [project] }))
     const parent = await talk("orchestrator", root.id, (t) => t.assign({ to: "lead", project, brief: "lead task" }))
     await talk("orchestrator", root.id, (t) => t.wait())
     const held = await claim("lead", [project])

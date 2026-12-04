@@ -89,6 +89,7 @@ export async function seedScenario(board: ScenarioBoard): Promise<Scenario> {
   // R2 first, while it is the only ready request: down to a lead, whose question goes up to the owner.
   const r2 = await request(scenarioText.r2)
   await claim("orchestrator", r2.id)
+  await talk("orchestrator", r2.id, (t) => t.triage({ intent: "work", summary: "test work", projects: [project] }))
   const lead2 = await talk("orchestrator", r2.id, (t) => t.assign({ to: "lead", project, brief: `lead: ${scenarioText.r2}` }))
   await talk("orchestrator", r2.id, (t) => t.wait())
   await claim("lead", lead2.id)
@@ -99,6 +100,7 @@ export async function seedScenario(board: ScenarioBoard): Promise<Scenario> {
   // R3: all the way down and back up.
   const r3 = await request(scenarioText.r3)
   await claim("orchestrator", r3.id)
+  await talk("orchestrator", r3.id, (t) => t.triage({ intent: "work", summary: "test work", projects: [project] }))
   const lead3 = await talk("orchestrator", r3.id, (t) => t.assign({ to: "lead", project, brief: `lead: ${scenarioText.r3}` }))
   await talk("orchestrator", r3.id, (t) => t.wait())
   await claim("lead", lead3.id)

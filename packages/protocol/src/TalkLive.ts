@@ -24,6 +24,7 @@ import {
   taskLabels,
   toTask,
 } from "./internal.ts"
+import { assignable, type Intent, intentLine, type IntentKind, projectsOf } from "./Intent.ts"
 import { TaskRef } from "./Read.ts"
 import { type Assignment, Talk } from "./Talk.ts"
 
@@ -85,6 +86,42 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         })),
       )
 
+    /**
+     * A request is assigned from only once it is triaged as work or change, and only in a project its
+     * intent names; so the label on the owner's thread always says what was done with it.
+     */
+    const triaged = (id: TaskId, request: BoardTask, project: string) => {
+      const intent = request.labels[label.intent]
+      const projects = askingIds(request.labels[label.intentProjects])
+      const again = (to: string) => `if that is wrong, triage #${id} again ${to}`
+      if (intent === undefined) {
+        return refuse("assign", `triage #${id} first: say what the owner wants (agent-board triage), then assign from it`)
+      }
+      if (!assignable.includes(intent as IntentKind)) {
+        return refuse("assign", `#${id} is triaged as ${intent}, so nothing is assigned from it; ${again("as work or change")}`)
+      }
+      if (!projects.includes(project)) {
+        return refuse("assign", `#${id} is triaged for ${projects.join(", ")}, not ${project}; ${again(`naming ${project}`)}`)
+      }
+      return Effect.void
+    }
+
+    const triage = Effect.fn("Talk.triage")(function*(intent: Intent) {
+      yield* allowed("triage")
+      const id = yield* current("triage")
+      const task = yield* board.task(id).pipe(Effect.flatMap((t) => toTask("triage", t)))
+      if (task.kind !== "request") return yield* refuse("triage", `#${id} is ${task.kind === "ask" ? "a question" : `an ${task.kind}`}, not a request from the owner`)
+      if (finished(yield* board.task(id))) return yield* refuse("triage", `#${id} is over: nothing more is done with it`)
+      const projects = projectsOf(intent)
+      yield* board.addLabels(id, {
+        [label.intent]: intent.intent,
+        ...(projects.length > 0 ? { [label.intentProjects]: projects.join(",") } : {}),
+      })
+      if (projects.length === 0) yield* board.removeLabels(id, [label.intentProjects])
+      // A line in the owner's thread, so the owner sees what the orchestrator made of the request.
+      yield* board.reply(id, intentLine(intent), { [label.from]: "orchestrator", [label.intent]: intent.intent })
+    })
+
     const assign = Effect.fn("Talk.assign")(function*(input: Assignment) {
       yield* allowed("assign")
       const parentId = yield* current("assign")
@@ -97,6 +134,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       if (Option.isNone(channel)) return yield* refuse("assign", `${a} assigns within a project: name one`)
       const parent = yield* board.task(parentId)
       if (finished(parent)) return yield* refuse("assign", `#${parentId} is ${parent.state}: nothing more is assigned from it`)
+      if (parent.labels[label.kind] === "request") yield* triaged(parentId, parent, Option.getOrThrow(project))
       const made = yield* board.createTask({
         channel: channel.value,
         text: input.brief,
@@ -252,6 +290,6 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       }
     })
 
-    return Talk.of({ request, assign, ask, answer, relay, done, fail, wait, cancel })
+    return Talk.of({ request, assign, ask, answer, relay, done, fail, wait, cancel, triage })
   }),
 )

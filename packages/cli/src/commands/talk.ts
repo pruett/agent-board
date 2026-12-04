@@ -1,8 +1,18 @@
-/** The talking verbs: request, assign, wait, ask, answer, relay, done, fail, cancel. */
-import { Console, Effect, Option } from "effect"
+/** The talking verbs: request, assign, wait, ask, answer, relay, done, fail, cancel, triage. */
+import { Console, Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
-import { type ProtocolError, roles, Talk, TaskId, type TaskRef } from "@agent-board/protocol"
-import { refused } from "../errors.ts"
+import {
+  decodeIntentJson,
+  Intent,
+  intentLine,
+  intentMeaning,
+  type ProtocolError,
+  roles,
+  Talk,
+  TaskId,
+  type TaskRef,
+} from "@agent-board/protocol"
+import { Refused, refused } from "../errors.ts"
 import { file, json, printJson, resolveText, textArg } from "../io.ts"
 import { asCaller } from "../who.ts"
 
@@ -141,4 +151,28 @@ export const cancel = Command.make(
   }),
 ).pipe(Command.withDescription("Orchestrator or lead: cancel a task you assigned"))
 
-export const talkCommands = [request, assign, wait, ask, answer, relay, done, fail, cancel] as const
+export const triage = Command.make(
+  "triage",
+  {
+    intent: textArg("intent", 'What the owner wants, as JSON: {"intent":"work","summary":"…","projects":["api"]}'),
+    schema: Flag.Boolean("schema").pipe(Flag.withDescription("Print the JSON Schema an intent must fit, and what each intent means"), Flag.withDefault(false)),
+    task,
+    file,
+    json,
+  },
+  Effect.fn(function*({ intent, schema, task, file, json }) {
+    if (schema) {
+      return yield* printJson({ meanings: intentMeaning, schema: Schema.toJsonSchemaDocument(Intent, { onExcessProperty: "error" }).schema })
+    }
+    const body = yield* resolveText("intent", intent, file)
+    const decoded = yield* decodeIntentJson(body).pipe(
+      Effect.mapError((e) =>
+        new Refused({ message: `triage refused: the intent does not fit the schema (agent-board triage --schema): ${e.message}` })
+      ),
+    )
+    yield* talk((t) => t.triage(decoded), task)
+    yield* printDone(intentLine(decoded), json)
+  }),
+).pipe(Command.withDescription("Orchestrator: record what the owner wants from a request; you assign from it only when it is work or change, in the projects it names"))
+
+export const talkCommands = [request, assign, wait, ask, answer, relay, done, fail, cancel, triage] as const

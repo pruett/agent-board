@@ -6,6 +6,7 @@ import { Context, type Effect } from "effect"
 import type { TaskId } from "./Board.ts"
 import type { Role } from "./chain.ts"
 import type { ProtocolError } from "./errors.ts"
+import type { Intent } from "./Intent.ts"
 import type { TaskRef } from "./Read.ts"
 
 /** What to assign: to which role below me, the brief, and the tasks it runs after. */
@@ -41,4 +42,9 @@ export class Talk extends Context.Service<Talk, {
   wait(): Effect.Effect<void, ProtocolError>
   /** Cancel a task I assigned, with the reason. */
   cancel(task: TaskId, reason: string): Effect.Effect<void, ProtocolError>
+  /**
+   * Orchestrator: record what the owner wants from my current task, a request. Its intent decides
+   * whether I may assign from it, and in which projects; triaging again replaces it.
+   */
+  triage(intent: Intent): Effect.Effect<void, ProtocolError>
 }>()("@agent-board/protocol/Talk") {}

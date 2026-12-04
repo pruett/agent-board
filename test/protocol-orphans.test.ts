@@ -31,6 +31,7 @@ const talk = <A, E>(role: Role, task: TaskId, f: (t: Talk["Service"]) => Effect.
 async function toImplementer(text: string) {
   const request = await tb.request(text)
   await claimed("orchestrator")
+  await talk("orchestrator", request.id, (t) => t.triage({ intent: "work", summary: "test work", projects: [P] }))
   const lead = await talk("orchestrator", request.id, (t) => t.assign({ to: "lead", brief: text, project: P }))
   await talk("orchestrator", request.id, (t) => t.wait())
   await claimed("lead")

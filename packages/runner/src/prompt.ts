@@ -64,6 +64,7 @@ const verbLines: Record<Verb, string> = {
   wait: "`agent-board wait`: park your task until everything you assigned from it is done",
   cancel: `\`agent-board cancel <id> "<reason>"\`: cancel a task you assigned`,
   remember: `\`agent-board remember "<text>" [--role <r>]\`: a note for later sessions`,
+  triage: `\`agent-board triage '{"intent":"work","summary":"…","projects":["<p>"]}'\`: first, on each owner request, record what the owner wants (\`--schema\` prints every intent); you assign only from work or change, in the projects named`,
 }
 
 /** The commands a role may use, then the reading commands, then how a task ends. */

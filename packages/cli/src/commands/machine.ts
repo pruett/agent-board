@@ -4,12 +4,13 @@ import { hostname } from "node:os"
 import { resolve, sep } from "node:path"
 import { Console, Duration, Effect, Layer, Logger, Option, Redacted, Schema, Semaphore } from "effect"
 import { Command, Flag } from "effect/cli"
-import { protocolLayer, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
+import { Entries, protocolLayer, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
 import { Host, run as runRunner, Runner, type RunnerConfig, SessionSpec } from "@agent-board/runner"
 import * as Headless from "@agent-board/host-headless"
 import * as Herdr from "@agent-board/host-herdr"
 import * as Rex from "@agent-board/host-rex"
 import { builtInRoles, manual } from "../assets.ts"
+import { jevClassifier } from "../jev.ts"
 import { readRoleConfig } from "../roleConfig.ts"
 import { Refused, Usage } from "../errors.ts"
 import { json, printJson } from "../io.ts"
@@ -186,19 +187,30 @@ export const runner = Command.make(
       token,
     }
     const host = hostLayer(Option.getOrElse(o.host, () => settings.host), settings)
+    const boardConfig = {
+      url: settings.url,
+      token: settings.token,
+      ...(settings.lease !== undefined ? { lease: settings.lease } : {}),
+    }
+    const caller = (role: Role) => ({ role, machine: settings.machine, project: Option.none(), task: Option.none() })
+    // Jev proposes each owner request's intent, when this machine has a TypeSafe key.
+    const typesafeKey = settings.typesafeApiKey ?? process.env.TYPESAFE_API_KEY
+    const classifier = typesafeKey === undefined || typesafeKey === "" ? undefined : jevClassifier({
+      key: Redacted.make(typesafeKey),
+      projects: Entries.use((e) => e.projects()).pipe(
+        Effect.provide(protocolLayer(boardConfig, caller("orchestrator"))),
+        Effect.orElseSucceed(() => []),
+      ),
+    })
+    if (served.includes("orchestrator")) {
+      yield* Effect.logInfo(classifier === undefined ? "no TypeSafe key: requests go in without a proposed intent" : "Jev proposes each request's intent")
+    }
     // One claim loop per role, so each role's log lines and session slots read on their own.
     const each = served.map((role) =>
       runRunner.pipe(
         Effect.provide(Runner.layer({ ...config, roles: [role] })),
         Effect.provide(
-          protocolLayer(
-            {
-              url: settings.url,
-              token: settings.token,
-              ...(settings.lease !== undefined ? { lease: settings.lease } : {}),
-            },
-            { role, machine: settings.machine, project: Option.none(), task: Option.none() },
-          ),
+          protocolLayer(boardConfig, caller(role), {}, role === "orchestrator" ? classifier : undefined),
         ),
         Effect.annotateLogs({ serving: role }),
       )

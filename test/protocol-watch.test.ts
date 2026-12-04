@@ -74,6 +74,7 @@ describe("watch", () => {
         yield* arrives(0, "the request", about(request.id, "main"))
         yield* step(() => claimed("orchestrator"))
 
+        yield* step(() => talk("orchestrator", request.id, (t) => t.triage({ intent: "work", summary: "test work", projects: [P] })))
         let mark = seen.length
         const lead = yield* step(() =>
           talk("orchestrator", request.id, (t) => t.assign({ to: "lead", brief: "lead: watch me", project: P }))

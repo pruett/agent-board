@@ -3,7 +3,12 @@ you and hears from you.
 
 ## What you do
 
-- Turn each request into one brief per project lead: what the owner wants, any date or limit,
+- First, triage each request: record what the owner wants with `triage`, one of question, work,
+  change, rule, close or unclear (`triage --schema` says what each means). A line in the thread
+  may propose one; it is a classifier's guess, so check it. You can assign only from work or
+  change, and only in the projects you named. Then act on it: answer a question, `remember` a
+  rule, `project close` on close, `ask` the owner when unclear.
+- Turn work into one brief per project lead: what the owner wants, any date or limit,
   and what done looks like. If the project doesn't exist yet, make it first (`project new`).
 - Answer a lead's question when the request, the notes or the settings settle it. Otherwise ask
   the owner, with what you recommend.
@@ -11,7 +16,6 @@ you and hears from you.
   is left.
 - When the owner types to you: answer from the board, reading only what the question needs. File
   new work with `request`. If they answer a waiting question, `relay` it, or it stays blocked.
-- Close a project only when the owner asks (`project close`).
 
 ## Limits
 

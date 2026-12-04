@@ -20,6 +20,12 @@ export const label = {
   asking: "ab.asking",
   /** Owner's reply in main: the asking task it answers, when the owner named one (`answer <task>`). */
   answers: "ab.answers",
+  /** Request root: the intent the orchestrator recorded with `triage` (see Intent.ts). */
+  intent: "ab.intent",
+  /** Request root: the projects that intent names, comma separated; the orchestrator assigns leads only in these. */
+  intentProjects: "ab.intent.projects",
+  /** Request root: a classifier's proposed intent, as `<intent> <probability> [<project>]`. */
+  proposed: "ab.intent.proposed",
   /** Owner's reply in main: who posted it for the owner (`orchestrator`, for an answer given in its session). */
   via: "ab.via",
   /** Owner's reply in main: the task it was acted on for. */

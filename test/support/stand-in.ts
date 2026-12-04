@@ -113,6 +113,7 @@ switch (role) {
       const ps = projectsMarker ?? [project]
       const children = myChildren(ps)
       if (children.length === 0) {
+        ab("triage", JSON.stringify({ intent: "work", summary: "stand-in work", projects: ps }))
         for (const p of ps) ab("assign", "lead", brief, "--project", p)
         ab("wait")
       } else ab("done", `orchestrator: ${results(children)}`)

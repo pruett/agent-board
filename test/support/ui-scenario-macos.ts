@@ -68,6 +68,7 @@ export async function seedScenario(w: World, project = "p"): Promise<Scenario> {
   const toLead = async (text: string, brief: string) => {
     const r = await request(text)
     await claim(w, "orchestrator", r)
+    await talk("orchestrator", r, (t) => t.triage({ intent: "work", summary: "test work", projects: [project] }))
     const lead = (await talk("orchestrator", r, (t) => t.assign({ to: "lead", brief, project }))).id
     await talk("orchestrator", r, (t) => t.wait())
     await claim(w, "lead", lead, project)

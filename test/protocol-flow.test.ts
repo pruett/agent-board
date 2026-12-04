@@ -47,6 +47,7 @@ async function toLead(text: string) {
   const request = await tb.request(text)
   const orch = await claimed("orchestrator")
   expect(orch.task.id).toBe(request.id)
+  await talk("orchestrator", request.id, (t) => t.triage({ intent: "work", summary: "test work", projects: [P] }))
   const lead = await talk("orchestrator", request.id, (t) => t.assign({ to: "lead", brief: `lead: ${text}`, project: P }))
   await talk("orchestrator", request.id, (t) => t.wait())
   expect(await stateOf(request.id)).toBe("waiting")
@@ -203,6 +204,7 @@ describe("the owner's thread in main", () => {
   test("two leads' questions wait in one thread; a named answer lets go its own, a plain reply the oldest", async () => {
     const request = await tb.request("two projects, two questions")
     await claimed("orchestrator")
+    await talk("orchestrator", request.id, (t) => t.triage({ intent: "work", summary: "test work", projects: [P, "other"] }))
     const leadA = await talk("orchestrator", request.id, (t) => t.assign({ to: "lead", brief: "lead A", project: P }))
     const leadB = await talk("orchestrator", request.id, (t) => t.assign({ to: "lead", brief: "lead B", project: "other" }))
     await talk("orchestrator", request.id, (t) => t.wait())
@@ -355,6 +357,7 @@ describe("closing a project", () => {
     expect(await as("owner", Entries.use((e) => e.projects()))).toContain(C)
     const request = await tb.request("close test")
     await claimed("orchestrator")
+    await talk("orchestrator", request.id, (t) => t.triage({ intent: "work", summary: "test work", projects: [C] }))
     const lead = await talk("orchestrator", request.id, (t) => t.assign({ to: "lead", brief: "lead it", project: C }))
     await talk("orchestrator", request.id, (t) => t.wait())
     const leadClaim = await as("lead", Claims.use((c) => c.next(["lead"], { projects: [C] })), { project: C })
@@ -453,6 +456,7 @@ describe("claims", () => {
     // The orchestrator, narrowed to "other", still claims the owner's request in main.
     const orch = await as("orchestrator", Claims.use((c) => c.next(["orchestrator"], { projects: ["other"] })))
     expect(Option.getOrThrow(orch).task.id).toBe(request.id)
+    await talk("orchestrator", request.id, (t) => t.triage({ intent: "work", summary: "test work", projects: [P] }))
     const lead = await talk("orchestrator", request.id, (t) => t.assign({ to: "lead", brief: "in suppco", project: P }))
     await talk("orchestrator", request.id, (t) => t.wait())
     // A lead runner serving only "other" does not take suppco's task; one serving suppco does.

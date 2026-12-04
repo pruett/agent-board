@@ -4,7 +4,11 @@ import { Board, type Labels, type Message, type MessageId, TaskId } from "./Boar
 import { mainChannel } from "./chain.ts"
 import type { BoardError } from "./errors.ts"
 import { Intake } from "./Intake.ts"
+import { Classifier, type Proposal, proposalLine, proposalValue } from "./Intent.ts"
 import { askingIds, askingValue, label, MESSAGE_MAX, taskLabels } from "./internal.ts"
+
+/** How long a new request waits for a classifier's proposal before it is taken in without one. */
+const PROPOSE_WITHIN = Duration.seconds(15)
 
 /** How long one poll of the feed waits for an event; VB answers by 25 s at most. */
 const POLL = Duration.seconds(25)
@@ -34,14 +38,33 @@ export const IntakeLive: Layer.Layer<Intake, never, Board> = Layer.effect(
   Intake,
   Effect.gen(function*() {
     const board = yield* Board
+    const classifier = yield* Effect.serviceOption(Classifier)
+
+    /** A classifier's proposal for a new request; none without a classifier, or when it is slow. */
+    const propose = (text: string) =>
+      Option.match(classifier, {
+        onNone: () => Effect.succeed(Option.none<Proposal>()),
+        onSome: (c) => c.propose(text).pipe(Effect.timeoutOption(PROPOSE_WITHIN), Effect.map(Option.flatten)),
+      })
 
     /**
      * Take a thread of the owner's in: label it for the orchestrator, make it a task (VB turns the
-     * thread itself into one), and react 👀. Labels go first, so no runner claims it unlabelled.
+     * thread itself into one), and react 👀. Labels go first, so no runner claims it unlabelled. A
+     * classifier's proposal goes in before the task is made, so the orchestrator's first prompt has it.
      */
     const takeIn = (root: Message) =>
       Effect.gen(function*() {
-        yield* board.addLabels(root.id, requestLabels)
+        const proposal = yield* propose(root.text)
+        yield* board.addLabels(root.id, {
+          ...requestLabels,
+          ...Option.match(proposal, { onNone: () => ({}), onSome: (p) => ({ [label.proposed]: proposalValue(p) }) }),
+        })
+        if (Option.isSome(proposal)) {
+          yield* board.reply(root.id, proposalLine(proposal.value), {
+            [label.from]: "orchestrator",
+            [label.proposed]: proposalValue(proposal.value),
+          })
+        }
         const task = yield* board.makeTask(root.id)
         yield* board.react(root.id, SEEN)
         return task

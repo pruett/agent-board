@@ -66,6 +66,11 @@ export const Settings = Schema.Struct({
   sessionLimit: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0, { message: "must be above 0" }))),
   /** Seconds between checks on a running session; 15 when absent. */
   checkEvery: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0, { message: "must be above 0" }))),
+  /**
+   * TypeSafe's API key, for Jev to propose each owner request's intent before the orchestrator reads
+   * it; `TYPESAFE_API_KEY` stands in when absent, and without either requests go in unproposed. Never printed.
+   */
+  typesafeApiKey: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1, { message: "must not be empty" }))),
   /** The headless host's options. */
   headless: Schema.optionalKey(Schema.Struct({
     printFlag: Schema.optionalKey(Schema.String),

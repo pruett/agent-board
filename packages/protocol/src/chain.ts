@@ -21,7 +21,7 @@ export type Contributor = (typeof contributors)[number]
 export const isContributor = (role: Role): role is Contributor => (contributors as ReadonlyArray<Role>).includes(role)
 
 /** The verbs of the protocol that a role may or may not use. Reads (inbox, tree, thread) are open to all. */
-export const verbs = ["request", "assign", "ask", "answer", "relay", "done", "fail", "wait", "cancel", "remember"] as const
+export const verbs = ["request", "assign", "ask", "answer", "relay", "done", "fail", "wait", "cancel", "remember", "triage"] as const
 
 /** One protocol verb. */
 export const Verb = Schema.Literals(verbs)
@@ -116,6 +116,8 @@ const allowed: Record<Verb, ReadonlyArray<Role>> = {
   fail: agents,
   wait: ["orchestrator", "lead"],
   cancel: ["orchestrator", "lead"],
+  // The orchestrator records what the owner wants from a request, before it assigns from it.
+  triage: ["orchestrator"],
   remember: roles,
 }
 
@@ -133,6 +135,8 @@ export const refusal = (role: Role, verb: Verb): Option.Option<string> => {
       return Option.some(`${a(role)} has no role below it`)
     case "relay":
       return Option.some(role === "owner" ? "the owner answers; the orchestrator relays an answer the owner gave it" : "only the orchestrator relays the owner's answers")
+    case "triage":
+      return Option.some("only the orchestrator triages the owner's requests")
     default:
       return Option.some("the owner has no role above it")
   }

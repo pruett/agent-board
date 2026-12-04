@@ -54,6 +54,12 @@ Nothing after it is seen.
 
 ## Handing work down (orchestrator and lead)
 
+- `agent-board triage '<json>'` (orchestrator): before acting on an owner's request, record what
+  the owner wants: `{"intent":"work","summary":"<one line>","projects":["<p>"]}`. Intents are
+  question, work, change, rule, close and unclear; work, change and close name their projects.
+  `--schema` prints the schema and what each intent means; JSON that doesn't fit is refused with
+  the reason. `assign` from a request is refused until it is triaged as work or change, and then
+  only in the projects named; triage again to correct it.
 - `agent-board assign <role> "<brief>"`: a task for the role below you, made from your current
   task. Add `--after <id>` (repeatable) for tasks that must finish first. The orchestrator adds
   `--project <name>`. A brief says what to do and how to know it is done.
