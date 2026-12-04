@@ -1,22 +1,26 @@
 /**
- * `up`: open agent-board's HQ in Herdr, after `fleet up`. Idempotent: each part is looked up by its
- * fixed name and started only when it is not running.
+ * `up`: open agent-board's HQ, after `fleet up`, in Herdr or Rex. Idempotent: each part is looked
+ * up by its fixed name and started only when it is not running.
  *
- * 1. The orchestrator, standing and idle, as the first pane of the HQ space (`ab-hq`).
- * 2. This machine's runner, as a tab in HQ (`ab-runner`).
- * 3. Herdr switched to HQ.
+ * Herdr: the orchestrator, standing and idle, as the first pane of the HQ space (`ab-hq`); this
+ * machine's runner as a tab there (`ab-runner`); Herdr switched to HQ.
+ *
+ * Rex: one Rex session, `🧭 agent-board`, whose HQ tab holds the orchestrator on the left and, on
+ * the right, the HQ map (every project session and its agents, live) above the runner. The runner
+ * opens each project as its own Rex session after HQ.
  */
 import { mkdirSync } from "node:fs"
 import { homedir } from "node:os"
 import { Console, Effect, Option } from "effect"
-import { Command } from "effect/cli"
+import { Command, Flag } from "effect/cli"
 import { Entries } from "@agent-board/protocol"
 import { agentCommand, buildPrompt, Host, SessionSpec } from "@agent-board/runner"
 import * as Herdr from "@agent-board/host-herdr"
+import * as Rex from "@agent-board/host-rex"
 import { builtInRole, manual } from "../assets.ts"
 import { Refused, refused } from "../errors.ts"
 import { readRoleConfig } from "../roleConfig.ts"
-import { readSettings } from "../settings.ts"
+import { readSettings, type Settings } from "../settings.ts"
 import { asCaller } from "../who.ts"
 
 /** The runner's terminal in HQ. */
@@ -49,12 +53,110 @@ const live = (name: string) =>
     }),
   )
 
+/** The idle orchestrator's spec, as `up` starts it in either host. */
+const orchestratorSpec = Effect.fn(function*(machine: string, defaultRoot: string, commands: Settings["commands"]) {
+  const local = yield* readRoleConfig("orchestrator").pipe(Effect.mapError((e) => new Refused({ message: e.reason })))
+  const resolved = yield* asCaller(() =>
+    Entries.use((e) => e.resolve({ project: Option.none(), role: "orchestrator", machine })).pipe(
+      Effect.mapError(refused),
+    )
+  )
+  const cwd = `${defaultRoot.replace(/\/+$/, "")}/orchestrator`
+  mkdirSync(cwd, { recursive: true })
+  const env = { AGENT_BOARD_ROLE: "orchestrator", AGENT_BOARD_MACHINE: machine, ...local.env }
+  const withModel = local.model === undefined
+    ? resolved
+    : { ...resolved, settings: { ...resolved.settings, "orchestrator.model": local.model } }
+  return new SessionSpec({
+    name: "orchestrator",
+    role: "orchestrator",
+    cwd: Option.getOrElse(resolved.workingDirectory, () => cwd),
+    command: agentCommand(
+      "orchestrator",
+      withModel,
+      local.command === undefined ? commands : { ...commands, orchestrator: local.command },
+    ),
+    prompt: buildPrompt({
+      ...(local.template === undefined ? {} : { template: local.template }),
+      manual,
+      role: "orchestrator",
+      roleDescription: local.prompt ?? Option.getOrElse(resolved.roleDescription, () => builtInRole("orchestrator") ?? ""),
+      notes: resolved.notes,
+      taskText: noTask,
+      env,
+    }),
+    env,
+  })
+})
+
+/** This program, as argv: the compiled binary, or `bun main.ts` when run from source. */
+export const self = (): ReadonlyArray<string> =>
+  process.argv[1] !== undefined && process.argv[1].endsWith(".ts")
+    ? [process.execPath, "--no-env-file", process.argv[1]]
+    : [process.execPath]
+
+/** HQ in Rex: the orchestrator, the HQ map beside it, the runner below the map. */
+const upRex = Effect.fn(function*(settings: Settings) {
+  if (!Bun.which("rex")) return yield* new Refused({ message: "rex is not on the PATH; agent-board up --host rex needs Rex" })
+  const toRefused = (e: { readonly reason: string }) => new Refused({ message: e.reason })
+  const hq = yield* Rex.hq.pipe(Effect.provide(Rex.RexCommands.layer))
+  const run = <A, E>(effect: Effect.Effect<A, E, Rex.RexCommands>) => effect.pipe(Effect.provide(Rex.RexCommands.layer))
+
+  let orchestrator = yield* run(hq.live(Rex.standingName("orchestrator"))).pipe(Effect.mapError(toRefused))
+  if (Option.isSome(orchestrator)) {
+    yield* Console.log(`orchestrator: running (${orchestrator.value})`)
+  } else {
+    const spec = yield* orchestratorSpec(settings.machine, settings.defaultRoot, settings.commands)
+    const handle = yield* Host.use((h) => h.start(spec)).pipe(
+      Effect.provide(Rex.layer()),
+      Effect.mapError((e) => new Refused({ message: `could not start the orchestrator: ${e.reason}` })),
+    )
+    yield* Console.log(`orchestrator: started (${handle.where})`)
+    orchestrator = yield* run(hq.live(Rex.standingName("orchestrator"))).pipe(Effect.mapError(toRefused))
+  }
+  if (Option.isNone(orchestrator)) return yield* new Refused({ message: "the orchestrator did not stay up in Rex" })
+
+  // The right column: the map above the runner. Whichever is missing opens beside the other.
+  const running = yield* run(hq.live(Rex.mapName)).pipe(Effect.mapError(toRefused))
+  const runner = yield* run(hq.live(Rex.runnerName)).pipe(Effect.mapError(toRefused))
+  const map = Option.isSome(running)
+    ? running.value
+    : yield* run(
+      Option.isSome(runner)
+        ? hq.split(runner.value, "above", 45, Rex.mapName, homedir(), [...self(), "map"])
+        : hq.split(orchestrator.value, "right", 42, Rex.mapName, homedir(), [...self(), "map"]),
+    ).pipe(Effect.mapError(toRefused))
+  yield* Console.log(`map: ${Option.isSome(running) ? "running" : "started"} (${map})`)
+
+  if (Option.isSome(runner)) yield* Console.log(`runner: running (${runner.value})`)
+  else {
+    const block = yield* run(hq.split(map, "below", 55, Rex.runnerName, homedir(), [...self(), "runner", "--host", "rex"])).pipe(Effect.mapError(toRefused))
+    yield* Console.log(`runner: started (${block})`)
+  }
+
+  // "Needs you": a floating layer over the orchestrator's half; it minimizes itself when nothing waits.
+  const attention = yield* run(hq.live(Rex.attentionName)).pipe(Effect.mapError(toRefused))
+  if (Option.isSome(attention)) yield* Console.log(`needs you: running (${attention.value})`)
+  else {
+    const block = yield* run(hq.float(orchestrator.value, [0.03, 0.04, 0.5, 0.55], Rex.attentionName, homedir(), [...self(), "attention"]))
+      .pipe(Effect.mapError(toRefused))
+    yield* Console.log(`needs you: started (${block})`)
+  }
+
+  yield* run(hq.select).pipe(Effect.ignore)
+  yield* Console.log(`HQ: Rex session "${Rex.hqLabel}"`)
+})
+
 export const up = Command.make(
   "up",
-  {},
-  Effect.fn(function*() {
+  {
+    host: Flag.Literals("host", ["herdr", "rex"] as const).pipe(Flag.withDescription("Where HQ opens; default the settings file's"), Flag.optional),
+  },
+  Effect.fn(function*(o) {
     const settings = yield* readSettings()
-    if (settings.host !== "herdr") {
+    const host = Option.getOrElse(o.host, () => settings.host)
+    if (host === "rex") return yield* upRex(settings)
+    if (host !== "herdr") {
       return yield* new Refused({ message: "the headless host has no HQ to open; run `agent-board runner`" })
     }
     if (!Bun.which("hc")) return yield* new Refused({ message: "hc is not on the PATH; agent-board up needs Herdr" })
@@ -64,38 +166,7 @@ export const up = Command.make(
     if (yield* live(orchestrator)) {
       yield* Console.log(`orchestrator: running (${orchestrator})`)
     } else {
-      const local = yield* readRoleConfig("orchestrator").pipe(Effect.mapError((e) => new Refused({ message: e.reason })))
-      const resolved = yield* asCaller(() =>
-        Entries.use((e) => e.resolve({ project: Option.none(), role: "orchestrator", machine: settings.machine })).pipe(
-          Effect.mapError(refused),
-        )
-      )
-      const cwd = `${settings.defaultRoot.replace(/\/+$/, "")}/orchestrator`
-      mkdirSync(cwd, { recursive: true })
-      const env = { AGENT_BOARD_ROLE: "orchestrator", AGENT_BOARD_MACHINE: settings.machine, ...local.env }
-      const withModel = local.model === undefined
-        ? resolved
-        : { ...resolved, settings: { ...resolved.settings, "orchestrator.model": local.model } }
-      const spec = new SessionSpec({
-        name: "orchestrator",
-        role: "orchestrator",
-        cwd: Option.getOrElse(resolved.workingDirectory, () => cwd),
-        command: agentCommand(
-          "orchestrator",
-          withModel,
-          local.command === undefined ? settings.commands : { ...settings.commands, orchestrator: local.command },
-        ),
-        prompt: buildPrompt({
-          ...(local.template === undefined ? {} : { template: local.template }),
-          manual,
-          role: "orchestrator",
-          roleDescription: local.prompt ?? Option.getOrElse(resolved.roleDescription, () => builtInRole("orchestrator") ?? ""),
-          notes: resolved.notes,
-          taskText: noTask,
-          env,
-        }),
-        env,
-      })
+      const spec = yield* orchestratorSpec(settings.machine, settings.defaultRoot, settings.commands)
       const handle = yield* Host.use((h) => h.start(spec)).pipe(
         Effect.provide(Herdr.layer()),
         Effect.mapError((e) => new Refused({ message: `could not start the orchestrator: ${e.reason}` })),
@@ -122,4 +193,4 @@ export const up = Command.make(
     yield* sh(["herdr-app", "do", "space.select", "--id", Herdr.hqSpace])
     yield* Console.log(`HQ: ${Herdr.hqName}`)
   }),
-).pipe(Command.withDescription("Open HQ in Herdr: the orchestrator, idle, and this machine's runner; safe to rerun"))
+).pipe(Command.withDescription("Open HQ in Herdr or Rex: the orchestrator, idle, and this machine's runner (and in Rex, the HQ map); safe to rerun"))

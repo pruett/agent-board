@@ -63,6 +63,10 @@ Nothing after it is seen.
   code lives with `agent-board setting set working_directory.<machine> <path>`: the main
   checkout, never a worktree that will be deleted.
 - `agent-board answer <id> "<text>"`: answer a question addressed to your role.
+- `agent-board relay <id> "<owner's words>"` (orchestrator): the owner answered a question waiting
+  on them (task `<id>`, from `inbox` as the owner) by typing to you rather than in its thread.
+  This posts their words as their reply there, so the waiting task goes on. Relay only what the
+  owner said.
 - `agent-board cancel <id> "<reason>"`: cancel a task you assigned.
 
 ## Context

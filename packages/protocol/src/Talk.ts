@@ -18,7 +18,7 @@ export interface Assignment {
   readonly project?: string
 }
 
-/** The talking verbs: request, assign, ask, answer, done, fail, wait, cancel. */
+/** The talking verbs: request, assign, ask, answer, relay, done, fail, wait, cancel. */
 export class Talk extends Context.Service<Talk, {
   /** Owner only: a task for the orchestrator, in main. */
   request(text: string): Effect.Effect<TaskRef, ProtocolError>
@@ -28,6 +28,11 @@ export class Talk extends Context.Service<Talk, {
   ask(question: string): Effect.Effect<TaskRef, ProtocolError>
   /** Whoever was asked: close the question; the asker's task is ready again. */
   answer(ask: TaskId, text: string): Effect.Effect<void, ProtocolError>
+  /**
+   * Orchestrator: the owner answered a question waiting on them (`ask`, the task it holds up) in my
+   * session rather than in the thread; post their words as their reply there, so the task goes on.
+   */
+  relay(ask: TaskId, text: string): Effect.Effect<void, ProtocolError>
   /** Close my current task with its result. The one thing an agent posts about its work. */
   done(result: string): Effect.Effect<void, ProtocolError>
   /** Close my current task as failed, with the reason; my parent hears of it. */

@@ -8,6 +8,7 @@ import { protocolLayer, type Role, Role as RoleSchema, roles as allRoles } from 
 import { Host, run as runRunner, Runner, type RunnerConfig, SessionSpec } from "@agent-board/runner"
 import * as Headless from "@agent-board/host-headless"
 import * as Herdr from "@agent-board/host-herdr"
+import * as Rex from "@agent-board/host-rex"
 import { builtInRoles, manual } from "../assets.ts"
 import { readRoleConfig } from "../roleConfig.ts"
 import { Refused, Usage } from "../errors.ts"
@@ -131,9 +132,11 @@ const makingDefaultDirs = (defaultRoot: string) =>
     }),
   )
 
-const hostLayer = (name: "herdr" | "headless", settings: Settings): Layer.Layer<Host> =>
+const hostLayer = (name: HostName, settings: Settings): Layer.Layer<Host> =>
   (name === "herdr"
     ? Herdr.layer()
+    : name === "rex"
+    ? Rex.layer()
     : Headless.layer({
       ...(settings.headless?.printFlag !== undefined ? { printFlag: settings.headless.printFlag } : {}),
       ...(settings.headless?.logDir !== undefined ? { logDir: settings.headless.logDir } : {}),

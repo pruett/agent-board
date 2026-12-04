@@ -1,0 +1,31 @@
+/** The names agent-board gives Rex sessions and blocks: the only identity Rex keeps for us. */
+
+/** HQ's Rex session. */
+export const hqLabel = "🧭 agent-board"
+/** A project's Rex sessions start with this. */
+export const projectPrefix = "📁 "
+export const projectLabel = (project: string) => `${projectPrefix}${project}`
+
+/** The block label of a role's standing session: `ab-orchestrator`, or `ab-lead-<project>`. */
+export const standingName = (role: "orchestrator" | "lead", project?: string): string =>
+  role === "orchestrator" ? "ab-orchestrator" : `ab-lead-${project ?? ""}`
+
+/** The fixed block labels of HQ's other panes, opened by `up`. */
+export const mapName = "ab-map"
+export const runnerName = "ab-runner"
+/** The "needs you" block, floating over HQ. */
+export const attentionName = "ab-attention"
+
+/** The blocks that mark a session as HQ, whatever it is called now. */
+export const hqMarkers: ReadonlySet<string> = new Set([standingName("orchestrator"), mapName, runnerName, attentionName])
+
+/**
+ * The label a session should have, from the blocks in it: HQ's, or a project's when it holds that
+ * project's lead. An agent in the session may rename it (Rex's start-up hook asks Claude to); this
+ * is how the name comes back.
+ */
+export const expectedLabel = (blockLabels: ReadonlyArray<string>): string | undefined => {
+  if (blockLabels.some((l) => hqMarkers.has(l))) return hqLabel
+  const lead = blockLabels.find((l) => l.startsWith("ab-lead-"))
+  return lead === undefined ? undefined : projectLabel(lead.slice("ab-lead-".length))
+}

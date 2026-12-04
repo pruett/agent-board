@@ -4,7 +4,7 @@ import { Board, type Labels, type Message, type MessageId, TaskId } from "./Boar
 import { mainChannel } from "./chain.ts"
 import type { BoardError } from "./errors.ts"
 import { Intake } from "./Intake.ts"
-import { label, MESSAGE_MAX, taskLabels } from "./internal.ts"
+import { askingIds, askingValue, label, MESSAGE_MAX, taskLabels } from "./internal.ts"
 
 /** How long one poll of the feed waits for an event; VB answers by 25 s at most. */
 const POLL = Duration.seconds(25)
@@ -49,26 +49,33 @@ export const IntakeLive: Layer.Layer<Intake, never, Board> = Layer.effect(
 
     /**
      * A reply of the owner's is already in the thread, where the orchestrator reads it. It only has
-     * to wake what waits on the owner: the task that asked (`ab.asking`), which gets the reply as
-     * its answer when it is not the thread's own task (a question passed up from a lead), or a failed
-     * request, which opens again. Each reply is marked so it is acted on once.
+     * to wake what waits on the owner: one task that asked (`ab.asking`), the one the reply names
+     * (`ab.answers`) or else the oldest, which gets the reply as its answer when it is not the
+     * thread's own task (a question passed up from a lead); or a failed request, which opens again.
+     * A reply naming a question already answered wakes nothing. Each reply is marked so it is acted
+     * on once. Returns the questions still waiting.
      */
-    const wake = (root: Message, reply: Message) =>
+    const wake = (root: Message, pending: ReadonlyArray<string>, reply: Message) =>
       Effect.gen(function*() {
-        const asking = root.labels[label.asking]
+        const named = reply.labels[label.answers]
+        const asking = named !== undefined ? (pending.includes(named) ? named : undefined) : pending[0]
+        const rest = asking === undefined ? pending : pending.filter((p) => p !== asking)
         if (asking !== undefined) {
           const asker = yield* board.task(TaskId.make(asking))
           if (asker.id !== root.id) {
             yield* board.reply(asker.id, fit(`answer: ${reply.text}`), { [label.from]: "owner" })
           }
           if (asker.state === "blocked") yield* board.unblock(asker.id)
-          yield* board.removeLabels(root.id, [label.asking])
-        } else {
+          yield* rest.length === 0
+            ? board.removeLabels(root.id, [label.asking])
+            : board.addLabels(root.id, { [label.asking]: askingValue(rest) })
+        } else if (named === undefined) {
           const task = yield* board.task(TaskId.make(root.id))
           if (task.state === "failed") yield* board.reopen(task.id)
         }
         yield* board.react(reply.id, SEEN)
-        yield* board.addLabels(reply.id, { [label.relayed]: asking ?? root.id })
+        yield* board.addLabels(reply.id, { [label.relayed]: asking ?? named ?? root.id })
+        return rest
       })
 
     const thread = Effect.fn("Intake.thread")(function*(id: MessageId) {
@@ -83,10 +90,19 @@ export const IntakeLive: Layer.Layer<Intake, never, Board> = Layer.effect(
         yield* Effect.forEach(found.replies, (r) => board.addLabels(r.id, { [label.relayed]: root.id }), { discard: true })
         return
       }
+      let pending = askingIds(root.labels[label.asking])
       for (const reply of found.replies) {
         const by = reply.labels[label.from]
         if ((by !== undefined && by !== "owner") || reply.labels[label.relayed] !== undefined) continue
-        yield* wake(root, reply)
+        pending = yield* wake(root, pending, reply)
+      }
+      // A question whose task was cancelled, finished or let go some other way no longer waits on the owner.
+      const still = yield* Effect.filter(pending, (id) =>
+        board.task(TaskId.make(id)).pipe(Effect.map((t) => t.state === "blocked"), Effect.orElseSucceed(() => false)))
+      if (still.length !== pending.length) {
+        yield* still.length === 0
+          ? board.removeLabels(root.id, [label.asking])
+          : board.addLabels(root.id, { [label.asking]: askingValue(still) })
       }
     })
 

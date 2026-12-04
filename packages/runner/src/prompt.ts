@@ -58,6 +58,7 @@ const verbLines: Record<Verb, string> = {
   assign: `\`agent-board assign <role> "<brief>" [--after <id>] [--project <p>]\`: a task for the role below you`,
   ask: `\`agent-board ask "<question>"\`: ask the role above you, with your recommendation; your task waits`,
   answer: `\`agent-board answer <id> "<text>"\`: answer a question addressed to you`,
+  relay: `\`agent-board relay <id> "<owner's words>"\`: the owner answered question <id> to you here, not in its thread; record it there so the task goes on`,
   done: `\`agent-board done "<result>"\`: close your task: what you did, where, how to check it`,
   fail: `\`agent-board fail "<reason>"\`: close your task as failed, and what would unblock it`,
   wait: "`agent-board wait`: park your task until everything you assigned from it is done",

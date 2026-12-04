@@ -35,6 +35,7 @@
     "@agent-board/runner": "workspace:*",
     "@agent-board/host-headless": "workspace:*",
     "@agent-board/host-herdr": "workspace:*",
+    "@agent-board/host-rex": "workspace:*",
     "@agent-board/cli": "workspace:*",
     "@agent-board/ui-app": "workspace:*",
     "@agent-board/ui-runtime": "workspace:*"

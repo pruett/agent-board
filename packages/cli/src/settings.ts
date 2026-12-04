@@ -29,7 +29,7 @@ export const Token = Schema.String.check(
 )
 
 /** Which host the runner starts sessions in. */
-export const HostName = Schema.Literals(["herdr", "headless"])
+export const HostName = Schema.Literals(["herdr", "rex", "headless"])
 export type HostName = typeof HostName.Type
 
 const Command = Schema.Array(Schema.String).check(Schema.isMinLength(1, { message: "must name a program" }))

@@ -13,8 +13,15 @@ export const label = {
   parent: "ab.parent",
   /** Ask root: the task the question is about, which the answer lets go. */
   about: "ab.about",
-  /** Main thread root: the task blocked on the owner's answer; the owner's next reply lets it go. */
+  /**
+   * Main thread root: the tasks blocked on the owner's answer, comma separated, oldest first. The
+   * owner's reply lets go the one it names (`ab.answers`), else the oldest.
+   */
   asking: "ab.asking",
+  /** Owner's reply in main: the asking task it answers, when the owner named one (`answer <task>`). */
+  answers: "ab.answers",
+  /** Owner's reply in main: who posted it for the owner (`orchestrator`, for an answer given in its session). */
+  via: "ab.via",
   /** Owner's reply in main: the task it was acted on for. */
   relayed: "ab.relayed",
   /** Context entry root: setting, note or role. */

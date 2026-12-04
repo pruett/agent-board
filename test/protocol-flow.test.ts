@@ -200,6 +200,92 @@ describe("the owner's thread in main", () => {
     await talk("orchestrator", request.id, (t) => t.done("eu-west it is"))
   })
 
+  test("two leads' questions wait in one thread; a named answer lets go its own, a plain reply the oldest", async () => {
+    const request = await tb.request("two projects, two questions")
+    await claimed("orchestrator")
+    const leadA = await talk("orchestrator", request.id, (t) => t.assign({ to: "lead", brief: "lead A", project: P }))
+    const leadB = await talk("orchestrator", request.id, (t) => t.assign({ to: "lead", brief: "lead B", project: "other" }))
+    await talk("orchestrator", request.id, (t) => t.wait())
+    // Each lead asks the orchestrator, which passes both up to the owner.
+    const asks: Array<TaskId> = []
+    for (const [lead, project, q] of [[leadA, P, "A: which db?"], [leadB, "other", "B: which queue?"]] as const) {
+      const got = await as("lead", Claims.use((c) => c.next(["lead"], { projects: [project] })), { project })
+      expect(Option.getOrThrow(got).task.id).toBe(lead.id)
+      const ask = await as("lead", Talk.use((t) => t.ask(q)), { task: lead.id, project })
+      const held = await claimed("orchestrator")
+      expect(held.task.id).toBe(ask.id)
+      await talk("orchestrator", ask.id, (t) => t.ask(`passed up ${q}`))
+      asks.push(ask.id)
+    }
+    const [askA, askB] = asks as [TaskId, TaskId]
+    expect((await as("owner", Read.use((r) => r.inbox()))).map((t) => t.id)).toEqual(expect.arrayContaining([askA, askB]))
+    const questions = (await as("owner", Read.use((r) => r.questions()))).filter((q) => q.thread === request.thread)
+    expect(questions.map((q) => [q.task.id, q.question])).toEqual([[askA, "passed up A: which db?"], [askB, "passed up B: which queue?"]])
+
+    // The owner answers B by name: B goes, A still waits.
+    await as("owner", Talk.use((t) => t.answer(askB, "use SQS")))
+    await tb.intake(request.thread)
+    expect(await stateOf(askB)).toBe("ready")
+    expect(await stateOf(askA)).toBe("blocked")
+    expect((await as("owner", Read.use((r) => r.questions()))).filter((q) => q.thread === request.thread).map((q) => q.task.id)).toEqual([askA])
+
+    // A plain reply answers the oldest still waiting: A.
+    await as("owner", Board.use((b) => b.reply(request.thread, "use postgres")))
+    await tb.intake(request.thread)
+    expect(await stateOf(askA)).toBe("ready")
+    expect((await as("owner", Read.use((r) => r.questions()))).filter((q) => q.thread === request.thread)).toEqual([])
+    const threadA = await as("orchestrator", Read.use((r) => r.thread(askA)))
+    expect(threadA.messages.map((m) => m.text)).toContain("answer: use postgres")
+
+    // Clean up: the orchestrator answers each lead, the leads finish, then the request.
+    for (let i = 0; i < 2; i++) {
+      const held = await claimed("orchestrator")
+      await talk("orchestrator", held.task.id, (t) => t.answer(held.task.id, "as the owner said"))
+    }
+    for (const [lead, project] of [[leadA, P], [leadB, "other"]] as const) {
+      const got = await as("lead", Claims.use((c) => c.next(["lead"], { projects: [project] })), { project })
+      expect(Option.getOrThrow(got).task.id).toBe(lead.id)
+      await as("lead", Talk.use((t) => t.done("ok")), { task: lead.id, project })
+    }
+    await claimed("orchestrator")
+    await talk("orchestrator", request.id, (t) => t.done("both answered"))
+  })
+
+  test("the owner answers in the orchestrator's session; relay posts it as their reply and the task goes on", async () => {
+    const request = await tb.request("relay me")
+    await claimed("orchestrator")
+    await talk("orchestrator", request.id, (t) => t.ask("blue or green?"))
+    // The standing orchestrator, between tasks, records what the owner typed to it.
+    await as("orchestrator", Talk.use((t) => t.relay(request.id, "green")))
+    const reply = (await mainThread(request.thread)).replies.at(-1)!
+    expect(reply.text).toBe("green")
+    expect(reply.labels).toMatchObject({ "ab.from": "owner", "ab.answers": request.id, "ab.via": "orchestrator" })
+    await tb.intake(request.thread)
+    expect(await stateOf(request.id)).toBe("ready")
+    expect((await as("owner", Read.use((r) => r.questions()))).filter((q) => q.thread === request.thread)).toEqual([])
+    // Nothing waits now, so a second relay is refused.
+    const reason = (exit: Exit.Exit<unknown, unknown>) => (Option.getOrThrow(Exit.findErrorOption(exit)) as NotAllowed).reason
+    expect(reason(await exitAs("orchestrator", Talk.use((t) => t.relay(request.id, "green"))))).toContain("not waiting on the owner")
+    expect(reason(await exitAs("lead", Talk.use((t) => t.relay(request.id, "x"))))).toContain("only the orchestrator relays")
+    await claimed("orchestrator")
+    await talk("orchestrator", request.id, (t) => t.done("green it is"))
+  })
+
+  test("a question whose task closed another way leaves the inbox at once, and the intake drops it", async () => {
+    const request = await tb.request("stale question")
+    await claimed("orchestrator")
+    await talk("orchestrator", request.id, (t) => t.ask("still there?"))
+    expect((await as("owner", Read.use((r) => r.inbox()))).map((t) => t.id)).toContain(request.id)
+    // Let go some other way (here, straight on the board), not by the owner's reply.
+    await as("owner", Board.use((b) => b.unblock(request.id)))
+    expect((await as("owner", Read.use((r) => r.inbox()))).map((t) => t.id)).not.toContain(request.id)
+    expect((await as("owner", Read.use((r) => r.questions()))).filter((q) => q.thread === request.thread)).toEqual([])
+    await tb.intake(request.thread)
+    expect((await mainThread(request.thread)).root.labels["ab.asking"]).toBeUndefined()
+    await claimed("orchestrator")
+    await talk("orchestrator", request.id, (t) => t.done("ok"))
+  })
+
   test("the orchestrator may make main before anyone posts, as its runner does at start", async () => {
     await as("orchestrator", Board.use((b) => Effect.all([b.createChannel("main"), b.createChannel("main")])))
   })

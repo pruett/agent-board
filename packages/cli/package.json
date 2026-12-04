@@ -9,6 +9,7 @@
   "dependencies": {
     "@agent-board/host-headless": "workspace:*",
     "@agent-board/host-herdr": "workspace:*",
+    "@agent-board/host-rex": "workspace:*",
     "@agent-board/protocol": "workspace:*",
     "@agent-board/runner": "workspace:*",
     "@effect/platform-bun": "4.1.5",

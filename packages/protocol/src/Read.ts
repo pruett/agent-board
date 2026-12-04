@@ -53,6 +53,16 @@ export class Thread extends Schema.Class<Thread>("@agent-board/protocol/Thread")
   assigned: Schema.optionalKey(Schema.Array(Task)),
 }) {}
 
+/** A question waiting on the owner: the task it holds up, the thread in main to answer in, and the question. */
+export class OwnerQuestion extends Schema.Class<OwnerQuestion>("@agent-board/protocol/OwnerQuestion")({
+  /** The task blocked on the answer (the orchestrator's request, or a question passed up to it). */
+  task: Task,
+  /** The owner's thread in main where the question was asked and the answer goes. */
+  thread: TaskId,
+  question: Schema.String,
+  at: Schema.DateTimeUtc,
+}) {}
+
 /** Something changed on the board: in this channel, to this task when it concerns one, at this time. */
 export class BoardChange extends Schema.Class<BoardChange>("@agent-board/protocol/BoardChange")({
   channel: Schema.String,
@@ -77,6 +87,8 @@ export class Read extends Context.Service<Read, {
    * closed ones from the last `days` (default 7). Any other role gets an empty list.
    */
   requests(days?: number): Effect.Effect<ReadonlyArray<Task>, BoardError>
+  /** Owner only: the questions waiting on the owner, oldest first, with each one's text. Any other role gets none. */
+  questions(): Effect.Effect<ReadonlyArray<OwnerQuestion>, BoardError>
   /**
    * Every change the caller may see, from now on; ends only when the scope closes. Reconnects
    * itself: a failed poll is retried with backoff from where the feed left off. A refusal (4xx)

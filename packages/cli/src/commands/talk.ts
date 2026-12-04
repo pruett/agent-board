@@ -1,4 +1,4 @@
-/** The talking verbs: request, assign, wait, ask, answer, done, fail, cancel. */
+/** The talking verbs: request, assign, wait, ask, answer, relay, done, fail, cancel. */
 import { Console, Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { type ProtocolError, roles, Talk, TaskId, type TaskRef } from "@agent-board/protocol"
@@ -94,7 +94,22 @@ export const answer = Command.make(
     yield* talk((t) => t.answer(id, body))
     yield* printDone(`answered #${id}`, json)
   }),
-).pipe(Command.withDescription("Answer a question addressed to your role; the asker's task is ready again. Owner: a reply in your thread in main"))
+).pipe(Command.withDescription("Answer a question addressed to your role; the asker's task is ready again. Owner: a reply in your thread in main; give the waiting task's id (from inbox) to answer that question when several wait in one thread"))
+
+export const relay = Command.make(
+  "relay",
+  {
+    id: taskId("id", "The task waiting on the owner's answer (from inbox)"),
+    text: textArg("text", "The owner's answer, in their words"),
+    file,
+    json,
+  },
+  Effect.fn(function*({ id, text, file, json }) {
+    const body = yield* resolveText("answer", text, file)
+    yield* talk((t) => t.relay(id, body))
+    yield* printDone(`relayed the owner's answer to #${id}`, json)
+  }),
+).pipe(Command.withDescription("Orchestrator: record an answer the owner gave you in your session as their reply in the question's thread; the waiting task goes on"))
 
 export const done = Command.make(
   "done",
@@ -126,4 +141,4 @@ export const cancel = Command.make(
   }),
 ).pipe(Command.withDescription("Orchestrator or lead: cancel a task you assigned"))
 
-export const talkCommands = [request, assign, wait, ask, answer, done, fail, cancel] as const
+export const talkCommands = [request, assign, wait, ask, answer, relay, done, fail, cancel] as const

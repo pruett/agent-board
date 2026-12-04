@@ -80,7 +80,7 @@ describe("chain: channels", () => {
 describe("chain: verbs", () => {
   test("who may use what", () => {
     expect(allowedVerbs("owner")).toEqual(["request", "answer", "remember"])
-    expect(allowedVerbs("orchestrator")).toEqual(["request", "assign", "ask", "answer", "done", "fail", "wait", "cancel", "remember"])
+    expect(allowedVerbs("orchestrator")).toEqual(["request", "assign", "ask", "answer", "relay", "done", "fail", "wait", "cancel", "remember"])
     expect(allowedVerbs("lead")).toEqual(["assign", "ask", "answer", "done", "fail", "wait", "cancel", "remember"])
     for (const c of contributors) expect(allowedVerbs(c)).toEqual(["ask", "done", "fail", "remember"])
   })

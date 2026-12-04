@@ -4,8 +4,8 @@ import { Board, TaskId } from "./Board.ts"
 import type { BoardError } from "./errors.ts"
 import { Caller } from "./Caller.ts"
 import { mainChannel, projectChannel, workChannel } from "./chain.ts"
-import { allProjects, label, protocolTasks, readyFor, toTask } from "./internal.ts"
-import { BoardChange, Read, Task, type TaskTree, Thread, ThreadMessage } from "./Read.ts"
+import { allProjects, askingIds, label, protocolTasks, readyFor, toTask } from "./internal.ts"
+import { BoardChange, OwnerQuestion, Read, Task, type TaskTree, Thread, ThreadMessage } from "./Read.ts"
 
 /** How long one poll of the feed waits for an event; VB answers by 25 s at most. */
 const POLL = Duration.seconds(25)
@@ -29,12 +29,10 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
     const inbox = Effect.fn("Read.inbox")(function*() {
       if (caller.role === "owner") {
         const threads = yield* board.threads(mainChannel)
-        const asking = threads.flatMap((t) => {
-          const id = t.root.labels[label.asking]
-          return id === undefined ? [] : [TaskId.make(id)]
-        })
+        const asking = threads.flatMap((t) => askingIds(t.root.labels[label.asking]).map((id) => TaskId.make(id)))
         const tasks = yield* Effect.forEach(asking, (id) => board.task(id).pipe(Effect.option))
-        return yield* protocolTasks("inbox", tasks.flatMap((t) => (Option.isSome(t) ? [t.value] : [])))
+        // Only what still waits: a task cancelled or finished another way is no longer the owner's to answer.
+        return yield* protocolTasks("inbox", tasks.flatMap((t) => (Option.isSome(t) && t.value.state === "blocked" ? [t.value] : [])))
       }
       const projects = caller.role === "orchestrator"
         ? Option.none<ReadonlyArray<string>>()
@@ -119,6 +117,34 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
       return yield* protocolTasks("requests", recent)
     })
 
+    /**
+     * The owner's open questions, oldest first: each task waiting on the owner, the thread in main
+     * to answer in, and the question as it was asked there (its `❓` reply).
+     */
+    const questions = Effect.fn("Read.questions")(function*() {
+      if (caller.role !== "owner") return []
+      const out: Array<OwnerQuestion> = []
+      for (const t of yield* board.threads(mainChannel)) {
+        const ids = askingIds(t.root.labels[label.asking])
+        if (ids.length === 0) continue
+        const found = yield* board.thread(t.root.id)
+        for (const id of ids) {
+          const got = yield* board.task(TaskId.make(id)).pipe(Effect.option)
+          if (Option.isNone(got) || got.value.state !== "blocked") continue
+          const [task] = yield* protocolTasks("questions", [got.value])
+          if (task === undefined) continue
+          const asked = [...found.replies].reverse().find((r) => r.labels[label.kind] === "ask" && r.labels[label.about] === id)
+          out.push(new OwnerQuestion({
+            task,
+            thread: TaskId.make(t.root.id),
+            question: asked === undefined ? task.brief : asked.text.replace(/^❓\s*/, ""),
+            at: asked?.at ?? t.root.at,
+          }))
+        }
+      }
+      return out.sort((a, b) => a.at.epochMilliseconds - b.at.epochMilliseconds)
+    })
+
     /** The feed from now on, one long poll after another, each from the cursor the last one ended at. */
     const watch = () =>
       Stream.paginate(Option.none<string>(), (after) =>
@@ -132,6 +158,6 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
           ),
         ))
 
-    return Read.of({ inbox, tree, thread, requests, watch })
+    return Read.of({ inbox, tree, thread, requests, questions, watch })
   }),
 )

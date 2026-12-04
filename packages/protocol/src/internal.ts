@@ -67,6 +67,13 @@ export const toTask = (operation: string, t: BoardTask): Effect.Effect<Task, Boa
   )
 
 /** The tasks of a list that are protocol tasks; others are skipped. */
+/** The task ids in an `ab.asking` value, oldest first. */
+export const askingIds = (value: string | undefined): ReadonlyArray<string> =>
+  value === undefined ? [] : value.split(",").map((s) => s.trim()).filter((s) => s !== "")
+
+/** An `ab.asking` value for these task ids. */
+export const askingValue = (ids: ReadonlyArray<string>): string => ids.join(",")
+
 export const protocolTasks = (operation: string, tasks: ReadonlyArray<BoardTask>) =>
   Effect.forEach(tasks, (t) => toTask(operation, t).pipe(Effect.option)).pipe(
     Effect.map((all) => all.flatMap((t) => (Option.isSome(t) ? [t.value] : []))),

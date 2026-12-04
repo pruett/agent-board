@@ -12,6 +12,8 @@ import { type BoardError, NoCurrentTask, NotAllowed } from "./errors.ts"
 import {
   aboutOf,
   allProjects,
+  askingIds,
+  askingValue,
   failAndRaise,
   fits,
   label,
@@ -127,7 +129,9 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         yield* board.block(id, summary(question))
         // Labelled with the task it is about, so the question in the owner's thread points back down the chain.
         yield* board.reply(root, `❓ ${question}`, { [label.kind]: "ask", [label.about]: id })
-        yield* board.addLabels(root, { [label.asking]: id })
+        // One entry per question: several can wait in one thread (two leads' questions passed up).
+        const pending = yield* board.thread(root).pipe(Effect.map((t) => askingIds(t.root.labels[label.asking])))
+        yield* board.addLabels(root, { [label.asking]: askingValue([...pending.filter((p) => p !== id), id]) })
         // A question held from below (not the thread's own task) notes in its own thread that it went up.
         if (root !== id) yield* board.reply(id, `ask #${root} → owner: ${summary(question)}`)
         return new TaskRef({ id: root, channel: mainChannel })
@@ -154,6 +158,16 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       return ref(made)
     })
 
+    const relay = Effect.fn("Talk.relay")(function*(id: TaskId, text: string) {
+      yield* allowed("relay")
+      yield* fits("relay", text)
+      const root = yield* ownerThread("relay", id)
+      const pending = yield* board.thread(root).pipe(Effect.map((t) => askingIds(t.root.labels[label.asking])))
+      if (!pending.includes(id)) return yield* refuse("relay", `#${id} is not waiting on the owner`)
+      // The owner's words, as the owner's reply naming the question: the intake lets the task go, as for any reply.
+      yield* board.reply(root, text, { [label.from]: "owner", [label.answers]: id, [label.via]: "orchestrator" })
+    })
+
     const answer = Effect.fn("Talk.answer")(function*(id: TaskId, text: string) {
       yield* allowed("answer")
       yield* fits("answer", text, "answer: ")
@@ -161,7 +175,10 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         // A reply in the owner's thread: the thread itself, or the one the task named serves.
         const message = yield* board.thread(MessageId.make(id)).pipe(Effect.map((t) => t.root))
         const thread = message.channel === mainChannel ? message.id : yield* ownerThread("answer", id)
-        yield* board.reply(thread, text)
+        const root = message.channel === mainChannel ? message : yield* board.thread(thread).pipe(Effect.map((t) => t.root))
+        // Name the question answered, so it lets go that task and not the thread's oldest question.
+        const named = askingIds(root.labels[label.asking]).includes(id) ? { [label.answers]: id } : {}
+        yield* board.reply(thread, text, named)
         return
       }
       const root = yield* board.task(id)
@@ -235,6 +252,6 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       }
     })
 
-    return Talk.of({ request, assign, ask, answer, done, fail, wait, cancel })
+    return Talk.of({ request, assign, ask, answer, relay, done, fail, wait, cancel })
   }),
 )
