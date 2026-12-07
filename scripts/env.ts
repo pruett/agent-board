@@ -8,37 +8,16 @@
  * `bun run vb boards list` shows the names; `bun run vb --board <name>` picks one for a command.
  */
 import { join } from "node:path"
-import { ConfigProvider, Effect } from "effect"
+import { parseEnv } from "node:util"
 import { boardSite, DEFAULT_BOARD } from "../worker/src/boards.ts"
 
 export const repoRoot = join(import.meta.dir, "..")
 
-/**
- * Every variable a provider holds, as name to value. The provider lists names split at `_` (a tree:
- * `BOARD_TOKEN` is `BOARD` › `TOKEN`), so this walks the tree and joins the names back.
- */
-const variables = (
-  provider: ConfigProvider.ConfigProvider,
-  path: ReadonlyArray<string> = [],
-): Effect.Effect<Array<[string, string]>, ConfigProvider.SourceError> =>
-  Effect.gen(function*() {
-    const node = yield* provider.load(path)
-    if (node === undefined) return []
-    const own: Array<[string, string]> = path.length > 0 && node.value !== undefined ? [[path.join("_"), node.value]] : []
-    const children = node._tag === "Record"
-      ? [...node.keys]
-      : node._tag === "Array"
-      ? Array.from({ length: node.length }, (_, i) => String(i))
-      : []
-    const below = yield* Effect.forEach(children, (key) => variables(provider, [...path, key]))
-    return [...own, ...below.flat()]
-  })
-
+// Parsed with node:util parseEnv, not ConfigProvider.fromDotEnvContents: that one keeps the quotes
+// and `;` of `export X="abc";` and cuts `X="abc#def"` at the `#`, so existing .env files would change meaning.
 const file = Bun.file(join(repoRoot, ".env"))
-if (await file.exists()) {
-  const dotEnv = ConfigProvider.fromDotEnvContents(await file.text(), { preserveEmptyStrings: true })
-  for (const [key, value] of await Effect.runPromise(variables(dotEnv))) process.env[key] ??= value
-}
+if (await file.exists())
+  for (const [key, value] of Object.entries(parseEnv(await file.text()))) process.env[key] ??= value
 process.env.BOARD_HOST ??= "https://board.pruett.workers.dev"
 if (process.env.AGENT_BOARD) useBoard(process.env.AGENT_BOARD)
 else process.env.BOARD_URL ??= boardUrl(DEFAULT_BOARD)
