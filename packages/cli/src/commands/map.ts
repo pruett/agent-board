@@ -14,7 +14,7 @@ import { Console, DateTime, Effect, Option, Queue, Stdio, Terminal } from "effec
 import { Read } from "@agent-board/protocol"
 import { Command } from "effect/cli"
 import * as Rex from "@agent-board/host-rex"
-import { type Answering, itemKeys, items, jump, type OwnerAsk, render, snapshot, type Snapshot, statusReports } from "@agent-board/host-rex/map"
+import { type Answering, changedReports, itemKeys, items, jump, nothingSent, type OwnerAsk, render, snapshot, type Snapshot } from "@agent-board/host-rex/map"
 import { Refused } from "../errors.ts"
 import { asCaller } from "../who.ts"
 import { newResponseId } from "../answers.ts"
@@ -84,7 +84,7 @@ export const map = Command.make(
     const show = (text: string) => terminal.display(text).pipe(Effect.ignore)
     let last: Snapshot | undefined
     let note: string | undefined
-    let ids: ReadonlySet<string> = new Set()
+    let sent = nothingSent
     let questions: ReadonlyArray<OwnerAsk> = []
     let answering: Answering | undefined
     let pasting = false
@@ -187,9 +187,10 @@ export const map = Command.make(
           const read = yield* Effect.option(snapshot)
           if (Option.isSome(read)) {
             last = { ...read.value, questions }
-            const out = statusReports(last, ids)
-            ids = out.ids
-            yield* show(out.reports.join(""))
+            // Only when something changed: Rex notifies the owner on each report.
+            const out = changedReports(last, sent)
+            sent = out.sent
+            if (out.send !== "") yield* show(out.send)
           }
           // An answer for a question no longer waiting is closed.
           if (answering !== undefined && !questions.some((q) => q.task === answering!.task)) answering = undefined
