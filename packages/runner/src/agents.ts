@@ -6,8 +6,11 @@
  *   flag that picks a model, the arguments a headless run puts before the prompt, extra env.
  * - `models`: short names for models, each tied to the harness that runs it (`fable` → claude,
  *   `claude-fable-5-2`).
- * - `roles`: per role, its model (or harness), extra arguments, env, and prompt file.
- * - `env`: variables every session gets; `templateFile`: the prompt template.
+ * - `roles`: per role, its model (or harness), extra arguments, env, and prompt (inline or a file).
+ * - `env`: variables every session gets; `templateFile`: the prompt template, a file.
+ * - `prompt`: every text a session's prompt is made of: the template, the idle text, one line per
+ *   verb, the reading, finishing and standing lines, the task section's pieces and the built-in
+ *   role prompts. A text is a string, or an array of lines joined with newlines.
  *
  * An env value `"$NAME"` (or `"${NAME}"`) is read from the runner's own environment when a session
  * starts, so keys need not sit in the file; such values reach the session but are hidden in its
@@ -21,6 +24,17 @@ import type { Role } from "@agent-board/protocol"
 
 const Command = Schema.Array(Schema.String).check(Schema.isMinLength(1, { message: "must name a program" }))
 const Env = Schema.Record(Schema.String, Schema.String)
+
+/** A text in the agents file: a string, or an array of lines joined with newlines. */
+export const Text = Schema.Union([Schema.String, Schema.Array(Schema.String)]).annotate({
+  description: "A text: a string, or an array of lines joined with newlines.",
+})
+export type Text = typeof Text.Type
+
+/** A text as written in the agents file: a string, or its lines joined with newlines. */
+export const joinText = (text: Text): string => (typeof text === "string" ? text : text.join("\n"))
+
+const text = (description: string) => Schema.optionalKey(Text.annotate({ description }))
 
 /** An agent program and how to invoke it. */
 export const Harness = Schema.Struct({
@@ -58,8 +72,57 @@ export const RoleAgent = Schema.Struct({
   env: Schema.optionalKey(Env.annotate({ description: "Variables for this role's sessions; win over the harness's and the file's." })),
   /** The role prompt, a Markdown file (relative to the agents file); wins over the board's role description. */
   promptFile: Schema.optionalKey(Schema.String.annotate({ description: "The role prompt, a Markdown file (relative to the agents file); wins over the board's role description." })),
+  /** The role prompt, inline; wins over the board's role description. `promptFile` wins over it. */
+  prompt: text("The role prompt, inline; wins over the board's role description. promptFile wins over it."),
 })
 export type RoleAgent = typeof RoleAgent.Type
+
+/** The texts a session's prompt is made of; see `buildPrompt` for the placeholders. */
+export const PromptConfig = Schema.Struct({
+  /** The template every prompt is rendered from; `templateFile` wins over it. */
+  template: text(
+    "The template every prompt is rendered from; templateFile wins over it. Placeholders: {{role}}, {{env}}, {{commands}}, {{role_prompt}}, {{notes}}, {{task}}, {{manual}}.",
+  ),
+  /** What the idle orchestrator (`agent-board up`) is told in place of a task. */
+  idle: text("What the idle orchestrator (agent-board up) is told in place of a task."),
+  /** One line per verb, keyed by the verb: how to call it and what it does. */
+  commands: Schema.optionalKey(
+    Schema.Record(Schema.String, Text).annotate({ description: "One line per verb, keyed by the verb: how to call it and what it does." }),
+  ),
+  /** The line for the reading commands, after the verbs. */
+  reading: text("The line for the reading commands, after the verbs."),
+  /** How a task ends; `{{finishing_verbs}}` lists the role's finishing verbs. */
+  finishing: text("How a task ends; {{finishing_verbs}} lists the role's finishing verbs."),
+  /** For a role that waits: how a standing session takes its tasks. */
+  standing: text("For a role that waits: how a standing session takes its tasks."),
+  /** The notes section's heading. */
+  notes: text("The notes section's heading."),
+  /** The task section's pieces. */
+  task: Schema.optionalKey(
+    Schema.Struct({
+      heading: text("The task section's heading; {{task_id}}."),
+      from: text("Who sent the task and where; {{from}}, {{for}}, {{channel}}, {{project}} (task.project filled, or nothing), {{kind}}."),
+      project: text("How the task's project shows in the from line; {{project}}."),
+      brief: text("The brief's heading."),
+      thread: text("The thread's heading."),
+      assigned: text("The heading over the tasks assigned from this one."),
+      tag: text("For a role that waits: which task to name with --task; {{task_id}}."),
+    }).annotate({ description: "The task section's pieces." }),
+  ),
+  /** The built-in role prompts; the board's role description and the role's own prompt win over them. */
+  roles: Schema.optionalKey(
+    Schema.Struct({
+      orchestrator: text("The orchestrator's built-in role prompt."),
+      lead: text("The lead's built-in role prompt."),
+      implementer: text("The implementer's built-in role prompt."),
+      reviewer: text("The reviewer's built-in role prompt."),
+      researcher: text("The researcher's built-in role prompt."),
+    }).annotate({
+      description: "The built-in role prompts; the board's role description and roles.<role>.prompt or promptFile win over them.",
+    }),
+  ),
+})
+export type PromptConfig = typeof PromptConfig.Type
 
 /** The agents file. Every key is optional; the built-in file fills what the machine's leaves out. */
 export const AgentsFile = Schema.Struct({
@@ -70,6 +133,10 @@ export const AgentsFile = Schema.Struct({
   templateFile: Schema.optionalKey(Schema.String.annotate({ description: "The prompt template (see `buildPrompt`), a file relative to the agents file." })),
   /** Variables every session gets. */
   env: Schema.optionalKey(Env.annotate({ description: "Variables every session gets." })),
+  /** The texts every prompt is made of. */
+  prompt: Schema.optionalKey(
+    PromptConfig.annotate({ description: "The texts every prompt is made of: template, idle, commands, reading, finishing, standing, notes, task, roles." }),
+  ),
   harnesses: Schema.optionalKey(Schema.Record(Schema.String, Harness)),
   models: Schema.optionalKey(Schema.Record(Schema.String, Model)),
   roles: Schema.optionalKey(Schema.Struct({
@@ -177,7 +244,7 @@ export const resolveAgent = (
     ...(own.args ?? []),
   ]
   const env = expand({ ...file.env, ...harness.env, ...own.env }, from)
-  const prompt = config.prompts[role]
+  const prompt = config.prompts[role] ?? (own.prompt === undefined ? undefined : joinText(own.prompt))
   return Result.succeed({
     harness: harnessName,
     ...(id === undefined || flag === "" ? {} : { model: id }),
@@ -206,10 +273,4 @@ const mergeTwo = (base: unknown, over: unknown): unknown => {
     else out[key] = mergeTwo(out[key], value)
   }
   return out
-}
-
-/** The agents config with nothing but the claude harness: what a runner without one uses. */
-export const fallbackAgents: AgentsConfig = {
-  file: { harnesses: { claude: { command: ["claude"] } } },
-  prompts: {},
 }

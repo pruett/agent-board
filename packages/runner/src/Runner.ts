@@ -32,9 +32,9 @@ import {
   type Role,
   type TaskId,
 } from "@agent-board/protocol"
-import { type AgentsConfig, type AgentsError, fallbackAgents, resolveAgent } from "./agents.ts"
+import { type AgentsConfig, type AgentsError, resolveAgent } from "./agents.ts"
 import { Host, type HostError, SessionHandle, SessionSpec } from "./Host.ts"
-import { buildPrompt, taskMessage } from "./prompt.ts"
+import { buildPrompt, promptTexts, taskMessage } from "./prompt.ts"
 import { sessionEnv, sessionName, workingDirectory } from "./session.ts"
 
 /** What the runner needs to know, as plain data. The CLI fills it in. */
@@ -61,14 +61,12 @@ export interface RunnerConfig {
   /** The CLI's manual for agents; in the prompt only where the template asks for `{{manual}}`. */
   readonly manual: string
   /**
-   * The agents config (harnesses, models, roles, env), read fresh for every session so an edit
-   * applies to the next one. `fallbackAgents` (plain `claude`) when absent.
+   * The agents config (harnesses, models, roles, env, the prompt's texts), read fresh for every
+   * session so an edit applies to the next one.
    */
-  readonly agents?: () => Effect.Effect<AgentsConfig, AgentsError>
+  readonly agents: () => Effect.Effect<AgentsConfig, AgentsError>
   /** Where `$NAME` values in the agents config are read from; default this process's environment. */
   readonly hostEnv?: Readonly<Record<string, string | undefined>>
-  /** The built-in role descriptions, used when the org has none for a role. */
-  readonly defaultRoles: Partial<Record<Role, string>>
   /** The board's URL; kept out of what the runner logs and posts. */
   readonly boardUrl: string
   /** The token a session of this role uses (its CLI reads it from the settings file); kept out of what the runner logs and posts. */
@@ -266,17 +264,20 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     const resolved = yield* Entries.use((e) => e.resolve({ project: task.project, role: task.for, machine: config.machine }))
     const thread = yield* Read.use((r) => r.thread(task.id))
     const dir = workingDirectory(task, resolved, config.defaultRoot)
-    const agents = config.agents === undefined ? fallbackAgents : yield* config.agents()
+    const agents = yield* config.agents()
     const agent = yield* Effect.fromResult(resolveAgent(agents, task.for, resolved.settings, config.hostEnv ?? process.env))
+    const texts = yield* Effect.fromResult(promptTexts(agents.file))
     const redactAll = agent.secrets.length === 0 ? redact : (text: string) => redactor(agent.secrets)(redact(text))
     if (agent.unset.length > 0) yield* Effect.logWarning("agents file names unset variables", { unset: agent.unset.join(",") })
     const base = sessionEnv({ task, machine: config.machine })
     const env = { ...base, ...agent.env }
     const prompt = buildPrompt({
+      texts,
       ...(agent.template === undefined ? {} : { template: agent.template }),
       manual: config.manual,
       role: task.for,
-      roleDescription: agent.prompt ?? Option.getOrElse(resolved.roleDescription, () => config.defaultRoles[task.for] ?? ""),
+      roleDescription: agent.prompt ??
+        Option.getOrElse(resolved.roleDescription, () => (task.for === "owner" ? "" : texts.roles[task.for])),
       notes: resolved.notes,
       thread,
       env: { ...base, ...agent.promptEnv },
@@ -289,7 +290,7 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       command: agent.command,
       ...(agent.printArgs === undefined ? {} : { printArgs: agent.printArgs }),
       prompt,
-      followUp: taskMessage(thread),
+      followUp: taskMessage(thread, texts),
       env,
     })
     const started = yield* Host.use((h) => h.start(spec)).pipe(Effect.result)

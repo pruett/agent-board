@@ -2,8 +2,10 @@
 import { describe, expect, test } from "bun:test"
 import { DateTime, Option } from "effect"
 import { Task, Thread, ThreadMessage, type Resolved } from "@agent-board/protocol"
-import { buildPrompt, sessionEnv, sessionName, workingDirectory } from "@agent-board/runner"
+import { buildPrompt, sessionEnv, sessionName, taskMessage, workingDirectory } from "@agent-board/runner"
+import { builtInTexts as texts } from "../packages/cli/src/assets.ts"
 import { makeTask, note } from "./support/runner/fakes.ts"
+import before from "./fixtures/prompt-defaults.json" with { type: "json" }
 
 const at = DateTime.makeUnsafe("2026-12-01T10:00:00Z")
 const resolved = (over: Partial<Resolved> = {}): Resolved => ({
@@ -26,6 +28,7 @@ describe("buildPrompt", () => {
 
   test("the default template: role, env, commands, role prompt, notes, then the thread with brief first", () => {
     const prompt = buildPrompt({
+      texts,
       manual: "THE MANUAL",
       role: "implementer",
       roleDescription: "THE ROLE",
@@ -45,6 +48,7 @@ describe("buildPrompt", () => {
 
   test("a custom template: placeholders filled, the manual only when asked, unknown ones left alone", () => {
     const prompt = buildPrompt({
+      texts,
       template: "{{role}}|{{manual}}|{{ role_prompt }}|{{nope}}\n\n\n\n{{task}}",
       manual: "THE MANUAL",
       role: "lead",
@@ -63,6 +67,7 @@ describe("buildPrompt", () => {
       result: Option.some("Fixed in c2ddb53, pushed to main"),
     })
     const prompt = buildPrompt({
+      texts,
       manual: "M",
       role: "orchestrator",
       roleDescription: "R",
@@ -77,6 +82,7 @@ describe("buildPrompt", () => {
   test("the brief appears once: the thread's opening message, which is the task's root, is not repeated", () => {
     const root = new ThreadMessage({ from: "owner", at, text: "Fix the README." })
     const prompt = buildPrompt({
+      texts,
       manual: "M",
       role: "orchestrator",
       roleDescription: "R",
@@ -89,6 +95,7 @@ describe("buildPrompt", () => {
 
   test("a note aimed at another role is left out; no notes means no notes section", () => {
     const prompt = buildPrompt({
+      texts,
       manual: "M",
       role: "implementer",
       roleDescription: "R",
@@ -97,6 +104,49 @@ describe("buildPrompt", () => {
     })
     expect(prompt).not.toContain("for reviewers only")
     expect(prompt).not.toContain("## Notes")
+  })
+})
+
+describe("the built-in texts", () => {
+  // test/fixtures/prompt-defaults.json holds what the code rendered before the texts moved into
+  // config.defaults.json: every role, with a task (with and without a project), a preview, no task,
+  // the idle orchestrator's text, and the standing follow-up message.
+  test("render byte-identical to the prompts the code built before they were data", () => {
+    const roles = ["orchestrator", "lead", "implementer", "reviewer", "researcher"] as const
+    const out: Record<string, string> = {}
+    for (const role of roles) {
+      const task = makeTask("412", role, "suppco", "Add retry to the export job.")
+      const child = new Task({ ...makeTask("413", "implementer", "suppco", "x"), state: "completed", result: Option.some("Done in abc") })
+      const thread = new Thread({
+        task,
+        messages: [
+          new ThreadMessage({ from: "owner", at, text: "Add retry to the export job." }),
+          new ThreadMessage({ from: role, at, text: "ask 415 → lead: retry 3 times?" }),
+          new ThreadMessage({ from: "lead", at, text: "answer: 3 times, 2 s apart" }),
+        ],
+        assigned: [child],
+      })
+      const bare = new Thread({ task: makeTask("7", role, undefined, "Fix the README."), messages: [] })
+      const common = {
+        texts,
+        manual: "THE MANUAL",
+        role,
+        roleDescription: texts.roles[role],
+        notes: [note("n1", "Run the full suite.", role), note("n2", "Never test against prod."), note("n3", "other", role === "lead" ? "reviewer" : "lead")],
+        env: { AGENT_BOARD_ROLE: role, AGENT_BOARD_MACHINE: "mac-1" },
+      }
+      out[`${role}/thread`] = buildPrompt({ ...common, thread })
+      out[`${role}/bare`] = buildPrompt({ ...common, thread: bare, notes: [] })
+      out[`${role}/preview`] = buildPrompt({ ...common, taskText: "## Task <id>\n\n(the task, its brief and its thread go here)" })
+      out[`${role}/none`] = buildPrompt({ ...common })
+      out[`${role}/idle`] = buildPrompt({ ...common, taskText: texts.idle })
+      out[`${role}/taskMessage`] = taskMessage(thread, texts)
+      out[`${role}/taskMessageBare`] = taskMessage(bare, texts)
+    }
+    out["template"] = texts.template
+    for (const role of roles) out[`role/${role}`] = texts.roles[role].trim() + "\n"
+    expect(Object.keys(out).sort()).toEqual(Object.keys(before).sort())
+    for (const [key, text] of Object.entries(before)) expect([key, out[key]]).toEqual([key, text])
   })
 })
 

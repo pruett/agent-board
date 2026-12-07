@@ -19,19 +19,12 @@ import * as Herdr from "@agent-board/host-herdr"
 import * as Rex from "@agent-board/host-rex"
 import { manual } from "../assets.ts"
 import { Refused, refused } from "../errors.ts"
-import { loadMachineAgents, rolePrompt, sessionAgent } from "../agentsConfig.ts"
+import { agentTexts, loadMachineAgents, rolePrompt, sessionAgent } from "../agentsConfig.ts"
 import { detectHost, readSettings, type Settings } from "../settings.ts"
 import { asCaller } from "../who.ts"
 
 /** The runner's terminal in HQ. */
 export const runnerName = "ab-runner"
-
-/** What the idle orchestrator is told in place of a task. */
-const noTask = `## No task yet
-
-You are up before any task. The owner may type to you here: answer from the board, and file new
-work they ask for with \`agent-board request\`. Tasks arrive as messages headed \`## Task <id>\`.
-Until then, wait.`
 
 /**
  * Runs argv to its end through the program's `ChildProcessSpawner` (tests can swap it) and
@@ -66,7 +59,9 @@ const orchestratorSpec = Effect.fn(function*(machine: string, defaultRoot: strin
       Effect.mapError(refused),
     )
   )
-  const agent = yield* sessionAgent(yield* loadMachineAgents(), "orchestrator", resolved.settings)
+  const agents = yield* loadMachineAgents()
+  const agent = yield* sessionAgent(agents, "orchestrator", resolved.settings)
+  const texts = yield* agentTexts(agents)
   const cwd = `${defaultRoot.replace(/\/+$/, "")}/orchestrator`
   mkdirSync(cwd, { recursive: true })
   const base = { AGENT_BOARD_ROLE: "orchestrator", AGENT_BOARD_MACHINE: machine }
@@ -76,12 +71,13 @@ const orchestratorSpec = Effect.fn(function*(machine: string, defaultRoot: strin
     cwd: Option.getOrElse(resolved.workingDirectory, () => cwd),
     command: agent.command,
     prompt: buildPrompt({
+      texts,
       ...(agent.template === undefined ? {} : { template: agent.template }),
       manual,
       role: "orchestrator",
-      roleDescription: rolePrompt(agent, "orchestrator", resolved.roleDescription),
+      roleDescription: rolePrompt(agent, "orchestrator", texts, resolved.roleDescription),
       notes: resolved.notes,
-      taskText: noTask,
+      taskText: texts.idle,
       env: { ...base, ...agent.promptEnv },
     }),
     env: { ...base, ...agent.env },

@@ -7,7 +7,7 @@ import { Host, run as runRunner, Runner, type RunnerConfig, SessionSpec } from "
 import * as Headless from "@agent-board/host-headless"
 import * as Herdr from "@agent-board/host-herdr"
 import * as Rex from "@agent-board/host-rex"
-import { builtInRoles, manual } from "../assets.ts"
+import { manual } from "../assets.ts"
 import { jevClassifier } from "../jev.ts"
 import { loadAgents, sessionAgent } from "../agentsConfig.ts"
 import { Refused, Usage } from "../errors.ts"
@@ -188,7 +188,6 @@ export const runner = Command.make(
       ...(Option.isSome(sessionLimit) ? { sessionLimit: Duration.millis(sessionLimit.value * 60_000) } : {}),
       defaultRoot: settings.defaultRoot,
       manual,
-      defaultRoles: builtInRoles,
       agents: () => loadAgents({ settings }).pipe(Effect.provideContext(platform)),
       boardUrl: settings.url,
       token,

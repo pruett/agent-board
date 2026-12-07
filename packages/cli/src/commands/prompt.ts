@@ -4,7 +4,7 @@ import { Argument, Command, Flag } from "effect/cli"
 import { Entries, Read, TaskId } from "@agent-board/protocol"
 import { buildPrompt, sessionEnv } from "@agent-board/runner"
 import { manual } from "../assets.ts"
-import { agentRoles, loadMachineAgents, rolePrompt, sessionAgent } from "../agentsConfig.ts"
+import { agentRoles, agentTexts, loadMachineAgents, rolePrompt, sessionAgent } from "../agentsConfig.ts"
 import { refused } from "../errors.ts"
 import { readSettings } from "../settings.ts"
 import { asCaller } from "../who.ts"
@@ -22,6 +22,7 @@ export const show = Command.make(
   Effect.fn(function*({ role, task }) {
     const settings = yield* readSettings()
     const agents = yield* loadMachineAgents()
+    const texts = yield* agentTexts(agents)
     const rendered = yield* Option.match(task, {
       onNone: () =>
         Effect.gen(function*() {
@@ -29,10 +30,11 @@ export const show = Command.make(
           return {
             agent,
             prompt: buildPrompt({
+              texts,
               ...(agent.template === undefined ? {} : { template: agent.template }),
               manual,
               role,
-              roleDescription: rolePrompt(agent, role),
+              roleDescription: rolePrompt(agent, role, texts),
               notes: [],
               taskText: "## Task <id>\n\n(the task, its brief and its thread go here)",
               env: { AGENT_BOARD_ROLE: role, AGENT_BOARD_MACHINE: settings.machine, ...agent.promptEnv },
@@ -52,10 +54,11 @@ export const show = Command.make(
               Effect.map((agent) => ({
                 agent,
                 prompt: buildPrompt({
+                  texts,
                   ...(agent.template === undefined ? {} : { template: agent.template }),
                   manual,
                   role,
-                  roleDescription: rolePrompt(agent, role, resolved.roleDescription),
+                  roleDescription: rolePrompt(agent, role, texts, resolved.roleDescription),
                   notes: resolved.notes,
                   thread,
                   env: { ...sessionEnv({ task: thread.task, machine: settings.machine }), ...agent.promptEnv },

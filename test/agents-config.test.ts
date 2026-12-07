@@ -3,9 +3,9 @@ import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect, type FileSystem, type Path, Redacted, Result } from "effect"
-import { type AgentsConfig, mergeLayers, resolveAgent } from "@agent-board/runner"
-import { loadAgents } from "../packages/cli/src/agentsConfig.ts"
+import { Effect, type FileSystem, Option, type Path, Redacted, Result } from "effect"
+import { type AgentsConfig, buildPrompt, mergeLayers, promptTexts, resolveAgent } from "@agent-board/runner"
+import { loadAgents, rolePrompt } from "../packages/cli/src/agentsConfig.ts"
 import { detectHost, platformLayer, readSettings, writeSettings } from "../packages/cli/src/settings.ts"
 
 /** Run a config effect with the Bun file system. */
@@ -116,6 +116,54 @@ describe("loadAgents", () => {
     const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
     expect(loaded.file.models?.mine).toEqual({ harness: "claude", id: "m-1" })
     expect(loaded.file.roles).toEqual({})
+  })
+
+  test("the prompt's texts are in the built-in defaults: template, idle, every verb, every role", async () => {
+    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: home() } }))
+    const texts = Result.getOrThrow(promptTexts(loaded.file))
+    expect(texts.template).toContain("{{role_prompt}}")
+    expect(texts.idle).toContain("## No task yet")
+    expect(texts.commands.done).toContain("agent-board done")
+    expect(texts.roles.lead).toContain("You are the lead")
+  })
+
+  test("a machine overrides the template, a role prompt and a verb line inline in config.json", async () => {
+    const dir = home()
+    writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({
+      prompt: {
+        template: ["MINE {{role}}", "{{commands}}", "{{role_prompt}}"],
+        commands: { done: "`agent-board done \"<what>\"`: MY DONE LINE" },
+        roles: { implementer: "BUILT-IN OVERRIDE" },
+      },
+      roles: { lead: { prompt: ["Lead", "inline."] } },
+    }))
+    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+    const texts = Result.getOrThrow(promptTexts(loaded.file))
+    const lead = Result.getOrThrow(resolveAgent(loaded, "lead"))
+    const prompt = buildPrompt({ texts, role: "lead", roleDescription: rolePrompt(lead, "lead", texts, Option.some("BOARD")), notes: [] })
+    expect(prompt.startsWith("MINE lead\n")).toBe(true)
+    expect(prompt).toContain("- `agent-board done \"<what>\"`: MY DONE LINE\n")
+    expect(prompt).toContain("- `agent-board fail") // the other verbs keep their built-in line
+    expect(prompt.trimEnd().endsWith("Lead\ninline.")).toBe(true) // the role's own prompt wins over the board's
+    // prompt.roles replaces the built-in, which the board's description still wins over.
+    const impl = Result.getOrThrow(resolveAgent(loaded, "implementer"))
+    expect(rolePrompt(impl, "implementer", texts)).toBe("BUILT-IN OVERRIDE")
+    expect(rolePrompt(impl, "implementer", texts, Option.some("BOARD"))).toBe("BOARD")
+    // templateFile wins over prompt.template.
+    writeFileSync(join(dir, "agent-board", "prompts", "t.md"), "FILE {{role}}")
+    writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({ templateFile: "prompts/t.md", prompt: { template: "INLINE" } }))
+    const withFile = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+    const agent = Result.getOrThrow(resolveAgent(withFile, "lead"))
+    const texts2 = Result.getOrThrow(promptTexts(withFile.file))
+    expect(buildPrompt({ texts: texts2, ...(agent.template === undefined ? {} : { template: agent.template }), role: "lead", roleDescription: "", notes: [] })).toBe("FILE lead\n")
+  })
+
+  test("a text removed with null is an error naming it", async () => {
+    const dir = home()
+    writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({ prompt: { idle: null, commands: { wait: null } } }))
+    const failed = await run(Effect.flip(loadAgents({ env: { XDG_CONFIG_HOME: dir } })))
+    expect(failed.reason).toContain("prompt.idle")
+    expect(failed.reason).toContain("prompt.commands.wait")
   })
 
   test("a bad value is an error naming the file", async () => {

@@ -1,25 +1,61 @@
 /**
- * The prompt a session starts with, rendered from a template. The template is plain text with
- * `{{placeholders}}`; the default is `defaultTemplate`, and a machine may replace it (the CLI reads
- * the agents file's `templateFile`). A pure function of what the runner read.
+ * The prompt a session starts with, rendered from a template. Every sentence in it is data: the
+ * template, the role prompts, one line per verb and the other fixed texts are the agents file's
+ * `prompt` (built in from `packages/cli/config.defaults.json`; a machine may override any of them),
+ * passed in here as `PromptTexts`. A pure function of what the CLI read.
  *
  * Placeholders: `{{role}}`, `{{env}}` (the session's variables, one `KEY=value` a line), `{{commands}}`
  * (the agent-board commands this role may use), `{{role_prompt}}` (how the role behaves and what it
  * does), `{{notes}}` (a `## Notes` section, or nothing), `{{task}}` (the task and its thread), and
- * `{{manual}}` (the CLI's full manual). An unknown placeholder is left as it is.
+ * `{{manual}}` (the CLI's full manual). An unknown placeholder is left as it is. The smaller texts
+ * have their own: `{{finishing_verbs}}` in `finishing`; `{{task_id}}`, `{{from}}`, `{{for}}`,
+ * `{{channel}}`, `{{project}}` and `{{kind}}` in `task`.
  */
-import { DateTime, Option } from "effect"
-import { allowedVerbs, type Note, type Role, type Thread, type Verb } from "@agent-board/protocol"
+import { DateTime, Option, Result } from "effect"
+import { allowedVerbs, type Note, type Role, type Thread, type Verb, verbs } from "@agent-board/protocol"
+import { AgentsError, type AgentsFile, joinText, type Text } from "./agents.ts"
+
+/** The prompt's texts, resolved: each a plain string, every one present. */
+export interface PromptTexts {
+  /** The template every session's prompt is rendered from, unless the machine names a `templateFile`. */
+  readonly template: string
+  /** What the idle orchestrator is told in place of a task. */
+  readonly idle: string
+  /** One line per verb: how to call it and what it does. */
+  readonly commands: Readonly<Record<Verb, string>>
+  /** The line for the reading commands, after the verbs. */
+  readonly reading: string
+  /** How a task ends; `{{finishing_verbs}}` lists the role's finishing verbs. */
+  readonly finishing: string
+  /** For a role that can stand (it waits): how a standing session takes its tasks. */
+  readonly standing: string
+  /** The notes section's heading. */
+  readonly notes: string
+  /** The task section's pieces. */
+  readonly task: {
+    readonly heading: string
+    readonly from: string
+    readonly project: string
+    readonly brief: string
+    readonly thread: string
+    readonly assigned: string
+    readonly tag: string
+  }
+  /** The built-in role prompts; the board's role description, when set, wins over them. */
+  readonly roles: Readonly<Record<Exclude<Role, "owner">, string>>
+}
 
 /** What a prompt is made of. */
 export interface PromptInput {
-  /** The template; `defaultTemplate` when absent. */
+  /** The texts the prompt is assembled from. */
+  readonly texts: PromptTexts
+  /** The machine's own template (its `templateFile`); `texts.template` when absent. */
   readonly template?: string
   /** The CLI's full manual, for a template that asks for `{{manual}}`. */
   readonly manual?: string
   /** The role the session runs as. */
   readonly role: Role
-  /** How the role behaves and what it does: the machine's role file, the board's entry, else the built-in. */
+  /** How the role behaves and what it does: the machine's role prompt, the board's entry, else the built-in. */
   readonly roleDescription: string
   /** Notes from context; any aimed at another role are left out. */
   readonly notes: ReadonlyArray<Note>
@@ -30,122 +66,121 @@ export interface PromptInput {
   readonly env?: Readonly<Record<string, string>>
 }
 
-/** The template every session's prompt is rendered from, unless the machine has its own. */
-export const defaultTemplate = `You are the {{role}} in agent-board: owner → orchestrator → one lead per project → contributors
-(implementer, reviewer, researcher). You talk to the others only through the board, with the
-\`agent-board\` command; it works out channels and recipients from your role.
-
-## Environment
-
-{{env}}
-
-## Commands
-
-{{commands}}
-
-## Your role
-
-{{role_prompt}}
-
-{{notes}}
-
-{{task}}
-`
-
-/** One line per verb: how to call it and what it does. */
-const verbLines: Record<Verb, string> = {
-  request: `\`agent-board request "<text>"\`: file work the owner asked you for; it comes back to you as a task`,
-  assign: `\`agent-board assign <role> "<brief>" [--after <id>] [--project <p>]\`: a task for the role below you`,
-  ask: `\`agent-board ask "<question>"\`: ask the role above you, with your recommendation; your task waits`,
-  answer: `\`agent-board answer <id> "<text>"\`: answer a question addressed to you`,
-  relay: `\`agent-board relay <id> "<owner's words>"\`: the owner answered question <id> to you here, not in its thread; record it there so the task goes on`,
-  done: `\`agent-board done "<result>"\`: close your task: what you did, where, how to check it`,
-  fail: `\`agent-board fail "<reason>"\`: close your task as failed, and what would unblock it`,
-  wait: "`agent-board wait`: park your task until everything you assigned from it is done",
-  cancel: `\`agent-board cancel <id> "<reason>"\`: cancel a task you assigned`,
-  remember: `\`agent-board remember "<text>" [--role <r>]\`: a note for later sessions`,
-  triage: `\`agent-board triage '{"intent":"work","summary":"…","projects":["<p>"]}'\`: first, on each owner request, record what the owner wants (\`--schema\` prints every intent); you assign only from work or change, in the projects named`,
+/**
+ * The agents file's `prompt` as `PromptTexts`; fails naming each text it lacks (a machine that
+ * removed one with `null`, say).
+ */
+export const promptTexts = (file: AgentsFile): Result.Result<PromptTexts, AgentsError> => {
+  const p = file.prompt ?? {}
+  const missing: Array<string> = []
+  const get = (key: string, text: Text | undefined): string => {
+    if (text === undefined) missing.push(`prompt.${key}`)
+    return text === undefined ? "" : joinText(text)
+  }
+  const texts: PromptTexts = {
+    template: get("template", p.template),
+    idle: get("idle", p.idle),
+    commands: Object.fromEntries(verbs.map((v) => [v, get(`commands.${v}`, p.commands?.[v])])) as Record<Verb, string>,
+    reading: get("reading", p.reading),
+    finishing: get("finishing", p.finishing),
+    standing: get("standing", p.standing),
+    notes: get("notes", p.notes),
+    task: {
+      heading: get("task.heading", p.task?.heading),
+      from: get("task.from", p.task?.from),
+      project: get("task.project", p.task?.project),
+      brief: get("task.brief", p.task?.brief),
+      thread: get("task.thread", p.task?.thread),
+      assigned: get("task.assigned", p.task?.assigned),
+      tag: get("task.tag", p.task?.tag),
+    },
+    roles: {
+      orchestrator: get("roles.orchestrator", p.roles?.orchestrator),
+      lead: get("roles.lead", p.roles?.lead),
+      implementer: get("roles.implementer", p.roles?.implementer),
+      reviewer: get("roles.reviewer", p.roles?.reviewer),
+      researcher: get("roles.researcher", p.roles?.researcher),
+    },
+  }
+  return missing.length === 0
+    ? Result.succeed(texts)
+    : Result.fail(new AgentsError({ reason: `the agents file has no ${missing.join(", ")}` }))
 }
 
+/** Fill `{{placeholders}}` from `values`; an unknown one is left as it is. */
+const fill = (text: string, values: Readonly<Record<string, string>>): string =>
+  text.replace(/\{\{\s*([a-z_]+)\s*\}\}/g, (whole, key: string) => values[key] ?? whole)
+
 /** The commands a role may use, then the reading commands, then how a task ends. */
-export const commandsFor = (role: Role): string => {
-  const verbs = allowedVerbs(role)
-  const finishing = (["done", "fail", "ask", "wait"] as const).filter((v) => verbs.includes(v))
-  const standing = verbs.includes("wait")
-    ? [
-      "",
-      "Standing session (no AGENT_BOARD_TASK): tasks arrive as messages headed `## Task <id>`; add",
-      "`--task <id>` to assign, ask, wait, done and fail, and after finishing one, wait for the next message.",
-    ]
-    : []
+export const commandsFor = (role: Role, texts: PromptTexts): string => {
+  const roleVerbs = allowedVerbs(role)
+  const finishing = (["done", "fail", "ask", "wait"] as const).filter((v) => roleVerbs.includes(v))
   return [
-    ...verbs.map((v) => `- ${verbLines[v]}`),
-    "- `agent-board thread <id>` · `agent-board tree <project>` · `agent-board inbox` · `agent-board context show`: read the board",
+    ...roleVerbs.map((v) => `- ${texts.commands[v]}`),
+    `- ${texts.reading}`,
     "",
-    `End each task with exactly one of ${finishing.join(", ")}, then stop. Add \`--json\` for data; \`--file <path>\` for long text.`,
-    ...standing,
+    fill(texts.finishing, { finishing_verbs: finishing.join(", ") }),
+    ...(roleVerbs.includes("wait") ? ["", texts.standing] : []),
   ].join("\n")
 }
 
 /** Render the prompt from its template. */
 export const buildPrompt = (input: PromptInput): string => {
+  const { texts } = input
   const notes = input.notes.filter((note) => note.role === undefined || note.role === input.role)
   const values: Record<string, string> = {
     role: input.role,
     env: Object.entries(input.env ?? {}).map(([k, v]) => `${k}=${v}`).join("\n"),
-    commands: commandsFor(input.role),
+    commands: commandsFor(input.role, texts),
     role_prompt: input.roleDescription.trim(),
-    notes: notes.length === 0 ? "" : section("Notes", notes.map((note) => `- ${note.text.trim()}`).join("\n")),
+    notes: notes.length === 0 ? "" : section(texts.notes, notes.map((note) => `- ${note.text.trim()}`).join("\n")),
     // A role that can stand (it waits) is told the task's id for --task, as every later task is.
     task: input.thread === undefined
       ? (input.taskText ?? "")
       : allowedVerbs(input.role).includes("wait")
-      ? taskMessage(input.thread).trimEnd()
-      : taskSection(input.thread),
+      ? taskMessage(input.thread, texts).trimEnd()
+      : taskSection(input.thread, texts),
     manual: (input.manual ?? "").trim(),
   }
-  const rendered = (input.template ?? defaultTemplate).replace(
-    /\{\{\s*([a-z_]+)\s*\}\}/g,
-    (whole, key: string) => values[key] ?? whole,
-  )
-  return rendered.replace(/\n{3,}/g, "\n\n").trim() + "\n"
+  return fill(input.template ?? texts.template, values).replace(/\n{3,}/g, "\n\n").trim() + "\n"
 }
 
 /**
  * The task alone, for a standing session that already has its prompt: the task section, then which
  * task to name in the verbs, since a standing session has no AGENT_BOARD_TASK.
  */
-export const taskMessage = (thread: Thread): string =>
-  `${taskSection(thread)}\n\nThis is task #${thread.task.id}: pass \`--task ${thread.task.id}\` to assign, ask, wait, done and fail for it.\n`
+export const taskMessage = (thread: Thread, texts: PromptTexts): string =>
+  `${taskSection(thread, texts)}\n\n${fill(texts.task.tag, { task_id: thread.task.id })}\n`
 
-const taskSection = (thread: Thread): string => {
+const taskSection = (thread: Thread, texts: PromptTexts): string => {
   const { task } = thread
+  const t = texts.task
   // The thread opens with the task's root, whose text is the brief; it is shown once, as the brief.
   const messages = thread.messages.filter((m, i) => !(i === 0 && m.text.trim() === task.brief.trim()))
   const assigned = thread.assigned ?? []
-  const project = Option.match(task.project, { onNone: () => "", onSome: (p) => `, project ${p}` })
+  const project = Option.match(task.project, { onNone: () => "", onSome: (p) => fill(t.project, { project: p }) })
   return section(
-    `Task ${task.id}`,
+    fill(t.heading, { task_id: task.id }),
     [
-      `From ${task.from} to ${task.for}, in ${task.channel}${project}. Kind: ${task.kind}.`,
+      fill(t.from, { from: task.from, for: task.for, channel: task.channel, project, kind: task.kind }),
       "",
-      "### Brief",
+      `### ${t.brief}`,
       "",
       task.brief.trim(),
       ...(messages.length === 0 ? [] : [
         "",
-        "### Thread",
+        `### ${t.thread}`,
         "",
         messages.map((m) => `${m.from} · ${DateTime.formatIso(m.at)}\n${m.text.trim()}`).join("\n\n"),
       ]),
       ...(assigned.length === 0 ? [] : [
         "",
-        "### Assigned from this task",
+        `### ${t.assigned}`,
         "",
-        assigned.map((t) => {
-          const where = Option.match(t.project, { onNone: () => "", onSome: (p) => ` [${p}]` })
-          const result = Option.match(t.result, { onNone: () => "", onSome: (r) => `: ${r.trim()}` })
-          return `- #${t.id} ${t.for}${where} ${t.state}${result}`
+        assigned.map((a) => {
+          const where = Option.match(a.project, { onNone: () => "", onSome: (p) => ` [${p}]` })
+          const result = Option.match(a.result, { onNone: () => "", onSome: (r) => `: ${r.trim()}` })
+          return `- #${a.id} ${a.for}${where} ${a.state}${result}`
         }).join("\n"),
       ]),
     ].join("\n"),

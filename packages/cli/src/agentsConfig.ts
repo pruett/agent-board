@@ -1,6 +1,7 @@
 /**
  * The agent settings in this machine's config file, `~/.config/agent-board/config.json`:
- * `harnesses`, `models`, `roles`, `env`, `templateFile`, `defaultHarness`, beside the board settings.
+ * `harnesses`, `models`, `roles`, `env`, `templateFile`, `prompt`, `defaultHarness`, beside the board
+ * settings. Every text a session's prompt is made of is in `prompt`; the built-in ones are there.
  * They layer over the built-in defaults (`packages/cli/config.defaults.json`, compiled into the
  * binary): objects merge key by key, arrays and values are replaced, `null` removes a key. See
  * `@agent-board/runner`'s agents.ts for what each key means.
@@ -10,9 +11,17 @@
  */
 import { Effect, FileSystem, Option, Path, Result, Schema } from "effect"
 import { type Role, roles } from "@agent-board/protocol"
-import { type AgentsConfig, AgentsError, AgentsFile, mergeLayers, resolveAgent, type SessionAgent } from "@agent-board/runner"
+import {
+  type AgentsConfig,
+  AgentsError,
+  AgentsFile,
+  mergeLayers,
+  promptTexts,
+  type PromptTexts,
+  resolveAgent,
+  type SessionAgent,
+} from "@agent-board/runner"
 import builtInFile from "../config.defaults.json" with { type: "json" }
-import { builtInRole } from "./assets.ts"
 import { Refused } from "./errors.ts"
 import { expandHome, readRawConfig, readSettingsIfAny, Settings, settingsPath } from "./settings.ts"
 
@@ -82,6 +91,8 @@ export const loadAgents = (
       return yield* new AgentsError({ reason: `${path}: ${decoded.failure.message.replace(/\n\s*/g, " ")}` })
     }
     const file = decoded.success
+    const texts = promptTexts(file)
+    if (Result.isFailure(texts)) return yield* new AgentsError({ reason: `${path}: ${texts.failure.reason}` })
     const where = (ref: string) => {
       const p = expandHome(ref)
       return paths.isAbsolute(p) ? p : paths.join(paths.dirname(path), p)
@@ -113,6 +124,17 @@ export const sessionAgent = (
     Effect.mapError((e) => new Refused({ message: `agents file: ${e.reason}` })),
   )
 
-/** The role prompt a session gets: the agents file's, else the board's, else the built-in. */
-export const rolePrompt = (agent: SessionAgent, role: Role, board: Option.Option<string> = Option.none()): string =>
-  agent.prompt ?? Option.getOrElse(board, () => builtInRole(role) ?? "")
+/** The prompt's texts from the agents config, as a refusal when one is missing. */
+export const agentTexts = (agents: AgentsConfig): Effect.Effect<PromptTexts, Refused> =>
+  Effect.fromResult(promptTexts(agents.file)).pipe(Effect.mapError((e) => new Refused({ message: `agents file: ${e.reason}` })))
+
+/**
+ * The role prompt a session gets: the role's own in the agents file (`promptFile` or `prompt`),
+ * else the board's, else the built-in from the agents file's `prompt.roles`.
+ */
+export const rolePrompt = (
+  agent: SessionAgent,
+  role: Role,
+  texts: PromptTexts,
+  board: Option.Option<string> = Option.none(),
+): string => agent.prompt ?? Option.getOrElse(board, () => (role === "owner" ? "" : texts.roles[role]))

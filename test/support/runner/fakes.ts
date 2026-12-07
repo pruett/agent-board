@@ -3,7 +3,7 @@
  * records what it was asked, and a logger that keeps every line. Plain mutable state, so a test can
  * change the world (complete a task, end a session) and look at what the runner did.
  */
-import { DateTime, Effect, Layer, Logger, Option, Redacted, References } from "effect"
+import { DateTime, Effect, Layer, Logger, Option, Redacted, References, Schema } from "effect"
 import {
   BoardError,
   Claim,
@@ -21,9 +21,13 @@ import {
   Thread,
   ThreadMessage,
 } from "@agent-board/protocol"
+import defaults from "../../../packages/cli/config.defaults.json" with { type: "json" }
 import {
+  type AgentsConfig,
+  AgentsFile,
   Host,
   HostError,
+  mergeLayers,
   Runner,
   type RunnerConfig,
   SessionHandle,
@@ -285,12 +289,21 @@ export const captureLogs = () => {
   return { lines, layer: Logger.layer([logger]) }
 }
 
+/** The built-in agents config without its model names, with stand-in role prompts for the implementer and the reviewer. */
+export const defaultAgents: AgentsConfig = {
+  file: Schema.decodeUnknownSync(AgentsFile)(mergeLayers(defaults, {
+    models: null,
+    prompt: { roles: { implementer: "DEFAULT implementer description.", reviewer: "DEFAULT reviewer description." } },
+  })),
+  prompts: {},
+}
+
 export const baseConfig: RunnerConfig = {
   machine: "mac-1",
   roles: ["implementer", "reviewer"],
   defaultRoot: "/home/me/work",
   manual: "MANUAL: use the verbs.",
-  defaultRoles: { implementer: "DEFAULT implementer description.", reviewer: "DEFAULT reviewer description." },
+  agents: () => Effect.succeed(defaultAgents),
   boardUrl: "https://board.example",
   token: (role) => Redacted.make(`token-for-${role}`),
 }

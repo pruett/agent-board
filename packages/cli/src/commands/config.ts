@@ -5,8 +5,8 @@
  */
 import { Console, Effect, FileSystem, Option, Path, Result } from "effect"
 import { Command, Flag } from "effect/cli"
-import { defaultTemplate, mergeLayers, resolveAgent } from "@agent-board/runner"
-import { builtInRole } from "../assets.ts"
+import { mergeLayers, resolveAgent } from "@agent-board/runner"
+import { builtInTexts } from "../assets.ts"
 import { agentPart, agentRoles, builtInAgents, configDir, configJsonSchema, configSchemaPath, loadMachineAgents } from "../agentsConfig.ts"
 import { Refused } from "../errors.ts"
 import { json, printJson } from "../io.ts"
@@ -51,7 +51,10 @@ export const init = Command.make(
       const { commands: _moved, $schema: _old, ...board } = Object.fromEntries(
         Object.entries(raw).filter(([key]) => !(key in agentPart(raw))),
       ) as Record<string, unknown>
-      const agents = mergeLayers({ templateFile: "prompts/template.md" }, builtInAgents, migrated) as Record<string, unknown>
+      // The built-in texts stay under the machine's file (it overrides them in `prompt`); the
+      // template and role prompts are written as files to edit instead.
+      const { prompt: _texts, ...defaults } = builtInAgents as Record<string, unknown>
+      const agents = mergeLayers({ templateFile: "prompts/template.md" }, defaults, migrated) as Record<string, unknown>
       yield* writeRawConfig({ $schema: "./config.schema.json", ...board, ...agents }, path)
       yield* Console.log(`wrote agent settings into ${path}${settings?.commands === undefined ? "" : " (commands moved in)"}`)
     } else {
@@ -59,10 +62,10 @@ export const init = Command.make(
     }
     const files: Array<[string, string, boolean]> = [
       [yield* configSchemaPath(), JSON.stringify(configJsonSchema(), null, 2) + "\n", true],
-      [paths.join(dir, "prompts", "template.md"), defaultTemplate, force],
+      [paths.join(dir, "prompts", "template.md"), builtInTexts.template, force],
       ...agentRoles.map((r): [string, string, boolean] => [
         paths.join(dir, "prompts", `${r}.md`),
-        (builtInRole(r) ?? "").trim() + "\n",
+        builtInTexts.roles[r].trim() + "\n",
         force,
       ]),
     ]
@@ -91,7 +94,8 @@ export const show = Command.make(
           command: resolved.success.command,
           env: resolved.success.promptEnv,
           ...(resolved.success.unset.length === 0 ? {} : { unset: resolved.success.unset }),
-          prompt: agents.file.roles?.[role]?.promptFile ?? "board or built-in",
+          prompt: agents.file.roles?.[role]?.promptFile ??
+            (agents.file.roles?.[role]?.prompt === undefined ? "board or built-in" : "inline (roles." + role + ".prompt)"),
         }
     })
     const path = yield* settingsPath()

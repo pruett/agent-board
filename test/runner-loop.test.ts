@@ -7,7 +7,7 @@ import { Effect, Fiber, Layer, Option, Semaphore } from "effect"
 import { TestClock } from "effect/testing"
 import { BoardError, Orphan, RecordedSession } from "@agent-board/protocol"
 import { HostError, run, Runner, type RunnerConfig } from "@agent-board/runner"
-import { baseConfig, captureLogs, FakeBoard, FakeHost, layers, makeTask, note, type Overrides } from "./support/runner/fakes.ts"
+import { baseConfig, captureLogs, defaultAgents, FakeBoard, FakeHost, layers, makeTask, note, type Overrides } from "./support/runner/fakes.ts"
 
 /** Start the runner, run the body, then interrupt the runner. Returns the captured log lines. */
 const withRunner = async (
@@ -104,6 +104,7 @@ describe("runner: one task", () => {
     const agents = () =>
       Effect.succeed({
         file: {
+          ...defaultAgents.file,
           harnesses: { claude: { command: ["claude"] } },
           models: { sonnet: { harness: "claude", id: "claude-sonnet-5-5" } },
           roles: { implementer: { model: "sonnet", env: { X: "1", KEY: "$SECRET_KEY" } } },
@@ -364,14 +365,17 @@ describe("runner: races and partial failures", () => {
     const host = new FakeHost()
     board.add(makeTask("1", "implementer", "p"))
     let threw = false
-    await withRunner(board, host, seconds(60), {
-      defaultRoles: {
-        get implementer(): string {
-          if (threw) return "DEFAULT implementer description."
-          threw = true
-          throw new Error("role lookup threw")
-        },
+    const file = defaultAgents.file
+    const roles = {
+      ...file.prompt?.roles,
+      get implementer(): string {
+        if (threw) return "DEFAULT implementer description."
+        threw = true
+        throw new Error("role lookup threw")
       },
+    }
+    await withRunner(board, host, seconds(60), {
+      agents: () => Effect.succeed({ file: { ...file, prompt: { ...file.prompt, roles } }, prompts: {} }),
     })
     expect(board.calls.release).toEqual(["1"])
     expect(host.starts).toHaveLength(1)
