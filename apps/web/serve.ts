@@ -98,9 +98,10 @@ const proxyRoutes = (settings: Resolved) => {
     const upstream = HttpClientRequest.make(request.method as HttpMethod.HttpMethod)(
       settings.boardUrl + url.pathname.slice("/board".length) + url.search
     ).pipe(
-      HttpClientRequest.setHeaders(headers),
-      // Streams the request body instead of buffering it.
-      hasBody ? HttpClientRequest.setBody(HttpBody.stream(request.stream)) : (self) => self
+      // Streams the request body instead of buffering it, under the request's own Content-Type (none when it had none).
+      hasBody ? HttpClientRequest.setBody(HttpBody.stream(request.stream, headers["content-type"])) : (self) => self,
+      hasBody && headers["content-type"] === undefined ? HttpClientRequest.removeHeader("content-type") : (self) => self,
+      HttpClientRequest.setHeaders(headers)
     )
     const response = yield* client.execute(upstream)
     const back: Record<string, string> = {}
