@@ -26,16 +26,18 @@ const withFake = <A, E>(answer: (argv: ReadonlyArray<string>) => CommandResult, 
 }
 
 describe("herdr names", () => {
-  test("valid names pass through; others become valid and stable", () => {
-    expect(herdrName("suppco-412-implementer")).toBe("suppco-412-implementer")
+  test("valid names pass through; others become valid and stable", async () => {
+    const name = (text: string) => Effect.runPromise(herdrName(text))
+    expect(await name("suppco-412-implementer")).toBe("suppco-412-implementer")
     const long = "Suppco Project/412: implement the very long task name here!!"
     expect(long.length).toBeGreaterThanOrEqual(60)
-    const name = herdrName(long)
-    expect(name).toMatch(/^[a-z0-9_-]{1,32}$/)
-    expect(herdrName(long)).toBe(name)
-    expect(herdrName(long + "x")).not.toBe(name)
-    expect(herdrName("!!!")).toMatch(/^[a-z0-9_-]{1,32}$/)
-    expect(herdrName("ABC")).toMatch(/^abc-[0-9a-f]{16}$/)
+    const named = await name(long)
+    expect(named).toMatch(/^[a-z0-9_-]{1,32}$/)
+    expect(await name(long)).toBe(named)
+    expect(await name(long + "x")).not.toBe(named)
+    expect(await name("!!!")).toMatch(/^[a-z0-9_-]{1,32}$/)
+    // The suffix is the first 16 hex digits of SHA-256("ABC"), as before: existing terminals keep their names.
+    expect(await name("ABC")).toBe("abc-b5d4045c3f466fa9")
   })
 })
 

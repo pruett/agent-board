@@ -6,8 +6,9 @@
  * Every call to `hc` and `herdr-app` goes through `HerdrCommands`, so tests can replace it. The argv
  * of `hc run` carries the session's environment (tokens included); nothing here logs an argv.
  */
-import { createHash } from "node:crypto"
-import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
+import { Context, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect"
+import { Digest } from "effect/crypto"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Host, HostError, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
 
 export interface HerdrConfig {
@@ -46,40 +47,81 @@ export interface CommandResult {
 export class HerdrCommands extends Context.Service<HerdrCommands, {
   run(argv: ReadonlyArray<string>): Effect.Effect<CommandResult, HostError>
 }>()("@agent-board/host-herdr/HerdrCommands") {
-  /** Spawns the real programs. Never logs the argv: `hc run`'s carries the session's environment. */
-  static readonly layer = Layer.succeed(
+  /**
+   * Spawns the real programs through the `ChildProcessSpawner` the program provides, so a test can
+   * swap either. Never logs the argv: `hc run`'s carries the session's environment.
+   */
+  static readonly layer: Layer.Layer<HerdrCommands, never, ChildProcessSpawner.ChildProcessSpawner> = Layer.effect(
     HerdrCommands,
-    HerdrCommands.of({
-      run: (argv) =>
-        Effect.tryPromise({
-          try: async () => {
-            const proc = Bun.spawn([...argv], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
-            const [stdout, stderr, exitCode] = await Promise.all([
-              new Response(proc.stdout).text(),
-              new Response(proc.stderr).text(),
-              proc.exited,
-            ])
-            return { exitCode, stdout, stderr }
-          },
-          // Name the program only, never its arguments.
-          catch: (cause) => fail("command", `could not run ${argv[0] ?? "(nothing)"}: ${String(cause)}`, cause),
-        }),
+    Effect.gen(function*() {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      return HerdrCommands.of({
+        run: (argv) =>
+          collect(argv).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            // Name the program only, never its arguments.
+            Effect.mapError((reason) => fail("command", `could not run ${argv[0] ?? "(nothing)"}: ${reason}`)),
+          ),
+      })
     }),
   )
 }
 
+/**
+ * Runs argv to its end with stdin closed and collects stdout, stderr and the exit code; fails with
+ * the kind of failure only, never the argv. The child
+ * stays in our process group (`detached: false`), as a plain spawn would, so ending its scope never
+ * signals a group the command left behind (`hc run --bg`'s terminal, say).
+ */
+const collect = (argv: ReadonlyArray<string>) =>
+  Effect.scoped(Effect.gen(function*() {
+    const [command, ...args] = argv
+    if (command === undefined) return yield* Effect.fail("no command")
+    const proc = yield* ChildProcess.make(command, args, { stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: false })
+    const [stdout, stderr, exitCode] = yield* Effect.all(
+      [Stream.mkString(Stream.decodeText(proc.stdout)), Stream.mkString(Stream.decodeText(proc.stderr)), proc.exitCode],
+      { concurrency: "unbounded" },
+    )
+    return { exitCode: Number(exitCode), stdout, stderr } satisfies CommandResult
+  })).pipe(
+    // Only the kind of failure (NotFound, PermissionDenied, ...): the platform's message and cause carry the argv.
+    Effect.mapError((e) => typeof e === "string" ? e : e.reason._tag),
+  )
+
+/**
+ * The `ChildProcessSpawner` the program already runs with (`BunServices` in the CLI), read when the
+ * layer is built. `layer()` is typed as needing nothing because the runner builds its Host layer
+ * that way; it dies naming the gap when no spawner is there.
+ */
+const ambientSpawner: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner> = Layer.effect(
+  ChildProcessSpawner.ChildProcessSpawner,
+  Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner).pipe(
+    Effect.flatMap(Option.match({
+      onNone: () => Effect.die(new Error("no ChildProcessSpawner: provide BunServices.layer to run hc")),
+      onSome: Effect.succeed,
+    })),
+  ),
+)
+
 // --- Names ------------------------------------------------------------------------------------
 
-/** 16 hex digits of the SHA-256 of the whole name: a stable suffix for names that had to change. */
-const shortHash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16)
+/**
+ * 16 hex digits of the SHA-256 of the whole name: a stable suffix for names that had to change.
+ * SHA-256 runs on WebCrypto, which is async, so this is an Effect; it brings its own Digest layer.
+ */
+const shortHash = (text: string) =>
+  Digest.Digest.use((d) => d.digestHex(Digest.sha256, new TextEncoder().encode(text))).pipe(
+    Effect.map((hex) => hex.slice(0, 16)),
+    Effect.provide(Digest.layerWebCrypto),
+  )
 
 /** A valid Herdr name (1 to 32 of `a-z 0-9 - _`) derived from a session name; the same input gives the same name. */
-export const herdrName = (name: string): string => {
+export const herdrName = (name: string): Effect.Effect<string> => {
   const clean = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "")
-  if (clean === name && clean.length >= 1 && clean.length <= 32) return clean
+  if (clean === name && clean.length >= 1 && clean.length <= 32) return Effect.succeed(clean)
   // 15 + "-" + 16 = 32 at most.
   const kept = clean.slice(0, 15).replace(/-+$/, "")
-  return `${kept === "" ? "session" : kept}-${shortHash(name)}`
+  return shortHash(name).pipe(Effect.map((hash) => `${kept === "" ? "session" : kept}-${hash}`))
 }
 
 /** The orchestrator's own space, agent-board's HQ (like fleet's `fleet-hq`), and the name it shows. */
@@ -87,16 +129,16 @@ export const hqSpace = "ab-hq"
 export const hqName = "🧭 agent-board"
 
 /** The hc name of a role's standing session: `ab-orchestrator`, or `ab-lead-<project>`. */
-export const standingName = (role: "orchestrator" | "lead", project?: string): string =>
-  role === "orchestrator" ? "ab-orchestrator" : herdrName(`ab-lead-${project ?? ""}`)
+export const standingName = (role: "orchestrator" | "lead", project?: string): Effect.Effect<string> =>
+  role === "orchestrator" ? Effect.succeed("ab-orchestrator") : herdrName(`ab-lead-${project ?? ""}`)
 
 /** The standing session a spec belongs to: the orchestrator's, or its project's lead's. Contributors have none. */
-const standingNameOf = (spec: SessionSpec): Option.Option<string> =>
+const standingNameOf = (spec: SessionSpec): Effect.Effect<Option.Option<string>> =>
   spec.role === "orchestrator"
-    ? Option.some(standingName("orchestrator"))
+    ? Effect.asSome(standingName("orchestrator"))
     : spec.role === "lead" && spec.project !== undefined
-    ? Option.some(standingName("lead", spec.project))
-    : Option.none()
+    ? Effect.asSome(standingName("lead", spec.project))
+    : Effect.succeedNone
 
 /**
  * Whether a handle's id names a standing session. Those are hc names starting `ab-`; every other
@@ -190,7 +232,7 @@ export const make = (config: HerdrConfig = {}) =>
     })
 
     /** A project's Herdr space: a fixed id, so every session of the project finds it without a lookup. */
-    const projectSpace = (project: string) => `ab-${herdrName(project)}`
+    const projectSpace = (project: string) => herdrName(project).pipe(Effect.map((name) => `ab-${name}`))
 
     /** The terminal's state (`live`, `exited`, ...) and address, or none when hc has no such terminal. */
     const lookup = (terminal: string) =>
@@ -253,7 +295,7 @@ export const make = (config: HerdrConfig = {}) =>
         }
         if (Option.isSome(got)) yield* commands.run([hc, "rm", name]).pipe(Effect.ignore)
         const [spaceId, spaceName] = spec.role === "lead" && spec.project !== undefined
-          ? [projectSpace(spec.project), spec.project]
+          ? [yield* projectSpace(spec.project), spec.project]
           : [hqSpace, hqName]
         // A standing session works on many tasks, so its environment names none; each task's message does.
         const { AGENT_BOARD_TASK: _, ...env } = spec.env
@@ -282,15 +324,15 @@ export const make = (config: HerdrConfig = {}) =>
     const layout = (spec: SessionSpec) =>
       Effect.gen(function*() {
         if (spec.project === undefined) return { args: placement, where: "tab" as const }
-        const lead = standingName("lead", spec.project)
+        const lead = yield* standingName("lead", spec.project)
         if (yield* isLive(lead)) return { args: ["--parent", lead], where: "child" as const }
-        return { args: ["--no-parent", "--label", `herdr.space=${projectSpace(spec.project)}`], where: "tab" as const }
+        return { args: ["--no-parent", "--label", `herdr.space=${yield* projectSpace(spec.project)}`], where: "tab" as const }
       })
 
     const start = Effect.fn("HerdrHost.start")(function*(spec: SessionSpec) {
-      const standing = standingNameOf(spec)
+      const standing = yield* standingNameOf(spec)
       if (Option.isSome(standing)) return yield* startStanding(spec, standing.value)
-      const name = herdrName(spec.name)
+      const name = yield* herdrName(spec.name)
       // Everything start puts in an error goes through here: hc may echo the argv, which holds the env.
       const startFailed = (reason: string) => fail("start", redact(reason, spec.env))
       // hc run does not pass our environment on, so the agent gets it through `env`.
@@ -375,18 +417,18 @@ export const make = (config: HerdrConfig = {}) =>
         if (Option.isNone(got) || got.value.exitCode !== 0) continue
         const labels = decodeJson(LabelsOutput, got.value.stdout).pipe(Option.flatMap((o) => Option.fromNullishOr(o.labels)))
         const project = Option.getOrUndefined(labels)?.["agent-board.project"]
-        if (project !== undefined && t.name === standingName("lead", project)) found.add(project)
+        if (project !== undefined && t.name === (yield* standingName("lead", project))) found.add(project)
       }
       return [...found]
     })
 
     /** End the project's standing lead (its contributors are its children and end with it) and close its space. */
     const closeProject = Effect.fn("HerdrHost.closeProject")(function*(project: string) {
-      const lead = standingName("lead", project)
+      const lead = yield* standingName("lead", project)
       const killed = yield* commands.run([hc, "kill", lead, "--json"]).pipe(Effect.mapError((e) => fail("closeProject", e.reason, e)))
       if (killed.exitCode !== 0 && !isNotFound(killed)) return yield* fail("closeProject", `hc kill ${lead} failed: ${describe(killed)}`)
       yield* commands.run([hc, "rm", lead]).pipe(Effect.ignore)
-      yield* commands.run([herdrApp, "do", "space.close", "--id", projectSpace(project), "--confirmed", "true"]).pipe(Effect.ignore)
+      yield* commands.run([herdrApp, "do", "space.close", "--id", yield* projectSpace(project), "--confirmed", "true"]).pipe(Effect.ignore)
     })
 
     return Host.of({ start, status, stop, show, projects, closeProject })
@@ -395,7 +437,7 @@ export const make = (config: HerdrConfig = {}) =>
 /** The Herdr Host over a `HerdrCommands` the caller provides (tests use a fake). */
 export const layerNoDeps = (config: HerdrConfig = {}): Layer.Layer<Host, never, HerdrCommands> => Layer.effect(Host, make(config))
 
-/** The Herdr Host, running the real `hc` and `herdr-app`; the runner's terminal comes from `HC_TERMINAL_ID` unless given. */
+/** The Herdr Host, running the real `hc` and `herdr-app` through the program's `ChildProcessSpawner`; the runner's terminal comes from `HC_TERMINAL_ID` unless given. */
 export const layer = (config: HerdrConfig = {}): Layer.Layer<Host> =>
   layerNoDeps({ ...(process.env.HC_TERMINAL_ID ? { terminal: process.env.HC_TERMINAL_ID } : {}), ...config })
-    .pipe(Layer.provide(HerdrCommands.layer))
+    .pipe(Layer.provide(HerdrCommands.layer), Layer.provide(ambientSpawner))
