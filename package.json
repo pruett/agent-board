@@ -10,7 +10,6 @@
   ],
   "scripts": {
     "test": "bun test",
-    "test:ui": "bun test --path-ignore-patterns='none' test/ui- test/web test/macos",
     "typecheck": "tsc -b",
     "vb": "bun --no-env-file scripts/vb.ts",
     "agent-board": "bun --no-env-file packages/cli/src/main.ts",

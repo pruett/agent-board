@@ -1,6 +1,3 @@
 [test]
 root = "test"
 preload = ["./test/alias-node-sqlite.ts"]
-# The Mac app and the web UI are on hold while the owner works in VB's inspector (2026-12-02):
-# their tests (and the Mac app's build and screenshots) run only with `bun run test:ui`.
-pathIgnorePatterns = ["test/ui-*", "test/web*", "test/macos*"]
