@@ -8,11 +8,24 @@ import type { Host, HostEvent, Node, RenderInfo } from "@agent-board/ui-runtime"
  * This file is a host, so it is the one place in the core that touches Bun's stdin and stdout.
  */
 
-/** Lines of UTF-8 text from a byte stream, split the way Ndjson splits them; a partial last line is kept until its newline or the end, and blank lines are dropped. */
+/**
+ * Lines of UTF-8 text from a byte stream, split on "\n" only, with one trailing "\r" stripped; a bare "\r"
+ * inside a line stays in it (JSON allows it as whitespace). A partial last line is kept until its newline
+ * or the end, and blank lines are dropped.
+ */
 export async function* lines(input: AsyncIterable<Uint8Array>): AsyncGenerator<string> {
+  let buffered = ""
+  const complete = (text: string): Array<string> => {
+    buffered += text
+    const parts = buffered.split("\n")
+    buffered = parts.pop()!
+    return parts.map((line) => line.replace(/\r$/, ""))
+  }
   yield* Stream.fromAsyncIterable(input, (cause) => cause).pipe(
     Stream.decodeText(),
-    Stream.splitLines,
+    Stream.map(complete),
+    Stream.concat(Stream.suspend(() => Stream.make([buffered]))),
+    Stream.flattenIterable,
     Stream.filter((line) => line.trim() !== ""),
     Stream.toAsyncIterable
   )
@@ -41,21 +54,15 @@ const Outgoing = Schema.Union([
 ])
 
 /**
- * Decodes one line as a message of `schema`, through Ndjson; the failure says what was wrong and never
- * holds the line: a malformed config line would put the token in the log. Ndjson stops at its first bad
- * line, so each line gets its own run and the host can go on after one.
+ * Decodes one line as a message of `schema`: JSON first, then the schema. The failure says what was wrong
+ * and never holds the line: a malformed config line would put the token in the log.
  */
 const decodeLine = <S extends Schema.Constraint>(schema: S, line: string): Effect.Effect<S["Type"], string, S["DecodingServices"]> =>
-  Stream.make(line).pipe(
-    Stream.pipeThroughChannel(Ndjson.decodeSchemaString(schema)()),
-    Stream.runHead,
-    Effect.flatMap((message) => message._tag === "Some" ? Effect.succeed(message.value) : Effect.fail("no message")),
-    Effect.mapError((error) =>
-      typeof error === "string"
-        ? error
-        : Ndjson.isNdjsonError(error)
-        ? `not JSON (${line.length} characters): ${parseError(error.cause)}`
-        : `not a message of the expected shape (${line.length} characters)`
+  Effect.try({ try: () => JSON.parse(line) as unknown, catch: (error) => `not JSON (${line.length} characters): ${parseError(error)}` }).pipe(
+    Effect.flatMap((value) =>
+      Schema.decodeUnknownEffect(schema)(value).pipe(
+        Effect.mapError(() => `not a message of the expected shape (${line.length} characters)`)
+      )
     )
   )
 
