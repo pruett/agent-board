@@ -18,7 +18,7 @@
 import { BunHttpServer, BunRuntime, BunServices } from "@effect/platform-bun"
 import { Console, Data, Effect, FileSystem, Layer, Option, Path } from "effect"
 import { Command, Flag } from "effect/cli"
-import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest, HttpMethod, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse, HttpStaticServer } from "effect/http"
+import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest, HttpMethod, HttpRouter, HttpServer, HttpServerRequest, HttpServerRespondable, HttpServerResponse, HttpStaticServer } from "effect/http"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -146,7 +146,24 @@ const serve = (flags: { readonly port: string; readonly boardUrl: Option.Option<
     yield* fs.writeFileString(path.join(out, "index.html"), indexHtml)
     yield* fs.copyFile(path.join(src, "styles.css"), path.join(out, "styles.css"))
 
-    const statics = HttpStaticServer.layer({ root: out, cacheControl: "no-store", mimeTypes: { map: "application/json" } })
+    // GET and HEAD from the built directory; a path that is not a file there is a plain-text 404.
+    const statics = Layer.unwrap(
+      HttpStaticServer.make({ root: out, cacheControl: "no-store", mimeTypes: { map: "application/json" } }).pipe(
+        Effect.map((files) =>
+          HttpRouter.add(
+            "GET",
+            "/*",
+            files.pipe(
+              Effect.catch((error) =>
+                error.reason._tag === "RouteNotFound"
+                  ? Effect.succeed(HttpServerResponse.text("not found", { status: 404 }))
+                  : HttpServerRespondable.toResponse(error)
+              )
+            )
+          )
+        )
+      )
+    )
     const announce = Layer.effectDiscard(Effect.gen(function*() {
       const address = (yield* HttpServer.HttpServer).address
       yield* Console.log(`agent-board web: http://127.0.0.1:${"port" in address ? address.port : port}/ (board ${settings.boardUrl})`)
