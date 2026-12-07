@@ -26,6 +26,12 @@ const configError = (env: Record<string, string>) =>
     withEnv(env),
   ))
 
+describe("sha256Hex", () => {
+  test("hashes a known token to its sha256 hex, as `shasum -a 256` does", async () => {
+    expect(await sha256Hex("agent-token-example")).toBe("a8492bc90cb64ed19fb109563998e31f8c90ec47bad5ed106feeed5b109a42cc")
+  })
+})
+
 describe("TokenAuthConfig", () => {
   test("accepts a valid set, with the token redacted", async () => {
     const config = await Effect.runPromise(TokenAuthConfig.pipe(withEnv(valid)))

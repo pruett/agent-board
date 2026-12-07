@@ -1,6 +1,7 @@
 import { HttpError } from "@vercel/board"
 import { compileAccess, parseCan, PERMISSIONS } from "@vercel/board/access"
 import { Config, ConfigProvider, Context, Effect, Option, Redacted, Result, Schema, Tracer } from "effect"
+import * as Crypto from "effect/crypto/Digest"
 
 /** Who holds a token: the person, from `BOARD_OWNER_*`, or one agent, from `BOARD_TOKENS`. */
 export type TokenOwner = { id: string; handle: string }
@@ -100,11 +101,15 @@ export function agentScope(can: unknown, name = "can"): Result.Result<string, st
 /** The user Board's grants see in a principal id: everything after the second colon (Board's `userIdOf`). */
 const userPart = (id: string) => id.split(":").slice(2).join(":")
 
+/** sha256 of a token as 64 lowercase hex characters, through Effect's WebCrypto-backed Digest (no Node APIs, so it runs in the Worker). */
+export const hashToken = (token: string): Effect.Effect<string> =>
+  Effect.gen(function* () {
+    const digest = yield* Crypto.Digest
+    return yield* digest.digestHex(Crypto.sha256, new TextEncoder().encode(token))
+  }).pipe(Effect.provide(Crypto.layerWebCrypto))
+
 /** sha256 of a token, as 64 lowercase hex characters: the only form a token is stored in. */
-export async function sha256Hex(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")
-}
+export const sha256Hex = (token: string): Promise<string> => Effect.runPromise(hashToken(token))
 
 const HASH = /^[0-9a-f]{64}$/
 const ENTRY = `{"<sha256 hex of the token>": {"id": "token:agent:<name>", "handle": "<name>", "can": {"*": ["read","post","react","label"]}}}`
@@ -196,7 +201,7 @@ const authenticate = Effect.fn("authToken.authenticate")(function* (
   if (!credential) return null
   if (timingSafeEqual(credential, Redacted.value(token))) return { id: owner.id, kind: "person", handle: owner.handle }
   // Looked up by hash, so timing says nothing about any token.
-  const agent = agents.size === 0 ? undefined : agents.get(yield* Effect.promise(() => sha256Hex(credential)))
+  const agent = agents.size === 0 ? undefined : agents.get(yield* hashToken(credential))
   if (!agent) return yield* new WrongToken()
   // Fail closed: without claims there is nowhere to put the scope, and a client's own scope would replace ours.
   if (!request.claims || request.claims.scope !== null) return yield* new AgentScopeRefused()
