@@ -7,35 +7,51 @@
  * (`{"*": ["read","post","react","label"]}`), never manage or sync, so it can't cancel, block or reopen
  * another agent's task. See adapters/auth-token/README.md.
  */
-import { Result } from "effect"
-import { agentScope, sha256Hex } from "./index.ts"
+import { BunRuntime, BunServices } from "@effect/platform-bun"
+import { Console, Effect, Option, Result } from "effect"
+import { Argument, Command } from "effect/cli"
+import { agentScope, hashToken } from "./index.ts"
 
-const [name, canJson] = process.argv.slice(2)
-if (!name || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) {
-  console.error(`usage: bun adapters/auth-token/src/mint.ts <name> ['{"p/suppco/": ["read","post","react","label","manage"]}']`)
-  console.error("  name: lowercase letters, digits, -   can: optional; default read, post, react, label on every channel")
-  process.exit(2)
-}
+const usage = `usage: bun adapters/auth-token/src/mint.ts <name> ['{"p/suppco/": ["read","post","react","label","manage"]}']
+  name: lowercase letters, digits, -   can: optional; default read, post, react, label on every channel`
 
-// The same check BOARD_TOKENS gets: patterns and permissions as a structure, then as header text.
-let can: unknown
-if (canJson !== undefined) {
+/** Ends the run with exit code 2 after the message: a usage error, as before. */
+const refuse = (...lines: ReadonlyArray<string>) =>
+  Effect.forEach(lines, (line) => Console.error(line)).pipe(Effect.andThen(Effect.sync(() => { process.exitCode = 2 })))
+
+/** `can` as a checked structure, or why not. The same check BOARD_TOKENS gets: patterns and permissions as a structure, then as header text. */
+const parseCan = (canJson: string): Result.Result<unknown, string> => {
+  let can: unknown
   try {
     can = JSON.parse(canJson)
   } catch (error) {
-    console.error(`can must be JSON like {"*": ["read","post"]}: ${error instanceof Error ? error.message : error}`)
-    process.exit(2)
+    return Result.fail(`can must be JSON like {"*": ["read","post"]}: ${error instanceof Error ? error.message : error}`)
   }
   const checked = agentScope(can)
-  if (Result.isFailure(checked)) {
-    console.error(`can must be JSON like {"*": ["read","post"]}: ${checked.failure}`)
-    process.exit(2)
-  }
+  if (Result.isFailure(checked)) return Result.fail(`can must be JSON like {"*": ["read","post"]}: ${checked.failure}`)
+  return Result.succeed(can)
 }
 
-const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
-const entry = { [await sha256Hex(token)]: { id: `token:agent:${name}`, handle: name, ...(can ? { can } : {}) } }
+const mint = Command.make(
+  "mint",
+  { name: Argument.String("name"), canJson: Argument.String("can").pipe(Argument.optional) },
+  Effect.fn(function*({ name, canJson }) {
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) return yield* refuse(...usage.split("\n"))
+    let can: unknown
+    if (Option.isSome(canJson)) {
+      const parsed = parseCan(canJson.value)
+      if (Result.isFailure(parsed)) return yield* refuse(parsed.failure)
+      can = parsed.success
+    }
+    const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
+    const entry = { [yield* hashToken(token)]: { id: `token:agent:${name}`, handle: name, ...(can ? { can } : {}) } }
+    yield* Console.log(`token (give to ${name}, not stored anywhere):\n${token}\n`)
+    yield* Console.log(`BOARD_TOKENS entry (merge into the JSON object):\n${JSON.stringify(entry)}`)
+    if (!can) yield* Console.log(`\n(no can: ${name} gets read, post, react, label on every channel)`)
+  }),
+)
 
-console.log(`token (give to ${name}, not stored anywhere):\n${token}\n`)
-console.log(`BOARD_TOKENS entry (merge into the JSON object):\n${JSON.stringify(entry)}`)
-if (!can) console.log(`\n(no can: ${name} gets read, post, react, label on every channel)`)
+Command.runWith(mint, { version: "0.0.0" })(process.argv.slice(2)).pipe(
+  Effect.provide(BunServices.layer),
+  BunRuntime.runMain({ disableErrorReporting: true }),
+)
