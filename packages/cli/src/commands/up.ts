@@ -11,7 +11,8 @@
  */
 import { mkdirSync } from "node:fs"
 import { homedir } from "node:os"
-import { Console, Effect, Option } from "effect"
+import { Console, Effect, Option, Stream } from "effect"
+import { ChildProcess } from "effect/process"
 import { Command, Flag } from "effect/cli"
 import { Entries } from "@agent-board/protocol"
 import { buildPrompt, Host, SessionSpec } from "@agent-board/runner"
@@ -33,12 +34,21 @@ You are up before any task. The owner may type to you here: answer from the boar
 work they ask for with \`agent-board request\`. Tasks arrive as messages headed \`## Task <id>\`.
 Until then, wait.`
 
-const sh = (argv: ReadonlyArray<string>) =>
-  Effect.promise(async () => {
-    const proc = Bun.spawn([...argv], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
-    const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
-    return { stdout, exitCode }
-  })
+/**
+ * Runs argv to its end through the program's `ChildProcessSpawner` (tests can swap it) and
+ * collects stdout, stderr and the exit code; failing to spawn is a defect, as for any plain spawn.
+ * The child stays in our process group, so ending it never signals what it left running (`hc run --bg`'s terminal).
+ */
+export const sh = (argv: ReadonlyArray<string>) =>
+  Effect.scoped(Effect.gen(function*() {
+    const [command = "", ...args] = argv
+    const proc = yield* ChildProcess.make(command, args, { stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: false })
+    const [stdout, stderr, exitCode] = yield* Effect.all(
+      [Stream.mkString(Stream.decodeText(proc.stdout)), Stream.mkString(Stream.decodeText(proc.stderr)), proc.exitCode],
+      { concurrency: "unbounded" },
+    )
+    return { stdout, stderr, exitCode: Number(exitCode) }
+  })).pipe(Effect.orDie)
 
 /** Whether hc has a live terminal of this name. */
 const live = (name: string) =>
@@ -155,7 +165,7 @@ export const up = Command.make(
     if (!Bun.which("hc")) return yield* new Refused({ message: "hc is not on the PATH; agent-board up needs Herdr" })
 
     // 1. The orchestrator, idle, in HQ: the Herdr host opens ab-hq for it.
-    const orchestrator = Herdr.standingName("orchestrator")
+    const orchestrator = yield* Herdr.standingName("orchestrator")
     if (yield* live(orchestrator)) {
       yield* Console.log(`orchestrator: running (${orchestrator})`)
     } else {
