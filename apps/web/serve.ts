@@ -15,10 +15,18 @@
  * --board-url overrides the URL either way. BOARD_PROJECTS (comma-separated) overrides projects,
  * BOARD_MACHINE the machine name. Only the listen URL and the board URL are ever logged.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
-import { join } from "node:path"
-import { parseArgs } from "node:util"
+import { BunHttpServer, BunRuntime, BunServices } from "@effect/platform-bun"
+import { Console, Data, Effect, FileSystem, Layer, Option, Path } from "effect"
+import { Command, Flag } from "effect/cli"
+import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest, HttpMethod, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse, HttpStaticServer } from "effect/http"
+import { homedir } from "node:os"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+/** A refusal to start: its message goes on stderr after "serve: ", and the exit code is 1. */
+class Refused extends Data.TaggedError("Refused")<{ readonly message: string }> {}
+
+const refuse = (message: string) => Effect.fail(new Refused({ message }))
 
 interface Resolved {
   readonly boardUrl: string
@@ -27,96 +35,47 @@ interface Resolved {
   readonly projects: ReadonlyArray<string>
 }
 
-const fail = (message: string): never => {
-  console.error(`serve: ${message}`)
-  process.exit(1)
-}
-
-const { values: flags } = parseArgs({
-  args: Bun.argv.slice(2),
-  options: {
-    port: { type: "string", default: "5173" },
-    "board-url": { type: "string" },
-    "token-from-env": { type: "boolean", default: false }
-  },
-  strict: true
-})
-
 const env = process.env
 const csv = (value: string) => value.split(",").map((s) => s.trim()).filter((s) => s !== "")
 const isUrl = (u: string) => /^https?:\/\/\S+$/.test(u) && URL.canParse(u)
 
 /** Reads the settings file's four fields this server needs; never echoes a value. */
-const fromFile = (): Resolved => {
-  const dir = join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agent-board")
-  const path = join(dir, "config.json")
-  if (!existsSync(path)) {
-    return fail(`no ${path}; set BOARD_URL and BOARD_TOKEN, or run agent-board setup`)
+const fromFile = Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const path = join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agent-board", "config.json")
+  if (!(yield* fs.exists(path).pipe(Effect.orElseSucceed(() => false)))) {
+    return yield* refuse(`no ${path}; set BOARD_URL and BOARD_TOKEN, or run agent-board setup`)
   }
-  let raw: unknown
-  try {
-    raw = JSON.parse(readFileSync(path, "utf8"))
-  } catch {
-    return fail(`${path} is not valid JSON`)
-  }
+  const text = yield* fs.readFileString(path).pipe(Effect.catch(() => refuse(`${path} could not be read`)))
+  const raw = yield* Effect.try({ try: () => JSON.parse(text) as unknown, catch: () => new Refused({ message: `${path} is not valid JSON` }) })
   const s = (raw ?? {}) as { url?: unknown; machine?: unknown; token?: unknown; projects?: unknown }
-  if (typeof s.url !== "string" || !isUrl(s.url)) fail(`${path}: url must be an http or https URL`)
-  if (typeof s.machine !== "string" || s.machine === "") fail(`${path}: machine is missing`)
-  if (typeof s.token !== "string" || s.token === "") fail(`${path}: token is missing; run agent-board init --token <BOARD_TOKEN>`)
+  if (typeof s.url !== "string" || !isUrl(s.url)) return yield* refuse(`${path}: url must be an http or https URL`)
+  if (typeof s.machine !== "string" || s.machine === "") return yield* refuse(`${path}: machine is missing`)
+  if (typeof s.token !== "string" || s.token === "") return yield* refuse(`${path}: token is missing; run agent-board init --token <BOARD_TOKEN>`)
   const projects = Array.isArray(s.projects) ? s.projects.filter((p): p is string => typeof p === "string") : []
-  return { boardUrl: s.url as string, token: s.token as string, machine: s.machine as string, projects }
-}
-
-const resolve = (): Resolved => {
-  const fromEnv = (env.BOARD_URL && env.BOARD_TOKEN) || flags["token-from-env"]
-  let base: Resolved
-  if (fromEnv) {
-    if (!env.BOARD_TOKEN) fail("--token-from-env: BOARD_TOKEN is not set")
-    const url = flags["board-url"] ?? env.BOARD_URL
-    if (!url) fail("--token-from-env needs --board-url or BOARD_URL")
-    base = { boardUrl: url!, token: env.BOARD_TOKEN!, machine: env.BOARD_MACHINE || "web", projects: [] }
-  } else base = fromFile()
-  const boardUrl = (flags["board-url"] ?? base.boardUrl).replace(/\/+$/, "")
-  if (!isUrl(boardUrl)) fail("the board URL must be an http or https URL")
-  return {
-    ...base,
-    boardUrl,
-    machine: env.BOARD_MACHINE || base.machine,
-    projects: env.BOARD_PROJECTS !== undefined ? csv(env.BOARD_PROJECTS) : base.projects
-  }
-}
-
-const settings = resolve()
-const port = Number(flags.port)
-if (!Number.isInteger(port) || port < 0 || port > 65535) fail("--port must be a port number")
-
-// Build the page once, into a temp directory removed on exit.
-const src = join(import.meta.dir, "src")
-const out = mkdtempSync(join(tmpdir(), "agent-board-web-"))
-const cleanup = () => rmSync(out, { recursive: true, force: true })
-process.on("exit", cleanup)
-for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(0))
-
-const built = await Bun.build({
-  entrypoints: [join(src, "main.ts")],
-  outdir: out,
-  target: "browser",
-  naming: "main.js",
-  sourcemap: "linked",
-  minify: false
+  return { boardUrl: s.url, token: s.token, machine: s.machine, projects } satisfies Resolved
 })
-if (!built.success) {
-  for (const log of built.logs) console.error(log)
-  fail("build failed")
-}
 
-// The page's config: never the token.
-const pageConfig = { boardUrl: "/board", token: "proxy", machine: settings.machine, projects: settings.projects }
-const configTag = `<script>window.__AGENT_BOARD__ = ${JSON.stringify(pageConfig).replace(/</g, "\\u003c")}</script>`
-const indexHtml = readFileSync(join(src, "index.html"), "utf8").replace("<!--config-->", configTag)
-
-const page = (body: BodyInit, type: string) =>
-  new Response(body, { headers: { "content-type": type, "cache-control": "no-store" } })
+/** The board, token, machine and projects, by the precedence in the header comment. */
+const resolve = (flags: { readonly boardUrl: Option.Option<string>; readonly tokenFromEnv: boolean }) =>
+  Effect.gen(function*() {
+    const fromEnv = (env.BOARD_URL && env.BOARD_TOKEN) || flags.tokenFromEnv
+    let base: Resolved
+    if (fromEnv) {
+      if (!env.BOARD_TOKEN) return yield* refuse("--token-from-env: BOARD_TOKEN is not set")
+      const url = Option.getOrUndefined(flags.boardUrl) ?? env.BOARD_URL
+      if (!url) return yield* refuse("--token-from-env needs --board-url or BOARD_URL")
+      base = { boardUrl: url, token: env.BOARD_TOKEN, machine: env.BOARD_MACHINE || "web", projects: [] }
+    } else base = yield* fromFile
+    const boardUrl = (Option.getOrUndefined(flags.boardUrl) ?? base.boardUrl).replace(/\/+$/, "")
+    if (!isUrl(boardUrl)) return yield* refuse("the board URL must be an http or https URL")
+    return {
+      ...base,
+      boardUrl,
+      machine: env.BOARD_MACHINE || base.machine,
+      projects: env.BOARD_PROJECTS !== undefined ? csv(env.BOARD_PROJECTS) : base.projects
+    } satisfies Resolved
+  })
 
 /** Request headers the proxy never forwards: hop-by-hop ones, and anything carrying credentials from the page. */
 const dropRequest = new Set([
@@ -126,61 +85,92 @@ const dropRequest = new Set([
 /** Response headers the proxy never passes back. */
 const dropResponse = new Set(["connection", "keep-alive", "transfer-encoding", "content-encoding", "content-length", "set-cookie"])
 
-const proxy = async (request: Request, url: URL): Promise<Response> => {
-  const target = settings.boardUrl + url.pathname.slice("/board".length) + url.search
-  const headers = new Headers()
-  request.headers.forEach((value, name) => {
-    if (!dropRequest.has(name.toLowerCase())) headers.set(name, value)
-  })
-  headers.set("authorization", `Bearer ${settings.token}`)
-  const hasBody = request.method !== "GET" && request.method !== "HEAD"
-  let upstream: Response
-  try {
-    upstream = await fetch(target, {
-      method: request.method,
-      headers,
-      body: hasBody ? request.body : null,
-      redirect: "manual",
-      signal: request.signal,
+/** The /board/* routes: every request goes to the board with the owner's token added; the upstream body streams back as it arrives, long polls included. */
+const proxyRoutes = (settings: Resolved) => {
+  const handler = Effect.gen(function*() {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    const client = yield* HttpClient.HttpClient
+    const url = new URL(request.url, "http://127.0.0.1")
+    const headers: Record<string, string> = {}
+    for (const [name, value] of Object.entries(request.headers)) if (!dropRequest.has(name.toLowerCase())) headers[name] = value
+    headers.authorization = `Bearer ${settings.token}`
+    const hasBody = request.method !== "GET" && request.method !== "HEAD"
+    const upstream = HttpClientRequest.make(request.method as HttpMethod.HttpMethod)(
+      settings.boardUrl + url.pathname.slice("/board".length) + url.search
+    ).pipe(
+      HttpClientRequest.setHeaders(headers),
       // Streams the request body instead of buffering it.
-      ...(hasBody ? { duplex: "half" } : {})
-    } as RequestInit)
-  } catch {
-    if (request.signal.aborted) return new Response(null, { status: 499 })
-    return Response.json({ error: "board unreachable" }, { status: 502 })
-  }
-  const back = new Headers()
-  upstream.headers.forEach((value, name) => {
-    if (!dropResponse.has(name.toLowerCase())) back.set(name, value)
-  })
-  back.set("cache-control", "no-store")
-  // The upstream body streams through as it arrives, long polls included.
-  return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: back })
+      hasBody ? HttpClientRequest.setBody(HttpBody.stream(request.stream)) : (self) => self
+    )
+    const response = yield* client.execute(upstream)
+    const back: Record<string, string> = {}
+    for (const [name, value] of Object.entries(response.headers)) if (!dropResponse.has(name.toLowerCase())) back[name] = value
+    back["cache-control"] = "no-store"
+    return HttpServerResponse.stream(response.stream, { status: response.status, headers: back })
+  }).pipe(Effect.catch(() => Effect.succeed(HttpServerResponse.jsonUnsafe({ error: "board unreachable" }, { status: 502 }))))
+  return Layer.mergeAll(HttpRouter.add("*", "/board", handler), HttpRouter.add("*", "/board/*", handler))
 }
 
-const server = Bun.serve({
-  port,
-  hostname: "127.0.0.1",
-  // Seconds a connection may sit idle; above the board's longest long poll (25 s).
-  idleTimeout: 120,
-  fetch: async (request) => {
-    const url = new URL(request.url)
-    if (url.pathname === "/board" || url.pathname.startsWith("/board/")) return proxy(request, url)
-    if (request.method !== "GET" && request.method !== "HEAD") return new Response("method not allowed", { status: 405 })
-    switch (url.pathname) {
-      case "/":
-      case "/index.html":
-        return page(indexHtml, "text/html; charset=utf-8")
-      case "/styles.css":
-        return page(Bun.file(join(src, "styles.css")), "text/css; charset=utf-8")
-      case "/main.js":
-        return page(Bun.file(join(out, "main.js")), "text/javascript; charset=utf-8")
-      case "/main.js.map":
-        return page(Bun.file(join(out, "main.js.map")), "application/json")
-      default:
-        return new Response("not found", { status: 404 })
-    }
-  }
-})
+/** The proxy's HTTP client. Redirects are the board's to answer, never followed here. */
+const upstreamClient = FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.RequestInit)({ redirect: "manual" })))
 
-console.log(`agent-board web: http://127.0.0.1:${server.port}/ (board ${settings.boardUrl})`)
+/** Anything but GET or HEAD outside /board is refused. */
+const refuseMethods = HttpRouter.addAll(
+  (["POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const).map((method) =>
+    HttpRouter.route(method, "/*", HttpServerResponse.text("method not allowed", { status: 405 }))
+  )
+)
+
+const serve = (flags: { readonly port: string; readonly boardUrl: Option.Option<string>; readonly tokenFromEnv: boolean }) =>
+  Effect.gen(function*() {
+    const settings = yield* resolve(flags)
+    const port = Number(flags.port)
+    if (!Number.isInteger(port) || port < 0 || port > 65535) return yield* refuse("--port must be a port number")
+
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    // Build the page once, into a temp directory removed when the server stops.
+    const src = path.join(dirname(fileURLToPath(import.meta.url)), "src")
+    const out = yield* fs.makeTempDirectoryScoped({ prefix: "agent-board-web-" })
+    const built = yield* Effect.promise(() =>
+      Bun.build({ entrypoints: [join(src, "main.ts")], outdir: out, target: "browser", naming: "main.js", sourcemap: "linked", minify: false })
+    )
+    if (!built.success) {
+      for (const log of built.logs) yield* Console.error(log)
+      return yield* refuse("build failed")
+    }
+    // The page's config: never the token. The directory served is the built one, so index.html and the stylesheet are put beside the bundle.
+    const pageConfig = { boardUrl: "/board", token: "proxy", machine: settings.machine, projects: settings.projects }
+    const configTag = `<script>window.__AGENT_BOARD__ = ${JSON.stringify(pageConfig).replace(/</g, "\\u003c")}</script>`
+    const indexHtml = (yield* fs.readFileString(path.join(src, "index.html"))).replace("<!--config-->", configTag)
+    yield* fs.writeFileString(path.join(out, "index.html"), indexHtml)
+    yield* fs.copyFile(path.join(src, "styles.css"), path.join(out, "styles.css"))
+
+    const statics = HttpStaticServer.layer({ root: out, cacheControl: "no-store", mimeTypes: { map: "application/json" } })
+    const announce = Layer.effectDiscard(Effect.gen(function*() {
+      const address = (yield* HttpServer.HttpServer).address
+      yield* Console.log(`agent-board web: http://127.0.0.1:${"port" in address ? address.port : port}/ (board ${settings.boardUrl})`)
+    }))
+    // Seconds a connection may sit idle; above the board's longest long poll (25 s).
+    const server = BunHttpServer.layer({ port, hostname: "127.0.0.1", idleTimeout: 120 })
+    const app = Layer.mergeAll(proxyRoutes(settings), statics, refuseMethods).pipe(
+      (routes) => HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }),
+      (served) => Layer.merge(served, announce),
+      Layer.provide(server)
+    )
+    return yield* Layer.launch(app)
+  }).pipe(Effect.scoped)
+
+const flags = {
+  port: Flag.String("port").pipe(Flag.withDefault("5173")),
+  boardUrl: Flag.String("board-url").pipe(Flag.optional),
+  tokenFromEnv: Flag.Boolean("token-from-env").pipe(Flag.withDefault(false))
+}
+
+const command = Command.make("serve", flags, serve)
+
+Command.runWith(command, { version: "0.0.0" })(Bun.argv.slice(2)).pipe(
+  Effect.catchTag("Refused", (e) => Console.error(`serve: ${e.message}`).pipe(Effect.andThen(Effect.sync(() => { process.exitCode = 1 })))),
+  Effect.provide(Layer.merge(BunServices.layer, upstreamClient)),
+  BunRuntime.runMain({ disableErrorReporting: true })
+)
