@@ -33,7 +33,7 @@ const noToken = (r: { stdout: string; stderr: string }) => {
 beforeAll(async () => {
   dir = tempDir("ab-refusals")
   env = cleanEnv({ XDG_CONFIG_HOME: join(dir, "cfg") })
-  expect((await runCli(["init", "--url", NOWHERE, "--token", TOKEN, "--machine", "m1", "--host", "headless"], { env, cwd: dir })).code).toBe(0)
+  expect((await runCli(["init", "--url", NOWHERE, "--token", TOKEN, "--machine", "m1"], { env, cwd: dir })).code).toBe(0)
 })
 
 describe("agent-board refusals", () => {
@@ -136,7 +136,7 @@ describe("who is calling, and errors as JSON", () => {
   })
 
   test("a malformed board URL is refused, naming the field", async () => {
-    const r = await runCli(["init", "--url", "http://%", "--token", TOKEN, "--host", "headless"], { env: cleanEnv({ XDG_CONFIG_HOME: tempDir("ab-url") }), cwd: dir })
+    const r = await runCli(["init", "--url", "http://%", "--token", TOKEN], { env: cleanEnv({ XDG_CONFIG_HOME: tempDir("ab-url") }), cwd: dir })
     expect(r.code).not.toBe(0)
     expect(r.stdout + r.stderr).toContain("--url")
     const cfg = tempDir("ab-badurl")
@@ -178,11 +178,11 @@ describe("who is calling, and errors as JSON", () => {
 
   test("init saves the lease and session limit; a lease outside 30-3600 seconds is refused", async () => {
     const cfg = tempDir("ab-lease")
-    const ok = await runCli(["init", "--url", NOWHERE, "--token", TOKEN, "--host", "headless", "--lease", "120", "--session-limit", "30"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
+    const ok = await runCli(["init", "--url", NOWHERE, "--token", TOKEN, "--lease", "120", "--session-limit", "30"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
     expect(ok.code).toBe(0)
     const saved = JSON.parse(readFileSync(join(cfg, "agent-board", "config.json"), "utf8"))
     expect([saved.lease, saved.sessionLimit]).toEqual([120, 30])
-    const bad = await runCli(["init", "--url", NOWHERE, "--token", TOKEN, "--host", "headless", "--lease", "5", "--force"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
+    const bad = await runCli(["init", "--url", NOWHERE, "--token", TOKEN, "--lease", "5", "--force"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
     expect(bad.code).not.toBe(0)
     expect(bad.stderr).toContain("lease")
   })

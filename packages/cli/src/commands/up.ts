@@ -20,7 +20,7 @@ import * as Rex from "@agent-board/host-rex"
 import { manual } from "../assets.ts"
 import { Refused, refused } from "../errors.ts"
 import { loadMachineAgents, rolePrompt, sessionAgent } from "../agentsConfig.ts"
-import { readSettings, type Settings } from "../settings.ts"
+import { detectHost, readSettings, type Settings } from "../settings.ts"
 import { asCaller } from "../who.ts"
 
 /** The runner's terminal in HQ. */
@@ -149,11 +149,11 @@ const upRex = Effect.fn(function*(settings: Settings) {
 export const up = Command.make(
   "up",
   {
-    host: Flag.Literals("host", ["herdr", "rex"] as const).pipe(Flag.withDescription("Where HQ opens; default the settings file's"), Flag.optional),
+    host: Flag.Literals("host", ["herdr", "rex"] as const).pipe(Flag.withDescription("Where HQ opens; default where agent-board runs (Rex, Herdr), else Rex"), Flag.optional),
   },
   Effect.fn(function*(o) {
     const settings = yield* readSettings()
-    const host = Option.getOrElse(o.host, () => settings.host)
+    const host = Option.getOrElse(o.host, () => detectHost())
     if (host === "rex") return yield* upRex(settings)
     if (host !== "herdr") {
       return yield* new Refused({ message: "the headless host has no HQ to open; run `agent-board runner`" })
@@ -181,7 +181,7 @@ export const up = Command.make(
       const started = yield* sh([
         "hc", "run", "--bg", "--json", "--no-parent", "--keep", "--no-notify",
         "--label", `herdr.space=${Herdr.hqSpace}`, "--label", "agent-board.role=runner",
-        "--name", runnerName, "--cwd", homedir(), "--", "agent-board", "runner",
+        "--name", runnerName, "--cwd", homedir(), "--", "agent-board", "runner", "--host", "herdr",
       ])
       if (started.exitCode !== 0) return yield* new Refused({ message: `could not start the runner: ${started.stdout.trim()}` })
       yield* Console.log(`runner: started (${runnerName})`)

@@ -72,7 +72,7 @@ test("config init and show, repeated init, init --force preserve local customiza
   try {
     expect((await cli(["config", "show", "--json"])).code).toBe(0)
     expect((await cli(["config", "init"])).code).toBe(0)
-    const initArgs = ["init", "--url", "https://example.com/api/board", "--token", token, "--host", "headless", "--machine", "m1", "--json"]
+    const initArgs = ["init", "--url", "https://example.com/api/board", "--token", token, "--machine", "m1", "--json"]
     expect((await cli(initArgs)).code).toBe(0)
     const raw = JSON.parse(readFileSync(path, "utf8"))
     raw.roles.lead.model = "opus"

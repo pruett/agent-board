@@ -78,6 +78,7 @@ export class World {
       HOME: join(this.dir, "home"),
       TMPDIR: this.dir,
       XDG_CONFIG_HOME: join(this.dir, "cfg"),
+      AGENT_BOARD_HOST: "headless",
     }
   }
 
@@ -88,7 +89,6 @@ export class World {
       "--url", this.board.url,
       "--token", this.board.token,
       "--machine", "m1",
-      "--host", "headless",
       "--roles", o.roles ?? "orchestrator,lead,implementer,reviewer",
       "--agent", `${BUN} --no-env-file ${AGENT}`,
       "--log-dir", join(this.dir, "logs"),

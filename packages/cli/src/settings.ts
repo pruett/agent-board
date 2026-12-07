@@ -35,9 +35,25 @@ export const Token = Schema.String.check(
 /** A token in the config file: a string there, Redacted once decoded, so it never prints. */
 export const RedactedToken = Schema.RedactedFromValue(Token)
 
-/** Which host the runner starts sessions in. */
+/** Which host the runner starts sessions in. Never stored: see `detectHost`. */
 export const HostName = Schema.Literals(["herdr", "rex", "headless"])
 export type HostName = typeof HostName.Type
+
+/**
+ * The host for this process, from where agent-board is running: `AGENT_BOARD_HOST` when set (for
+ * services and tests), Rex inside a Rex terminal, Herdr inside a Herdr one, else Rex. A `--host`
+ * flag wins over this.
+ */
+export const detectHost = (env: Readonly<Record<string, string | undefined>> = process.env): HostName => {
+  const named = env.AGENT_BOARD_HOST
+  if (named !== undefined && Schema.is(HostName)(named)) return named
+  if (env.REX_SERVER || env.REX_BLOCK) return "rex"
+  if (env.HC_TERMINAL_ID) return "herdr"
+  return "rex"
+}
+
+/** Keys older config files have that are no longer settings; dropped when the settings are written. */
+const retired: ReadonlyArray<string> = ["host"]
 
 const Command = Schema.Array(Schema.String).check(Schema.isMinLength(1, { message: "must name a program" }))
 
@@ -51,8 +67,6 @@ export const Settings = Schema.Struct({
   token: RedactedToken,
   /** The roles this machine's runner serves. (Older files call it `roles`, as a list.) */
   serve: Schema.Array(Role),
-  /** Which host sessions run in. */
-  host: HostName,
   /** How many sessions may run at once on this machine. */
   maxSessions: Schema.Int.check(Schema.isGreaterThan(0, { message: "must be at least 1" })),
   /** Where a project without `working_directory.<machine>` runs: `<defaultRoot>/<project>`. */
@@ -203,7 +217,7 @@ export const writeSettings = (
   Effect.gen(function*() {
     const path = yield* pathOr(at)
     const existing = yield* readRawConfig(path)
-    const others = Object.fromEntries(Object.entries(existing).filter(([key]) => !(key in Settings.fields)))
+    const others = Object.fromEntries(Object.entries(existing).filter(([key]) => !(key in Settings.fields) && !retired.includes(key)))
     const encoded = yield* Schema.encodeEffect(Settings)(settings).pipe(
       Effect.mapError((cause) => new Refused({ message: `could not write ${path}: ${describeIssue(cause)}` })),
     )

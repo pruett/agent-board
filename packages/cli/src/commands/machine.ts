@@ -16,6 +16,7 @@ import {
   BoardUrl,
   decodeSettings,
   expandHome,
+  detectHost,
   HostName,
   MachineName,
   hasSettings,
@@ -53,7 +54,6 @@ export const init = Command.make(
       Flag.optional,
     ),
     roles: list("roles", `Roles this machine's runner serves, comma separated; default ${agentRoles.join(",")}`),
-    host: Flag.Literals("host", HostName.literals).pipe(Flag.withDescription("Where sessions run; default herdr when hc is installed"), Flag.optional),
     max: Flag.Int("max").pipe(Flag.withDescription("Sessions at once on this machine"), Flag.withDefault(4)),
     root: Flag.String("root").pipe(
       Flag.withDescription("Where a project without a working directory runs"),
@@ -88,7 +88,6 @@ export const init = Command.make(
       machine: Option.getOrElse(o.machine, defaultMachine),
       token: o.token,
       serve: roles,
-      host: Option.getOrElse(o.host, () => (Bun.which("hc") ? "herdr" : "headless")),
       maxSessions: o.max,
       defaultRoot: paths.resolve(expandHome(o.root)),
       ...(Option.isSome(command) ? { commands: Object.fromEntries(agentRoles.map((r) => [r, command.value])) } : {}),
@@ -152,7 +151,10 @@ export const runner = Command.make(
   {
     roles: list("roles", "Roles to serve, comma separated; default the settings file's"),
     projects: list("projects", "Projects to serve, comma separated; default every project"),
-    host: Flag.Literals("host", HostName.literals).pipe(Flag.withDescription("Where sessions run; default the settings file's"), Flag.optional),
+    host: Flag.Literals("host", HostName.literals).pipe(
+      Flag.withDescription("Where sessions run; default where agent-board runs (Rex, Herdr), else Rex; AGENT_BOARD_HOST sets it too"),
+      Flag.optional,
+    ),
     max: Flag.Int("max").pipe(Flag.withDescription("Sessions at once; default the settings file's"), Flag.optional),
     sessionLimit: Flag.Finite("session-limit").pipe(
       Flag.withDescription("Minutes a session may run before it is stopped and its task failed; default the settings file's, else 120"),
@@ -191,7 +193,9 @@ export const runner = Command.make(
       boardUrl: settings.url,
       token,
     }
-    const host = hostLayer(Option.getOrElse(o.host, () => settings.host), settings)
+    const hostName = Option.getOrElse(o.host, () => detectHost())
+    yield* Effect.logInfo("sessions run in " + hostName)
+    const host = hostLayer(hostName, settings)
     const boardConfig = {
       url: settings.url,
       token: Redacted.value(settings.token),

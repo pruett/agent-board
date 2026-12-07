@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { Effect, type FileSystem, type Path, Redacted, Result } from "effect"
 import { type AgentsConfig, mergeLayers, resolveAgent } from "@agent-board/runner"
 import { loadAgents } from "../packages/cli/src/agentsConfig.ts"
-import { platformLayer, readSettings, writeSettings } from "../packages/cli/src/settings.ts"
+import { detectHost, platformLayer, readSettings, writeSettings } from "../packages/cli/src/settings.ts"
 
 /** Run a config effect with the Bun file system. */
 const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) =>
@@ -136,7 +136,7 @@ describe("config.json", () => {
     writeFileSync(path, text)
     return { dir, path }
   }
-  const good = { url: "https://example.com/api/board", machine: "m1", token, serve: ["lead"], host: "headless", maxSessions: 2, defaultRoot: "/tmp/w" }
+  const good = { url: "https://example.com/api/board", machine: "m1", token, serve: ["lead"], maxSessions: 2, defaultRoot: "/tmp/w" }
 
   test("comments are allowed; the token decodes as Redacted and never prints", async () => {
     const { dir, path } = file(`{
@@ -186,5 +186,15 @@ describe("config.json", () => {
     expect(written).toMatchObject({ token, machine: "m1", models: { mine: { harness: "claude" } } })
     expect(statSync(path).mode & 0o777).toBe(0o600)
     expect((await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))).file.models?.mine).toEqual({ harness: "claude" })
+  })
+})
+
+describe("host", () => {
+  test("comes from where agent-board runs, never from config: AGENT_BOARD_HOST, then Rex, then Herdr, else Rex", () => {
+    expect(detectHost({ AGENT_BOARD_HOST: "headless", REX_BLOCK: "b" })).toBe("headless")
+    expect(detectHost({ AGENT_BOARD_HOST: "nope", HC_TERMINAL_ID: "t" })).toBe("herdr")
+    expect(detectHost({ REX_SERVER: "unix:///x", HC_TERMINAL_ID: "t" })).toBe("rex")
+    expect(detectHost({ HC_TERMINAL_ID: "t" })).toBe("herdr")
+    expect(detectHost({})).toBe("rex")
   })
 })

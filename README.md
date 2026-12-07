@@ -134,7 +134,6 @@ agent-board init --url http://localhost:8788/api/board --token <BOARD_TOKEN> --m
 | `--machine` | the host name, lowercased | This machine's name, in setting keys and token names |
 | `--roles` | `orchestrator,lead,implementer,reviewer,researcher` | Roles this machine's runner serves |
 | `--token` | (required) | The board's token (`BOARD_TOKEN`), shared by every role |
-| `--host` | `herdr` when `hc` is on the PATH, else `headless` | Where sessions run: a Herdr tab you can watch, or `claude -p` in the background with its log under `~/.local/state/agent-board/sessions` |
 | `--max` | `4` | Sessions at once on this machine |
 | `--root` | `~/agent-board/work` | Where a session runs until its lead saves `working_directory.<machine>`: `<root>/<project>`, and `<root>/orchestrator` for the orchestrator |
 | `--agent` | `claude` | The agent command for every role, without the prompt (`config init` moves it into the agent settings) |
@@ -183,7 +182,9 @@ role's model and prompt, and keys. Each session reads it fresh, so an edit appli
 session without restarting the runner. `agent-board config init` adds the agent settings (the
 built-in defaults, your old `commands` moved in), writes `config.schema.json` for editor completion
 and the prompt files they point at; `agent-board config show` prints what each role would run.
-`init --force` replaces only the board settings and keeps the rest.
+`init --force` replaces only the board settings and keeps the rest. The host is never stored: the
+runner and `up` start sessions where agent-board itself runs (Rex inside Rex, Herdr inside Herdr,
+else Rex); `--host` or `AGENT_BOARD_HOST` picks another (`headless` for background `claude -p`).
 The file may hold `//` and `/* */` comments, but `init` and `config init` rewrite it as plain JSON and drop them.
 
 ```json
@@ -192,7 +193,6 @@ The file may hold `//` and `/* */` comments, but `init` and `config init` rewrit
   "url": "https://…/api/board",
   "machine": "mac-1",
   "serve": ["orchestrator", "lead", "implementer", "reviewer", "researcher"],
-  "host": "rex",
   "templateFile": "prompts/template.md",
   "harnesses": {
     "claude": { "command": ["claude", "--permission-mode", "auto"], "modelFlag": "--model" },
