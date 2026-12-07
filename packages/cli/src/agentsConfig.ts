@@ -1,41 +1,48 @@
 /**
- * The agents file on this machine: `~/.config/agent-board/agents.json`, beside the settings file.
- * It layers over the built-in one (`packages/cli/agents.json`, compiled into the binary): objects
- * merge key by key, arrays and values are replaced, `null` removes a key. See
+ * The agent settings in this machine's config file, `~/.config/agent-board/config.json`:
+ * `harnesses`, `models`, `roles`, `env`, `templateFile`, `defaultHarness`, beside the board settings.
+ * They layer over the built-in defaults (`packages/cli/config.defaults.json`, compiled into the
+ * binary): objects merge key by key, arrays and values are replaced, `null` removes a key. See
  * `@agent-board/runner`'s agents.ts for what each key means.
  *
- * The settings file's older `commands` (a command per role) still apply, under the agents file.
+ * The older `commands` (a command per role) still apply, under the file's own agent settings.
  * Read for every session, so an edit applies to the next one without restarting the runner.
  */
-import { existsSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path"
 import { Effect, Option, Result, Schema } from "effect"
 import { type Role, roles } from "@agent-board/protocol"
 import { type AgentsConfig, AgentsError, AgentsFile, mergeLayers, resolveAgent, type SessionAgent } from "@agent-board/runner"
-import builtInFile from "../agents.json" with { type: "json" }
+import builtInFile from "../config.defaults.json" with { type: "json" }
 import { builtInRole } from "./assets.ts"
 import { Refused } from "./errors.ts"
-import { expandHome, readSettingsIfAny, type Settings, settingsPath } from "./settings.ts"
+import { expandHome, readRawConfig, readSettingsIfAny, Settings, settingsPath } from "./settings.ts"
 
 type Env = Record<string, string | undefined>
 
 /** The roles that run as agents. */
 export const agentRoles = roles.filter((r): r is Exclude<Role, "owner"> => r !== "owner")
 
-/** The folder that holds config.json and agents.json. */
+/** The folder that holds config.json, its schema and the prompt files. */
 export const configDir = (env: Env = process.env): string => dirname(settingsPath(env))
-export const agentsPath = (env: Env = process.env): string => join(configDir(env), "agents.json")
-export const agentsSchemaPath = (env: Env = process.env): string => join(configDir(env), "agents.schema.json")
+export const configSchemaPath = (env: Env = process.env): string => join(configDir(env), "config.schema.json")
 
-/** The built-in agents file. */
+/** The built-in agent settings. */
 export const builtInAgents: unknown = builtInFile
 
-/** The agents file's JSON Schema (draft 2020-12), for editors. */
-export const agentsJsonSchema = (): unknown => {
-  const doc = Schema.toJsonSchemaDocument(AgentsFile)
+/** The config file's keys that are agent settings. */
+export const agentKeys: ReadonlyArray<string> = Object.keys(AgentsFile.fields).filter((k) => k !== "$schema")
+
+/** Only the agent settings of a config file. */
+export const agentPart = (raw: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(raw).filter(([key]) => agentKeys.includes(key)))
+
+/** The whole config file's JSON Schema (draft 2020-12), for editors. */
+export const configJsonSchema = (): unknown => {
+  const doc = Schema.toJsonSchemaDocument(Schema.Struct({ ...Settings.fields, ...AgentsFile.fields }))
   return {
     $schema: "https://json-schema.org/draft/2020-12/schema",
-    title: "agent-board agents.json",
+    title: "agent-board config.json",
     ...doc.schema,
     ...(Object.keys(doc.definitions).length === 0 ? {} : { $defs: doc.definitions }),
   }
@@ -59,17 +66,8 @@ export const loadAgents = (
 ): Effect.Effect<AgentsConfig, AgentsError> =>
   Effect.gen(function*() {
     const env = options.env ?? process.env
-    const path = agentsPath(env)
-    const own = existsSync(path)
-      ? yield* readText(path).pipe(
-        Effect.flatMap((text) =>
-          Effect.try({
-            try: () => JSON.parse(text) as unknown,
-            catch: (cause) => new AgentsError({ reason: `${path} is not JSON: ${String(cause)}` }),
-          })
-        ),
-      )
-      : {}
+    const path = settingsPath(env)
+    const own = agentPart(yield* readRawConfig(path).pipe(Effect.mapError((e) => new AgentsError({ reason: e.message }))))
     const merged = mergeLayers(builtInAgents, legacyLayer(options.settings), own)
     const decoded = Schema.decodeUnknownResult(AgentsFile)(merged)
     if (Result.isFailure(decoded)) {

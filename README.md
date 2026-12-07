@@ -121,8 +121,8 @@ task for one of its roles and starts a fresh agent session for it; everything a 
 **Build it** (from this repo): `bun run build:cli` writes `dist/agent-board`. Copy it onto the
 machine's PATH. While developing, `bun run agent-board <args>` runs it from source.
 
-**1. Set up the machine.** Writes `~/.config/agent-board/config.json` (`$XDG_CONFIG_HOME` if set;
-mode 600; refuses to replace one without `--force`):
+**1. Set up the machine.** Writes the board settings into `~/.config/agent-board/config.json`
+(`$XDG_CONFIG_HOME` if set; mode 600; refuses to replace them without `--force`):
 
 ```sh
 agent-board init --url http://localhost:8788/api/board --token <BOARD_TOKEN> --machine mac-1
@@ -137,7 +137,7 @@ agent-board init --url http://localhost:8788/api/board --token <BOARD_TOKEN> --m
 | `--host` | `herdr` when `hc` is on the PATH, else `headless` | Where sessions run: a Herdr tab you can watch, or `claude -p` in the background with its log under `~/.local/state/agent-board/sessions` |
 | `--max` | `4` | Sessions at once on this machine |
 | `--root` | `~/agent-board/work` | Where a session runs until its lead saves `working_directory.<machine>`: `<root>/<project>`, and `<root>/orchestrator` for the orchestrator |
-| `--agent` | `claude` | The agent command for every role, without the prompt (`config init` moves it into `agents.json`) |
+| `--agent` | `claude` | The agent command for every role, without the prompt (`config init` moves it into the agent settings) |
 | `--print-flag` | `-p` | Headless: the flag put before the prompt |
 | `--log-dir` | `~/.local/state/agent-board/sessions` | Headless: where session logs go |
 | `--check-every` | `15` | Seconds between checks on a running session |
@@ -177,15 +177,21 @@ waited on them, and drops it from `project list`. Within a minute each machine's
 what its host keeps open for it (Herdr: the standing lead and the project's space). `project new
 <name>` brings it back with its context.
 
-**Agents, models, prompts and keys: one file per machine.** `~/.config/agent-board/agents.json`
-holds every dynamic part of a session; each session reads it fresh, so an edit applies to the next
-session without restarting the runner. `agent-board config init` writes it (with the built-in
-defaults, your old `commands` moved in), its JSON Schema for editor completion, and the prompt
-files it points at; `agent-board config show` prints what each role would run.
+**Everything a machine customizes: one file.** `~/.config/agent-board/config.json` holds the board
+settings `init` writes and, beside them, every dynamic part of a session: harnesses, models, each
+role's model and prompt, and keys. Each session reads it fresh, so an edit applies to the next
+session without restarting the runner. `agent-board config init` adds the agent settings (the
+built-in defaults, your old `commands` moved in), writes `config.schema.json` for editor completion
+and the prompt files they point at; `agent-board config show` prints what each role would run.
+`init --force` replaces only the board settings and keeps the rest.
 
 ```json
 {
-  "$schema": "./agents.schema.json",
+  "$schema": "./config.schema.json",
+  "url": "https://…/api/board",
+  "machine": "mac-1",
+  "serve": ["orchestrator", "lead", "implementer", "reviewer", "researcher"],
+  "host": "rex",
   "templateFile": "prompts/template.md",
   "harnesses": {
     "claude": { "command": ["claude", "--permission-mode", "auto"], "modelFlag": "--model" },
@@ -211,7 +217,8 @@ files it points at; `agent-board config show` prints what each role would run.
 | `env` | Variables every session gets. A value `"$NAME"` is read from the runner's environment: it reaches the session, shows as `[hidden]` in the prompt and is cut out of logs |
 | `templateFile`, `defaultHarness` | The prompt template (`{{role}}`, `{{env}}`, `{{commands}}`, `{{role_prompt}}`, `{{notes}}`, `{{task}}`, `{{manual}}`); the harness a role uses when nothing names one (`claude`) |
 
-The file layers over the built-in one (`packages/cli/agents.json`): objects merge key by key,
+`serve` lists the roles this machine's runner serves (older files call it `roles`, as a list, and
+still work). The agent settings layer over the built-in defaults (`packages/cli/config.defaults.json`): objects merge key by key,
 arrays and values are replaced, `null` removes a key. Roles themselves are fixed by the protocol
 (who may assign, ask and answer whom); everything about how each one runs is here.
 `agent-board prompt show <role> [--task <id>]` prints the command and prompt a session would get.

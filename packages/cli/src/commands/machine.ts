@@ -20,6 +20,8 @@ import {
   expandHome,
   HostName,
   MachineName,
+  hasSettings,
+  readRawConfig,
   readSettings,
   type Settings,
   settingsPath,
@@ -68,12 +70,12 @@ export const init = Command.make(
       Flag.withDescription("Minutes a session may run before it is stopped and its task failed, default 120"),
       Flag.optional,
     ),
-    force: Flag.Boolean("force").pipe(Flag.withDescription("Replace an existing settings file"), Flag.withDefault(false)),
+    force: Flag.Boolean("force").pipe(Flag.withDescription("Replace the board settings in an existing config file"), Flag.withDefault(false)),
     json,
   },
   Effect.fn(function*(o) {
     const path = settingsPath()
-    if (existsSync(path) && !o.force) {
+    if (hasSettings(yield* readRawConfig(path)) && !o.force) {
       return yield* new Refused({ message: `${path} exists; pass --force to replace it` })
     }
     const roles = Option.isSome(o.roles) ? yield* decodeRoles(o.roles.value) : agentRoles
@@ -86,7 +88,7 @@ export const init = Command.make(
       url: o.url,
       machine: Option.getOrElse(o.machine, defaultMachine),
       token: o.token,
-      roles,
+      serve: roles,
       host: Option.getOrElse(o.host, () => (Bun.which("hc") ? "herdr" : "headless")),
       maxSessions: o.max,
       defaultRoot: resolve(expandHome(o.root)),
@@ -158,9 +160,9 @@ export const runner = Command.make(
   },
   Effect.fn(function*(o) {
     const settings = yield* readSettings()
-    const roles = Option.isSome(o.roles) ? yield* decodeRoles(o.roles.value) : settings.roles
+    const roles = Option.isSome(o.roles) ? yield* decodeRoles(o.roles.value) : settings.serve
     const served = roles.filter((r) => r !== "owner")
-    if (served.length === 0) return yield* new Usage({ message: "no roles to serve: give --roles or set roles in the settings file" })
+    if (served.length === 0) return yield* new Usage({ message: "no roles to serve: give --roles or set serve in the config file" })
     const projects = Option.match(o.projects, { onNone: () => [], onSome: split })
     const maxSessions = Option.getOrElse(o.max, () => settings.maxSessions)
     if (maxSessions < 1) return yield* new Usage({ message: "--max must be at least 1" })

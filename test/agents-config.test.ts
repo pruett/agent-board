@@ -1,4 +1,4 @@
-/** The agents file: harnesses, models, roles and env, layered over the built-in one. */
+/** The agent settings in config.json: harnesses, models, roles and env, layered over the built-in defaults. */
 import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -76,12 +76,12 @@ describe("loadAgents", () => {
     expect(loaded.file.models?.fable).toEqual({ harness: "claude", id: "claude-fable-5-2" })
   })
 
-  test("the machine's file layers over the built-in one and reads its prompt and template files", async () => {
+  test("the machine's config layers over the built-in defaults and reads its prompt and template files", async () => {
     const dir = home()
     const cfg = join(dir, "agent-board")
     writeFileSync(join(cfg, "prompts", "lead.md"), "Lead well.\n")
     writeFileSync(join(cfg, "prompts", "t.md"), "T {{task}}")
-    writeFileSync(join(cfg, "agents.json"), JSON.stringify({
+    writeFileSync(join(cfg, "config.json"), JSON.stringify({
       templateFile: "prompts/t.md",
       harnesses: { claude: { command: ["claude", "--verbose"] } },
       roles: { lead: { model: "opus", promptFile: "prompts/lead.md" } },
@@ -94,20 +94,30 @@ describe("loadAgents", () => {
     expect(Result.getOrThrow(resolveAgent(loaded, "lead")).command).toEqual(["claude", "--verbose", "--model", "claude-opus-5-5"])
   })
 
-  test("the settings file's old commands still apply, under the agents file", async () => {
+  test("the old commands still apply, under the config's own agent settings", async () => {
     const settings = { commands: { reviewer: ["codex"], lead: ["claude", "-x"] } } as never
     const dir = home()
-    writeFileSync(join(dir, "agent-board", "agents.json"), JSON.stringify({ roles: { lead: { command: ["mine"] } } }))
+    writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({ roles: { lead: { command: ["mine"] } } }))
     const loaded = await Effect.runPromise(loadAgents({ env: { XDG_CONFIG_HOME: dir }, settings }))
     expect(Result.getOrThrow(resolveAgent(loaded, "reviewer")).command).toEqual(["codex"])
     expect(Result.getOrThrow(resolveAgent(loaded, "lead")).command).toEqual(["mine"])
   })
 
+  test("board settings and an older roles list in the same file are not agent settings", async () => {
+    const dir = home()
+    writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({
+      url: "http://x/api/board", token: "t".repeat(40), roles: ["lead"], models: { mine: { harness: "claude", id: "m-1" } },
+    }))
+    const loaded = await Effect.runPromise(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+    expect(loaded.file.models?.mine).toEqual({ harness: "claude", id: "m-1" })
+    expect(loaded.file.roles).toEqual({})
+  })
+
   test("a bad value is an error naming the file", async () => {
     const dir = home()
-    writeFileSync(join(dir, "agent-board", "agents.json"), JSON.stringify({ harnesses: { claude: { command: [] } } }))
+    writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({ harnesses: { claude: { command: [] } } }))
     const failed = await Effect.runPromise(Effect.flip(loadAgents({ env: { XDG_CONFIG_HOME: dir } })))
-    expect(failed.reason).toContain("agents.json")
+    expect(failed.reason).toContain("config.json")
     expect(failed.reason).toContain("must name a program")
   })
 })

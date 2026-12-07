@@ -1,5 +1,5 @@
 /**
- * How each role's agent runs, as data: the agents file (`agents.json`). One place for the dynamic
+ * How each role's agent runs, as data: the agent settings in the machine's config file. One place for the dynamic
  * parts of a session that used to live in code or in scattered files:
  *
  * - `harnesses`: the agent programs and how to invoke them (`claude`, `codex`): the command, the
@@ -13,7 +13,7 @@
  * starts, so keys need not sit in the file; such values reach the session but are hidden in its
  * prompt and cut out of what the runner logs and posts.
  *
- * This module is pure: the CLI reads and layers the files (built-in, then the machine's), and
+ * This module is pure: the CLI reads and layers the settings (built-in, then the machine's), and
  * `resolveAgent` turns the result into one session's command and environment.
  */
 import { Data, Result, Schema } from "effect"
