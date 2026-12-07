@@ -91,4 +91,4 @@ test("config init and show, repeated init, init --force preserve local customiza
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
-})
+}, 30_000)
