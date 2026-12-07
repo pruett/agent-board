@@ -1,6 +1,6 @@
 /** The agent settings in config.json: harnesses, models, roles and env, layered over the built-in defaults. */
 import { describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, type FileSystem, Option, type Path, Redacted, Result } from "effect"
@@ -207,7 +207,6 @@ describe("config.json", () => {
       { ...good, maxSessions: 0 },
       { ...good, token: token.slice(0, 20) },
       { ...good, token: [token] },
-      { ...good, typesafeApiKey: 5, token },
     ]
     const messages = []
     for (const value of cases) {
@@ -218,7 +217,7 @@ describe("config.json", () => {
     messages.push((await run(Effect.flip(readSettings(path)))).message)
     expect(messages[0]).toContain(`["url"]`)
     expect(messages[2]).toContain("must be a token of at least 32 characters")
-    expect(messages[5]).toContain("is not JSON")
+    expect(messages[4]).toContain("is not JSON")
     for (const message of messages) {
       expect(message).not.toContain(token)
       expect(message).not.toContain(token.slice(0, 20))
@@ -244,5 +243,21 @@ describe("host", () => {
     expect(detectHost({ REX_SERVER: "unix:///x", HC_TERMINAL_ID: "t" })).toBe("rex")
     expect(detectHost({ HC_TERMINAL_ID: "t" })).toBe("herdr")
     expect(detectHost({})).toBe("rex")
+  })
+})
+
+describe("TypeSafe key", () => {
+  test("lives in env; an older file's typesafeApiKey reads as env.TYPESAFE_API_KEY and moves there on the next write", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ab-tskey-"))
+    mkdirSync(join(dir, "agent-board"), { recursive: true })
+    const path = join(dir, "agent-board", "config.json")
+    const token = "t".repeat(40)
+    writeFileSync(path, JSON.stringify({ url: "https://example.com/api/board", machine: "m1", token, serve: ["lead"], maxSessions: 1, defaultRoot: "/tmp/w", typesafeApiKey: "ts-key-123" }))
+    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+    expect(loaded.file.env?.TYPESAFE_API_KEY).toBe("ts-key-123")
+    await run(writeSettings(await run(readSettings(path)), path))
+    const written = JSON.parse(readFileSync(path, "utf8"))
+    expect(written.typesafeApiKey).toBeUndefined()
+    expect(written.env).toEqual({ TYPESAFE_API_KEY: "ts-key-123" })
   })
 })

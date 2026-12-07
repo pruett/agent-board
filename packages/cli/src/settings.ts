@@ -87,13 +87,6 @@ export const Settings = Schema.Struct({
   sessionLimit: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0, { message: "must be above 0" }))),
   /** Seconds between checks on a running session; 15 when absent. */
   checkEvery: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0, { message: "must be above 0" }))),
-  /**
-   * TypeSafe's API key, for Jev to propose each owner request's intent before the orchestrator reads
-   * it; `TYPESAFE_API_KEY` stands in when absent, and without either requests go in unproposed. Never printed.
-   */
-  typesafeApiKey: Schema.optionalKey(
-    Schema.RedactedFromValue(Schema.String.check(Schema.isMinLength(1, { message: "must not be empty" }))),
-  ),
   /** The headless host's options. */
   headless: Schema.optionalKey(Schema.Struct({
     printFlag: Schema.optionalKey(Schema.String),
@@ -121,9 +114,16 @@ export const describeIssue = (error: Schema.SchemaError): string => error.messag
 /** An older file's `roles` list is `serve`; `roles` is now the per-role agent settings. */
 const upgrade = (raw: unknown): unknown => {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw
-  const { roles, ...rest } = raw as Record<string, unknown>
-  if (!Array.isArray(roles)) return raw
-  return "serve" in rest ? rest : { ...rest, serve: roles }
+  const { roles, typesafeApiKey, ...rest } = raw as Record<string, unknown>
+  const out: Record<string, unknown> = Array.isArray(roles)
+    ? ("serve" in rest ? rest : { ...rest, serve: roles })
+    : roles === undefined ? rest : { ...rest, roles }
+  // An older file's `typesafeApiKey` is the key in `env`, where every key lives now.
+  if (typeof typesafeApiKey === "string" && typesafeApiKey !== "") {
+    const env = typeof out.env === "object" && out.env !== null && !Array.isArray(out.env) ? out.env as Record<string, unknown> : {}
+    if (!("TYPESAFE_API_KEY" in env)) out.env = { ...env, TYPESAFE_API_KEY: typesafeApiKey }
+  }
+  return out
 }
 
 /** Where the config file is: the given path, else the default. */
