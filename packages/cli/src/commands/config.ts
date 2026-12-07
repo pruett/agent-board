@@ -48,7 +48,7 @@ export const init = Command.make(
       })),
     }
     if (willWrite) {
-      const { commands: _moved, $schema: _old, ...board } = Object.fromEntries(
+      const { commands: _moved, $schema: _old, host: _retired, ...board } = Object.fromEntries(
         Object.entries(raw).filter(([key]) => !(key in agentPart(raw))),
       ) as Record<string, unknown>
       // The built-in texts stay under the machine's file (it overrides them in `prompt`); the
