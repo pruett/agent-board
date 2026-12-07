@@ -178,7 +178,7 @@ what its host keeps open for it (Herdr: the standing lead and the project's spac
 
 **Everything a machine customizes: one file.** `~/.config/agent-board/config.json` holds the board
 settings `init` writes and, beside them, every dynamic part of a session: harnesses, models, each
-role's model and prompt, and keys. Each session reads it fresh, so an edit applies to the next
+role's model and prompt, every text the prompt is made of, and keys. Each session reads it fresh, so an edit applies to the next
 session without restarting the runner. `agent-board config init` adds the agent settings (the
 built-in defaults, your old `commands` moved in), writes `config.schema.json` for editor completion
 and the prompt files they point at; `agent-board config show` prints what each role would run.
@@ -204,8 +204,9 @@ The file may hold `//` and `/* */` comments, but `init` and `config init` rewrit
   },
   "roles": {
     "orchestrator": { "model": "fable", "promptFile": "prompts/orchestrator.md" },
-    "reviewer": { "model": "codex", "args": ["--full-auto"] }
+    "reviewer": { "model": "codex", "args": ["--full-auto"], "prompt": ["Review the diff.", "Run the tests."] }
   },
+  "prompt": { "commands": { "done": "`agent-board done \"<result>\"`: what changed, where, how you checked it" } },
   "env": { "TYPESAFE_API_KEY": "$TYPESAFE_API_KEY" }
 }
 ```
@@ -214,9 +215,10 @@ The file may hold `//` and `/* */` comments, but `init` and `config init` rewrit
 |---|---|
 | `harnesses.<name>` | An agent program: `command`, the `modelFlag` before a model id (default `--model`), `printArgs` a headless run puts before the prompt (default `-p`), `env` |
 | `models.<name>` | A short model name: the `harness` that runs it and the `id` passed (none: the harness's default) |
-| `roles.<role>` | `model` (a `models` name or a raw id; wins over the board's `<role>.model`), `harness`, `command` (replaces the harness's), `args`, `env`, `promptFile` (wins over the board's role description) |
+| `roles.<role>` | `model` (a `models` name or a raw id; wins over the board's `<role>.model`), `harness`, `command` (replaces the harness's), `args`, `env`, `promptFile` or inline `prompt` (wins over the board's role description) |
 | `env` | Variables every session gets. A value `"$NAME"` is read from the runner's environment: it reaches the session, shows as `[hidden]` in the prompt and is cut out of logs |
-| `templateFile`, `defaultHarness` | The prompt template (`{{role}}`, `{{env}}`, `{{commands}}`, `{{role_prompt}}`, `{{notes}}`, `{{task}}`, `{{manual}}`); the harness a role uses when nothing names one (`claude`) |
+| `templateFile`, `defaultHarness` | The prompt template, a file (wins over `prompt.template`); the harness a role uses when nothing names one (`claude`) |
+| `prompt` | Every text a prompt is made of, built in from the defaults; override any one: `template` (`{{role}}`, `{{env}}`, `{{commands}}`, `{{role_prompt}}`, `{{notes}}`, `{{task}}`, `{{manual}}`), `idle` (the idle orchestrator's text), `commands.<verb>` (one line per verb), `reading`, `finishing` (`{{finishing_verbs}}`), `standing`, `notes`, `task.*` (the task section's headings and lines), `roles.<role>` (the built-in role prompts, below the board's description). A text is a string or an array of lines |
 
 `serve` lists the roles this machine's runner serves (older files call it `roles`, as a list, and
 still work). The agent settings layer over the built-in defaults (`packages/cli/config.defaults.json`): objects merge key by key,
