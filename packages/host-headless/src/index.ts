@@ -4,10 +4,11 @@
  * the exit code to the matching `.exit` file when the agent ends, so a restarted runner can still read it.
  */
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs"
-import { randomBytes } from "node:crypto"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Duration, Effect, Layer } from "effect"
+import { SecureRandom } from "effect/crypto"
+import { Hex } from "effect/encoding"
 import { Host, HostError, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
 
 export interface HeadlessConfig {
@@ -88,6 +89,13 @@ const writeExitCode = (exitFile: string, code: number) => {
   }
 }
 
+/** `bytes` random bytes from WebCrypto's `getRandomValues`, as hex. */
+const randomHex = (bytes: number) =>
+  SecureRandom.SecureRandom.use((random) => random.randomBytes(bytes)).pipe(
+    Effect.map(Hex.encode),
+    Effect.provide(SecureRandom.layerWebCrypto),
+  )
+
 /** Builds the headless Host from a config. */
 export const make = (config: HeadlessConfig = {}): Host["Service"] => {
   const printFlag = config.printFlag ?? defaults.printFlag
@@ -104,7 +112,8 @@ export const make = (config: HeadlessConfig = {}): Host["Service"] => {
     })()
     if (!isDir) return yield* fail("start", `working directory does not exist: ${spec.cwd}`)
     // Unique per session: two names that clean up to the same stem never share files.
-    const logPath = join(logDir, `${fileStem(spec.name)}-${randomBytes(4).toString("hex")}.log`)
+    const suffix = yield* randomHex(4)
+    const logPath = join(logDir, `${fileStem(spec.name)}-${suffix}.log`)
     const exitFile = exitFileFor(logPath)
     const argv = [...spec.command, ...(spec.printArgs ?? (printFlag === "" ? [] : [printFlag])), spec.prompt]
     const pid = yield* Effect.try({
@@ -114,6 +123,9 @@ export const make = (config: HeadlessConfig = {}): Host["Service"] => {
         const fd = openSync(logPath, "wx")
         try {
           // Its own process group (detached), so stop reaches every process it started and it outlives us.
+          // Bun.spawn, not effect/process: the agent's output goes straight to the log file's descriptor
+          // (ChildProcess offers only pipe, inherit, ignore or a Sink), and this Host layer is built
+          // without a ChildProcessSpawner (the runner and the tests provide none).
           const proc = Bun.spawn([shell, "-c", wrapper, "agent-board-session", exitFile, ...argv], {
             cwd: spec.cwd,
             env: { ...process.env, ...spec.env },
