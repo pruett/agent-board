@@ -184,6 +184,7 @@ session without restarting the runner. `agent-board config init` adds the agent 
 built-in defaults, your old `commands` moved in), writes `config.schema.json` for editor completion
 and the prompt files they point at; `agent-board config show` prints what each role would run.
 `init --force` replaces only the board settings and keeps the rest.
+The file may hold `//` and `/* */` comments, but `init` and `config init` rewrite it as plain JSON and drop them.
 
 ```json
 {

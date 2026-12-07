@@ -3,13 +3,15 @@
  * `~/.config/agent-board/`), mode 600. One file for everything a machine customizes: these settings
  * (the board's URL and token, this machine's name, what its runner serves) and, beside them, how
  * each role's agent runs (`harnesses`, `models`, `roles`, `env`; see agentsConfig.ts). Writing the
- * settings keeps every other key in the file. Decoded with Schema; a missing or malformed
- * value is an error naming the field, and no message ever carries a token.
+ * settings keeps every other key in the file. The file is JSONC: it may hold comments, which a
+ * rewrite drops. Decoded with Schema, not ConfigProvider: the file is one nested JSON value that
+ * also feeds the agents layers. A missing or malformed value is an error naming the field; the
+ * token and TypeSafe key decode as Redacted, so no message or log ever carries them.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
-import { Effect, Result, Schema } from "effect"
+import { BunServices } from "@effect/platform-bun"
+import { Effect, FileSystem, Layer, Path, Result, Schema } from "effect"
+import { Jsonc } from "effect/encoding"
 import { Role } from "@agent-board/protocol"
 import { Refused } from "./errors.ts"
 
@@ -30,6 +32,9 @@ export const Token = Schema.String.check(
   Schema.isMinLength(32, { message: "must be a token of at least 32 characters" }),
 )
 
+/** A token in the config file: a string there, Redacted once decoded, so it never prints. */
+export const RedactedToken = Schema.RedactedFromValue(Token)
+
 /** Which host the runner starts sessions in. */
 export const HostName = Schema.Literals(["herdr", "rex", "headless"])
 export type HostName = typeof HostName.Type
@@ -43,7 +48,7 @@ export const Settings = Schema.Struct({
   /** This machine's name. */
   machine: MachineName,
   /** The board's token, shared by every role; who speaks is the `ab.from` label. Never printed. */
-  token: Token,
+  token: RedactedToken,
   /** The roles this machine's runner serves. (Older files call it `roles`, as a list.) */
   serve: Schema.Array(Role),
   /** Which host sessions run in. */
@@ -72,7 +77,9 @@ export const Settings = Schema.Struct({
    * TypeSafe's API key, for Jev to propose each owner request's intent before the orchestrator reads
    * it; `TYPESAFE_API_KEY` stands in when absent, and without either requests go in unproposed. Never printed.
    */
-  typesafeApiKey: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1, { message: "must not be empty" }))),
+  typesafeApiKey: Schema.optionalKey(
+    Schema.RedactedFromValue(Schema.String.check(Schema.isMinLength(1, { message: "must not be empty" }))),
+  ),
   /** The headless host's options. */
   headless: Schema.optionalKey(Schema.Struct({
     printFlag: Schema.optionalKey(Schema.String),
@@ -81,25 +88,21 @@ export const Settings = Schema.Struct({
 })
 export type Settings = typeof Settings.Type
 
+/** The platform services the config functions need: the CLI's main provides them; tests use this. */
+export const platformLayer: Layer.Layer<FileSystem.FileSystem | Path.Path> = BunServices.layer
+
 /** Where the settings file lives. */
-export const settingsPath = (env: Record<string, string | undefined> = process.env): string =>
-  join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agent-board", "config.json")
+export const settingsPath = (env: Record<string, string | undefined> = process.env): Effect.Effect<string, never, Path.Path> =>
+  Effect.gen(function*() {
+    const path = yield* Path.Path
+    return path.join(env.XDG_CONFIG_HOME || path.join(homedir(), ".config"), "agent-board", "config.json")
+  })
 
 /** `~/x` as an absolute path. */
 export const expandHome = (path: string): string => (path === "~" || path.startsWith("~/") ? homedir() + path.slice(1) : path)
 
-/** A schema failure on one line, with every token value cut out. */
-export const describeIssue = (error: Schema.SchemaError, secrets: ReadonlyArray<string>): string =>
-  secrets
-    .flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)])
-    .filter((secret) => secret.length > 0)
-    .reduce((text, secret) => text.split(secret).join("[token]"), error.message.replace(/\n\s*/g, " "))
-
-/** The token string in an undecoded settings value, so no message can show it. */
-const tokenStrings = (raw: unknown): ReadonlyArray<string> => {
-  const token = typeof raw === "object" && raw !== null ? (raw as { token?: unknown }).token : undefined
-  return typeof token === "string" ? [token] : []
-}
+/** A schema failure on one line. Schema messages name the field, never the value. */
+export const describeIssue = (error: Schema.SchemaError): string => error.message.replace(/\n\s*/g, " ")
 
 /** An older file's `roles` list is `serve`; `roles` is now the per-role agent settings. */
 const upgrade = (raw: unknown): unknown => {
@@ -109,24 +112,43 @@ const upgrade = (raw: unknown): unknown => {
   return "serve" in rest ? rest : { ...rest, serve: roles }
 }
 
-/** The config file as JSON, with an older `roles` list moved to `serve`; `{}` when there is none. */
-export const readRawConfig = (path = settingsPath()): Effect.Effect<Record<string, unknown>, Refused> =>
-  Effect.try({
-    try: () => (existsSync(path) ? upgrade(JSON.parse(readFileSync(path, "utf8"))) as Record<string, unknown> : {}),
-    catch: () => new Refused({ message: `config file ${path} is not JSON` }),
+/** Where the config file is: the given path, else the default. */
+const pathOr = (path: string | undefined) => (path === undefined ? settingsPath() : Effect.succeed(path))
+
+/**
+ * The config file as JSON (comments allowed), with an older `roles` list moved to `serve`; `{}`
+ * when there is none.
+ */
+export const readRawConfig = (
+  at?: string,
+): Effect.Effect<Record<string, unknown>, Refused, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function*() {
+    const path = yield* pathOr(at)
+    const fs = yield* FileSystem.FileSystem
+    const notJson = new Refused({ message: `config file ${path} is not JSON` })
+    if (!(yield* fs.exists(path).pipe(Effect.mapError(() => notJson)))) return {}
+    const text = yield* fs.readFileString(path).pipe(Effect.mapError(() => notJson))
+    const parsed = Jsonc.parse(text)
+    if (Result.isFailure(parsed)) return yield* notJson
+    return upgrade(parsed.success) as Record<string, unknown>
   })
 
-/** Write the whole config file with mode 600, atomically. */
-export const writeRawConfig = (raw: Record<string, unknown>, path = settingsPath()): Effect.Effect<void, Refused> =>
-  Effect.try({
-    try: () => {
-      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-      const tmp = `${path}.${process.pid}.tmp`
-      writeFileSync(tmp, JSON.stringify(raw, null, 2) + "\n", { mode: 0o600 })
-      chmodSync(tmp, 0o600)
-      renameSync(tmp, path)
-    },
-    catch: (cause) => new Refused({ message: `could not write ${path}: ${cause instanceof Error ? cause.message : String(cause)}` }),
+/** Write the whole config file with mode 600, atomically. Comments in the old file are not kept. */
+export const writeRawConfig = (
+  raw: Record<string, unknown>,
+  at?: string,
+): Effect.Effect<void, Refused, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function*() {
+    const path = yield* pathOr(at)
+    const fs = yield* FileSystem.FileSystem
+    const paths = yield* Path.Path
+    const tmp = `${path}.${process.pid}.tmp`
+    yield* Effect.gen(function*() {
+      yield* fs.makeDirectory(paths.dirname(path), { recursive: true, mode: 0o700 })
+      yield* fs.writeFileString(tmp, JSON.stringify(raw, null, 2) + "\n", { mode: 0o600 })
+      yield* fs.chmod(tmp, 0o600)
+      yield* fs.rename(tmp, path)
+    }).pipe(Effect.mapError((cause) => new Refused({ message: `could not write ${path}: ${cause.message}` })))
   })
 
 /** Whether the config file has the machine's settings yet (`agent-board init` writes them). */
@@ -134,40 +156,50 @@ export const hasSettings = (raw: Record<string, unknown>): boolean => "url" in r
 
 /** Decode a settings value; the error names the field. */
 export const decodeSettings = (input: unknown, path: string): Effect.Effect<Settings, Refused> => {
-  const raw = upgrade(input)
-  const decoded = Schema.decodeUnknownResult(Settings)(raw)
+  const decoded = Schema.decodeUnknownResult(Settings)(upgrade(input))
   return Result.isSuccess(decoded)
     ? Effect.succeed(decoded.success)
-    : Effect.fail(new Refused({ message: `settings file ${path}: ${describeIssue(decoded.failure, tokenStrings(raw))}` }))
+    : Effect.fail(new Refused({ message: `settings file ${path}: ${describeIssue(decoded.failure)}` }))
 }
 
 /** The settings file, or a refusal saying how to make one. */
-export const readSettings = (path = settingsPath()): Effect.Effect<Settings, Refused> =>
+export const readSettings = (at?: string): Effect.Effect<Settings, Refused, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
-    if (!existsSync(path)) {
+    const path = yield* pathOr(at)
+    const fs = yield* FileSystem.FileSystem
+    if (!(yield* fs.exists(path).pipe(Effect.orElseSucceed(() => false)))) {
       return yield* new Refused({ message: `no settings file at ${path}; run agent-board init` })
     }
     // The file holds the token: make it private again if something loosened it.
-    yield* Effect.sync(() => {
-      if ((statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600)
-    })
+    yield* fs.stat(path).pipe(
+      Effect.flatMap((info) => ((info.mode & 0o077) !== 0 ? fs.chmod(path, 0o600) : Effect.void)),
+      Effect.mapError((cause) => new Refused({ message: `could not read ${path}: ${cause.message}` })),
+    )
     const raw = yield* readRawConfig(path)
     if (!hasSettings(raw)) return yield* new Refused({ message: `${path} has no board settings yet; run agent-board init` })
     return yield* decodeSettings(raw, path)
   })
 
 /** The settings, if the config file has them. */
-export const readSettingsIfAny = (path = settingsPath()): Effect.Effect<Settings | undefined, Refused> =>
-  readRawConfig(path).pipe(Effect.flatMap((raw) => (hasSettings(raw) ? readSettings(path) : Effect.succeed(undefined))))
+export const readSettingsIfAny = (
+  at?: string,
+): Effect.Effect<Settings | undefined, Refused, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function*() {
+    const path = yield* pathOr(at)
+    return hasSettings(yield* readRawConfig(path)) ? yield* readSettings(path) : undefined
+  })
 
 /** Write the settings into the config file, mode 600, keeping its other keys (the agent settings). */
-export const writeSettings = (settings: Settings, path = settingsPath()): Effect.Effect<void, Refused> =>
+export const writeSettings = (
+  settings: Settings,
+  at?: string,
+): Effect.Effect<void, Refused, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
+    const path = yield* pathOr(at)
     const existing = yield* readRawConfig(path)
     const others = Object.fromEntries(Object.entries(existing).filter(([key]) => !(key in Settings.fields)))
-    const encoded = yield* Effect.try({
-      try: () => Schema.encodeSync(Settings)(settings),
-      catch: (cause) => new Refused({ message: `could not write ${path}: ${String(cause)}` }),
-    })
+    const encoded = yield* Schema.encodeEffect(Settings)(settings).pipe(
+      Effect.mapError((cause) => new Refused({ message: `could not write ${path}: ${describeIssue(cause)}` })),
+    )
     yield* writeRawConfig({ ...encoded, ...others }, path)
   })

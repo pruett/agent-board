@@ -4,11 +4,14 @@
  * reach the board: its URL and token. Outside a session the caller is the owner, with the board,
  * machine and token from the settings file. Every role shares the one token.
  *
+ * The session's variables are read through a ConfigProvider over the environment, which counts an
+ * empty variable as missing.
+ *
  * The token never travels in the environment: a shell profile that sets Board's own BOARD_URL and
  * BOARD_TOKEN (for `vb`) would replace it inside an agent's shell, and a session's command line,
  * which hosts and `ps` print, would carry it.
  */
-import { Effect, Layer, Option, Result, Schema } from "effect"
+import { Config, ConfigProvider, Effect, FileSystem, Layer, Option, Path, Redacted, Schema } from "effect"
 import {
   type BoardConfig,
   type Caller,
@@ -48,30 +51,28 @@ export const inSession = (env: Record<string, string | undefined> = process.env)
   env.AGENT_BOARD_ROLE !== undefined || env.AGENT_BOARD_TASK !== undefined || env.AGENT_BOARD_PROJECT !== undefined
 
 /** Read who is calling from the environment, else the settings file. */
-export const whoIsCalling = (env: Record<string, string | undefined> = process.env): Effect.Effect<Who, Refused> =>
+export const whoIsCalling = (
+  env: Record<string, string | undefined> = process.env,
+): Effect.Effect<Who, Refused, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
     if (inSession(env)) {
       // Empty counts as missing, except that an empty AGENT_BOARD_PROJECT or AGENT_BOARD_TASK means none.
-      const picked = Object.fromEntries(
-        ["AGENT_BOARD_ROLE", "AGENT_BOARD_MACHINE", "AGENT_BOARD_PROJECT", "AGENT_BOARD_TASK"].flatMap((k) =>
-          env[k] === undefined || env[k] === "" ? [] : [[k, env[k]]]
-        ),
-      )
-      if (picked.AGENT_BOARD_ROLE === undefined) {
+      if (env.AGENT_BOARD_ROLE === undefined || env.AGENT_BOARD_ROLE === "") {
         return yield* new Refused({
           message:
             "session environment: AGENT_BOARD_ROLE is missing or empty, but AGENT_BOARD_TASK or AGENT_BOARD_PROJECT is set; a session must say its role",
         })
       }
-      const decoded = Schema.decodeUnknownResult(SessionEnv)(picked)
-      if (Result.isFailure(decoded)) {
-        return yield* new Refused({ message: `session environment: ${describeIssue(decoded.failure, [])}` })
-      }
-      const s = decoded.success
-      const path = settingsPath(env)
-      const settings = yield* readSettings(path)
+      const s = yield* Config.schema(SessionEnv).parse(ConfigProvider.fromEnvRecord(env)).pipe(
+        Effect.mapError((e) =>
+          new Refused({
+            message: `session environment: ${Schema.isSchemaError(e.cause) ? describeIssue(e.cause) : e.cause.message}`,
+          })
+        ),
+      )
+      const settings = yield* readSettings(yield* settingsPath(env))
       return {
-        board: { url: settings.url, token: settings.token },
+        board: { url: settings.url, token: Redacted.value(settings.token) },
         caller: {
           role: s.AGENT_BOARD_ROLE,
           machine: s.AGENT_BOARD_MACHINE,
@@ -81,10 +82,9 @@ export const whoIsCalling = (env: Record<string, string | undefined> = process.e
         settings: Option.none(),
       }
     }
-    const path = settingsPath(env)
-    const settings = yield* readSettings(path)
+    const settings = yield* readSettings(yield* settingsPath(env))
     return {
-      board: { url: settings.url, token: settings.token },
+      board: { url: settings.url, token: Redacted.value(settings.token) },
       caller: { role: "owner", machine: settings.machine, project: Option.none(), task: Option.none() },
       settings: Option.some(settings),
     }
@@ -101,11 +101,11 @@ export type Protocol = Talk | Read | Entries | Claims | Caller
 export const asCaller = <A, E, R>(
   f: (who: Who) => Effect.Effect<A, E, R>,
   options: { readonly task?: Option.Option<TaskId> } = {},
-): Effect.Effect<A, E | Refused, Exclude<R, Protocol>> =>
+): Effect.Effect<A, E | Refused, Exclude<R, Protocol> | FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
     const found = yield* whoIsCalling()
     const task = options.task ?? Option.none()
     const who: Who = Option.isSome(task) ? { ...found, caller: { ...found.caller, task } } : found
     const layer: Layer.Layer<Protocol> = protocolLayer(who.board, who.caller)
     return yield* f(who).pipe(Effect.provide(layer))
-  }) as Effect.Effect<A, E | Refused, Exclude<R, Protocol>>
+  }) as Effect.Effect<A, E | Refused, Exclude<R, Protocol> | FileSystem.FileSystem | Path.Path>

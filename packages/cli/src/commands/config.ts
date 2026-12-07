@@ -3,9 +3,7 @@
  * file, and writes its JSON Schema and the prompt files it points at; `config show` prints what
  * each role would run.
  */
-import { existsSync, mkdirSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
-import { Console, Effect, Option, Result } from "effect"
+import { Console, Effect, FileSystem, Option, Path, Result } from "effect"
 import { Command, Flag } from "effect/cli"
 import { defaultTemplate, mergeLayers, resolveAgent } from "@agent-board/runner"
 import { builtInRole } from "../assets.ts"
@@ -14,23 +12,25 @@ import { Refused } from "../errors.ts"
 import { json, printJson } from "../io.ts"
 import { readRawConfig, readSettingsIfAny, settingsPath, writeRawConfig } from "../settings.ts"
 
+/** Write a file unless it exists (or `force`); whether it wrote. */
 const write = (path: string, text: string, force: boolean) =>
-  Effect.try({
-    try: () => {
-      if (existsSync(path) && !force) return false
-      mkdirSync(dirname(path), { recursive: true })
-      writeFileSync(path, text)
-      return true
-    },
-    catch: (cause) => new Refused({ message: `could not write ${path}: ${String(cause)}` }),
-  })
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const paths = yield* Path.Path
+    if (!force && (yield* fs.exists(path))) return false
+    yield* fs.makeDirectory(paths.dirname(path), { recursive: true })
+    yield* fs.writeFileString(path, text)
+    return true
+  }).pipe(Effect.mapError((cause) => new Refused({ message: `could not write ${path}: ${cause.message}` })))
 
 export const init = Command.make(
   "init",
   { force: Flag.Boolean("force").pipe(Flag.withDescription("Replace files that exist"), Flag.withDefault(false)) },
   Effect.fn(function*({ force }) {
     const settings = yield* readSettingsIfAny()
-    const path = settingsPath()
+    const path = yield* settingsPath()
+    const paths = yield* Path.Path
+    const dir = yield* configDir()
     const raw = yield* readRawConfig(path)
     const willWrite = force || Object.keys(agentPart(raw)).length === 0
     // The older `commands` move into the agent settings: one shared command becomes the claude
@@ -58,10 +58,10 @@ export const init = Command.make(
       yield* Console.log(`kept  agent settings in ${path}`)
     }
     const files: Array<[string, string, boolean]> = [
-      [configSchemaPath(), JSON.stringify(configJsonSchema(), null, 2) + "\n", true],
-      [join(configDir(), "prompts", "template.md"), defaultTemplate, force],
+      [yield* configSchemaPath(), JSON.stringify(configJsonSchema(), null, 2) + "\n", true],
+      [paths.join(dir, "prompts", "template.md"), defaultTemplate, force],
       ...agentRoles.map((r): [string, string, boolean] => [
-        join(configDir(), "prompts", `${r}.md`),
+        paths.join(dir, "prompts", `${r}.md`),
         (builtInRole(r) ?? "").trim() + "\n",
         force,
       ]),
@@ -94,7 +94,7 @@ export const show = Command.make(
           prompt: agents.file.roles?.[role]?.promptFile ?? "board or built-in",
         }
     })
-    const path = settingsPath()
+    const path = yield* settingsPath()
     const own = Object.keys(agentPart(yield* readRawConfig(path))).length > 0
     if (o.json) return yield* printJson({ path, customized: own, roles: rows })
     yield* Console.log(`# ${path}${own ? "" : " (no agent settings: built-in defaults; run agent-board config init)"}`)

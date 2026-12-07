@@ -8,9 +8,7 @@
  * The older `commands` (a command per role) still apply, under the file's own agent settings.
  * Read for every session, so an edit applies to the next one without restarting the runner.
  */
-import { readFileSync } from "node:fs"
-import { dirname, isAbsolute, join } from "node:path"
-import { Effect, Option, Result, Schema } from "effect"
+import { Effect, FileSystem, Option, Path, Result, Schema } from "effect"
 import { type Role, roles } from "@agent-board/protocol"
 import { type AgentsConfig, AgentsError, AgentsFile, mergeLayers, resolveAgent, type SessionAgent } from "@agent-board/runner"
 import builtInFile from "../config.defaults.json" with { type: "json" }
@@ -24,8 +22,18 @@ type Env = Record<string, string | undefined>
 export const agentRoles = roles.filter((r): r is Exclude<Role, "owner"> => r !== "owner")
 
 /** The folder that holds config.json, its schema and the prompt files. */
-export const configDir = (env: Env = process.env): string => dirname(settingsPath(env))
-export const configSchemaPath = (env: Env = process.env): string => join(configDir(env), "config.schema.json")
+export const configDir = (env: Env = process.env): Effect.Effect<string, never, Path.Path> =>
+  Effect.gen(function*() {
+    const path = yield* Path.Path
+    return path.dirname(yield* settingsPath(env))
+  })
+
+/** Where config init writes the config file's JSON Schema, beside it. */
+export const configSchemaPath = (env: Env = process.env): Effect.Effect<string, never, Path.Path> =>
+  Effect.gen(function*() {
+    const path = yield* Path.Path
+    return path.join(yield* configDir(env), "config.schema.json")
+  })
 
 /** The built-in agent settings. */
 export const builtInAgents: unknown = builtInFile
@@ -55,18 +63,18 @@ const legacyLayer = (settings: Settings | undefined): unknown =>
     : { roles: Object.fromEntries(Object.entries(settings.commands).map(([role, command]) => [role, { command }])) }
 
 const readText = (path: string) =>
-  Effect.try({
-    try: () => readFileSync(path, "utf8"),
-    catch: (cause) => new AgentsError({ reason: `could not read ${path}: ${String(cause)}` }),
-  })
+  FileSystem.FileSystem.use((fs) => fs.readFileString(path)).pipe(
+    Effect.mapError((cause) => new AgentsError({ reason: `could not read ${path}: ${cause.message}` })),
+  )
 
 /** The built-in, legacy and machine layers, merged and decoded, with prompt and template files read. */
 export const loadAgents = (
   options: { readonly env?: Env; readonly settings?: Settings | undefined } = {},
-): Effect.Effect<AgentsConfig, AgentsError> =>
+): Effect.Effect<AgentsConfig, AgentsError, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
     const env = options.env ?? process.env
-    const path = settingsPath(env)
+    const paths = yield* Path.Path
+    const path = yield* settingsPath(env)
     const own = agentPart(yield* readRawConfig(path).pipe(Effect.mapError((e) => new AgentsError({ reason: e.message }))))
     const merged = mergeLayers(builtInAgents, legacyLayer(options.settings), own)
     const decoded = Schema.decodeUnknownResult(AgentsFile)(merged)
@@ -76,7 +84,7 @@ export const loadAgents = (
     const file = decoded.success
     const where = (ref: string) => {
       const p = expandHome(ref)
-      return isAbsolute(p) ? p : join(dirname(path), p)
+      return paths.isAbsolute(p) ? p : paths.join(paths.dirname(path), p)
     }
     const prompts: Partial<Record<Role, string>> = {}
     for (const role of agentRoles) {
@@ -88,8 +96,9 @@ export const loadAgents = (
   })
 
 /** The agents config with this machine's settings file, as a refusal on failure. */
-export const loadMachineAgents = (env: Env = process.env): Effect.Effect<AgentsConfig, Refused> =>
-  readSettingsIfAny(settingsPath(env)).pipe(
+export const loadMachineAgents = (env: Env = process.env): Effect.Effect<AgentsConfig, Refused, FileSystem.FileSystem | Path.Path> =>
+  settingsPath(env).pipe(
+    Effect.flatMap(readSettingsIfAny),
     Effect.flatMap((settings) => loadAgents({ env, settings })),
     Effect.mapError((e) => (e._tag === "Refused" ? e : new Refused({ message: e.reason }))),
   )

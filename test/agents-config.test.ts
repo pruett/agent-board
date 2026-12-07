@@ -1,11 +1,16 @@
 /** The agent settings in config.json: harnesses, models, roles and env, layered over the built-in defaults. */
 import { describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect, Result } from "effect"
+import { Effect, type FileSystem, type Path, Redacted, Result } from "effect"
 import { type AgentsConfig, mergeLayers, resolveAgent } from "@agent-board/runner"
 import { loadAgents } from "../packages/cli/src/agentsConfig.ts"
+import { platformLayer, readSettings, writeSettings } from "../packages/cli/src/settings.ts"
+
+/** Run a config effect with the Bun file system. */
+const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) =>
+  Effect.runPromise(effect.pipe(Effect.provide(platformLayer)))
 
 const config = (file: AgentsConfig["file"], prompts: AgentsConfig["prompts"] = {}): AgentsConfig => ({ file, prompts })
 
@@ -71,7 +76,7 @@ describe("loadAgents", () => {
   }
 
   test("no file: the built-in harnesses and models", async () => {
-    const loaded = await Effect.runPromise(loadAgents({ env: { XDG_CONFIG_HOME: home() } }))
+    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: home() } }))
     expect(Object.keys(loaded.file.harnesses ?? {})).toEqual(["claude", "codex"])
     expect(loaded.file.models?.fable).toEqual({ harness: "claude", id: "claude-fable-5-2" })
   })
@@ -86,7 +91,7 @@ describe("loadAgents", () => {
       harnesses: { claude: { command: ["claude", "--verbose"] } },
       roles: { lead: { model: "opus", promptFile: "prompts/lead.md" } },
     }))
-    const loaded = await Effect.runPromise(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
     expect(loaded.file.harnesses?.claude).toEqual({ command: ["claude", "--verbose"], modelFlag: "--model" })
     expect(loaded.file.harnesses?.codex).toBeDefined()
     expect(loaded.prompts).toEqual({ lead: "Lead well.\n" })
@@ -98,7 +103,7 @@ describe("loadAgents", () => {
     const settings = { commands: { reviewer: ["codex"], lead: ["claude", "-x"] } } as never
     const dir = home()
     writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({ roles: { lead: { command: ["mine"] } } }))
-    const loaded = await Effect.runPromise(loadAgents({ env: { XDG_CONFIG_HOME: dir }, settings }))
+    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir }, settings }))
     expect(Result.getOrThrow(resolveAgent(loaded, "reviewer")).command).toEqual(["codex"])
     expect(Result.getOrThrow(resolveAgent(loaded, "lead")).command).toEqual(["mine"])
   })
@@ -108,7 +113,7 @@ describe("loadAgents", () => {
     writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({
       url: "http://x/api/board", token: "t".repeat(40), roles: ["lead"], models: { mine: { harness: "claude", id: "m-1" } },
     }))
-    const loaded = await Effect.runPromise(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
     expect(loaded.file.models?.mine).toEqual({ harness: "claude", id: "m-1" })
     expect(loaded.file.roles).toEqual({})
   })
@@ -116,8 +121,70 @@ describe("loadAgents", () => {
   test("a bad value is an error naming the file", async () => {
     const dir = home()
     writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({ harnesses: { claude: { command: [] } } }))
-    const failed = await Effect.runPromise(Effect.flip(loadAgents({ env: { XDG_CONFIG_HOME: dir } })))
+    const failed = await run(Effect.flip(loadAgents({ env: { XDG_CONFIG_HOME: dir } })))
     expect(failed.reason).toContain("config.json")
     expect(failed.reason).toContain("must name a program")
+  })
+})
+
+describe("config.json", () => {
+  const token = "s3cr3t-".repeat(6)
+  const file = (text: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "ab-config-"))
+    mkdirSync(join(dir, "agent-board"), { recursive: true })
+    const path = join(dir, "agent-board", "config.json")
+    writeFileSync(path, text)
+    return { dir, path }
+  }
+  const good = { url: "https://example.com/api/board", machine: "m1", token, serve: ["lead"], host: "headless", maxSessions: 2, defaultRoot: "/tmp/w" }
+
+  test("comments are allowed; the token decodes as Redacted and never prints", async () => {
+    const { dir, path } = file(`{
+  // the board
+  "url": "https://example.com/api/board", /* this machine */ "machine": "m1",
+  "token": "${token}",
+  "serve": ["lead"], "host": "headless", "maxSessions": 2, "defaultRoot": "/tmp/w",
+  "models": { "mine": { "harness": "claude", "id": "m-1" } } // an agent setting
+}`)
+    const settings = await run(readSettings(path))
+    expect(Redacted.value(settings.token)).toBe(token)
+    expect(`${settings.token} ${JSON.stringify(settings)}`).not.toContain(token)
+    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+    expect(loaded.file.models?.mine).toEqual({ harness: "claude", id: "m-1" })
+  })
+
+  test("a bad config's error names the field and never carries the token", async () => {
+    const cases = [
+      { ...good, url: "not a url" },
+      { ...good, maxSessions: 0 },
+      { ...good, token: token.slice(0, 20) },
+      { ...good, token: [token] },
+      { ...good, typesafeApiKey: 5, token },
+    ]
+    const messages = []
+    for (const value of cases) {
+      const { path } = file(JSON.stringify(value))
+      messages.push((await run(Effect.flip(readSettings(path)))).message)
+    }
+    const { path } = file(`{ "token": "${token}", "url": oops }`)
+    messages.push((await run(Effect.flip(readSettings(path)))).message)
+    expect(messages[0]).toContain(`["url"]`)
+    expect(messages[2]).toContain("must be a token of at least 32 characters")
+    expect(messages[5]).toContain("is not JSON")
+    for (const message of messages) {
+      expect(message).not.toContain(token)
+      expect(message).not.toContain(token.slice(0, 20))
+    }
+  })
+
+  test("writing the settings keeps the agent settings, writes the token as a string, mode 600", async () => {
+    const { dir, path } = file(`{ "models": { "mine": { "harness": "claude" } } // mine
+}`)
+    const settings = await run(readSettings(file(JSON.stringify(good)).path))
+    await run(writeSettings(settings, path))
+    const written = JSON.parse(await Bun.file(path).text())
+    expect(written).toMatchObject({ token, machine: "m1", models: { mine: { harness: "claude" } } })
+    expect(statSync(path).mode & 0o777).toBe(0o600)
+    expect((await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))).file.models?.mine).toEqual({ harness: "claude" })
   })
 })

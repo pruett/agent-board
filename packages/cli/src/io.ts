@@ -1,6 +1,5 @@
 /** Shared pieces of every command: text in (inline, `--file`, or `-` for stdin), plain or JSON out. */
-import { readFileSync } from "node:fs"
-import { Console, Effect, Option, Schema } from "effect"
+import { Console, Effect, FileSystem, Option, Schema } from "effect"
 import { Argument, Flag } from "effect/cli"
 import { type Task, Task as TaskSchema, type TaskTree } from "@agent-board/protocol"
 import { Refused, Usage } from "./errors.ts"
@@ -23,16 +22,16 @@ export const resolveText = (
   name: string,
   inline: Option.Option<string>,
   path: Option.Option<string>,
-): Effect.Effect<string, Usage | Refused> =>
+): Effect.Effect<string, Usage | Refused, FileSystem.FileSystem> =>
   Effect.gen(function*() {
     if (Option.isSome(inline) && Option.isSome(path)) {
       return yield* new Usage({ message: `give the ${name} as an argument or with --file, not both` })
     }
     if (Option.isSome(path)) {
-      return yield* Effect.try({
-        try: () => readFileSync(path.value, "utf8"),
-        catch: () => new Refused({ message: `could not read ${path.value}` }),
-      })
+      const fs = yield* FileSystem.FileSystem
+      return yield* fs.readFileString(path.value).pipe(
+        Effect.mapError(() => new Refused({ message: `could not read ${path.value}` })),
+      )
     }
     if (Option.isNone(inline)) return yield* new Usage({ message: `missing ${name}: give it as an argument, with --file, or - for stdin` })
     if (inline.value === "-") {

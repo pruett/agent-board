@@ -1,8 +1,6 @@
 /** The machine: init (the settings file) and the runner. */
-import { existsSync, mkdirSync } from "node:fs"
 import { hostname } from "node:os"
-import { resolve, sep } from "node:path"
-import { Console, Duration, Effect, Layer, Logger, Option, Redacted, Schema, Semaphore } from "effect"
+import { Console, Duration, Effect, FileSystem, Layer, Logger, Option, Path, Redacted, Schema, Semaphore } from "effect"
 import { Command, Flag } from "effect/cli"
 import { Entries, protocolLayer, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
 import { Host, run as runRunner, Runner, type RunnerConfig, SessionSpec } from "@agent-board/runner"
@@ -74,14 +72,15 @@ export const init = Command.make(
     json,
   },
   Effect.fn(function*(o) {
-    const path = settingsPath()
+    const path = yield* settingsPath()
+    const paths = yield* Path.Path
     if (hasSettings(yield* readRawConfig(path)) && !o.force) {
       return yield* new Refused({ message: `${path} exists; pass --force to replace it` })
     }
     const roles = Option.isSome(o.roles) ? yield* decodeRoles(o.roles.value) : agentRoles
     const headless = {
       ...(Option.isSome(o.printFlag) ? { printFlag: o.printFlag.value } : {}),
-      ...(Option.isSome(o.logDir) ? { logDir: resolve(expandHome(o.logDir.value)) } : {}),
+      ...(Option.isSome(o.logDir) ? { logDir: paths.resolve(expandHome(o.logDir.value)) } : {}),
     }
     const command = Option.map(o.agent, (a) => a.split(/\s+/).filter((s) => s.length > 0))
     const raw = {
@@ -91,7 +90,7 @@ export const init = Command.make(
       serve: roles,
       host: Option.getOrElse(o.host, () => (Bun.which("hc") ? "herdr" : "headless")),
       maxSessions: o.max,
-      defaultRoot: resolve(expandHome(o.root)),
+      defaultRoot: paths.resolve(expandHome(o.root)),
       ...(Option.isSome(command) ? { commands: Object.fromEntries(agentRoles.map((r) => [r, command.value])) } : {}),
       ...(Option.isSome(o.checkEvery) ? { checkEvery: o.checkEvery.value } : {}),
       ...(Option.isSome(o.lease) ? { lease: o.lease.value } : {}),
@@ -115,27 +114,30 @@ const makingDefaultDirs = (defaultRoot: string) =>
     Host,
     Effect.gen(function*() {
       const host = yield* Host
-      const root = defaultRoot.replace(/\/+$/, "") + sep
+      const fs = yield* FileSystem.FileSystem
+      const paths = yield* Path.Path
+      const root = defaultRoot.replace(/\/+$/, "") + paths.sep
+      const exists = (dir: string) => fs.exists(dir).pipe(Effect.orElseSucceed(() => false))
       return Host.of({
         ...host,
         start: (spec) =>
           Effect.gen(function*() {
             let cwd = spec.cwd
-            if (!cwd.startsWith(root) && !existsSync(cwd)) {
+            if (!cwd.startsWith(root) && !(yield* exists(cwd))) {
               const fallback = root + (spec.project ?? "orchestrator")
               yield* Effect.logWarning("working directory is gone; using the default").pipe(
                 Effect.annotateLogs({ gone: cwd, using: fallback }),
               )
               cwd = fallback
             }
-            if (cwd.startsWith(root) && !existsSync(cwd)) mkdirSync(cwd, { recursive: true })
+            if (cwd.startsWith(root) && !(yield* exists(cwd))) yield* fs.makeDirectory(cwd, { recursive: true }).pipe(Effect.orDie)
             return yield* host.start(cwd === spec.cwd ? spec : new SessionSpec({ ...spec, cwd }))
           }),
       })
     }),
   )
 
-const hostLayer = (name: HostName, settings: Settings): Layer.Layer<Host> =>
+const hostLayer = (name: HostName, settings: Settings): Layer.Layer<Host, never, FileSystem.FileSystem | Path.Path> =>
   (name === "herdr"
     ? Herdr.layer()
     : name === "rex"
@@ -171,7 +173,9 @@ export const runner = Command.make(
       return yield* new Usage({ message: "--session-limit must be above 0 minutes" })
     }
     const slots = yield* Semaphore.make(maxSessions)
-    const token = () => Redacted.make(settings.token)
+    // The runner reads the agents config for every session, with this process's file system.
+    const platform = yield* Effect.context<FileSystem.FileSystem | Path.Path>()
+    const token = () => settings.token
     const config: RunnerConfig = {
       machine: settings.machine,
       roles: served,
@@ -183,14 +187,14 @@ export const runner = Command.make(
       defaultRoot: settings.defaultRoot,
       manual,
       defaultRoles: builtInRoles,
-      agents: () => loadAgents({ settings }),
+      agents: () => loadAgents({ settings }).pipe(Effect.provideContext(platform)),
       boardUrl: settings.url,
       token,
     }
     const host = hostLayer(Option.getOrElse(o.host, () => settings.host), settings)
     const boardConfig = {
       url: settings.url,
-      token: settings.token,
+      token: Redacted.value(settings.token),
       ...(settings.lease !== undefined ? { lease: settings.lease } : {}),
     }
     const caller = (role: Role) => ({ role, machine: settings.machine, project: Option.none(), task: Option.none() })
@@ -201,9 +205,11 @@ export const runner = Command.make(
       Effect.flatMap((agents) => sessionAgent(agents, "orchestrator")),
       Effect.map((agent) => agent.env),
     )
-    const typesafeKey = settings.typesafeApiKey ?? orchestratorEnv.TYPESAFE_API_KEY ?? process.env.TYPESAFE_API_KEY
-    const classifier = typesafeKey === undefined || typesafeKey === "" ? undefined : jevClassifier({
-      key: Redacted.make(typesafeKey),
+    const fallbackKey = orchestratorEnv.TYPESAFE_API_KEY ?? process.env.TYPESAFE_API_KEY
+    const typesafeKey = settings.typesafeApiKey ??
+      (fallbackKey === undefined || fallbackKey === "" ? undefined : Redacted.make(fallbackKey))
+    const classifier = typesafeKey === undefined ? undefined : jevClassifier({
+      key: typesafeKey,
       projects: Entries.use((e) => e.projects()).pipe(
         Effect.provide(protocolLayer(boardConfig, caller("orchestrator"))),
         Effect.orElseSucceed(() => []),
