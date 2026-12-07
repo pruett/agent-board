@@ -5,8 +5,9 @@
  * client is Node-first, so the layer speaks HTTP through Effect's fetch client and stays
  * browser-safe).
  */
-import { Context, DateTime, Duration, Effect, Layer, Option, Result, Schema } from "effect"
-import { FetchHttpClient, HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http"
+import { Context, DateTime, Duration, Effect, Layer, Option, Result, Schema, SchemaTransformation } from "effect"
+import { FetchHttpClient, HttpClient, type HttpClientError, HttpClientRequest } from "effect/http"
+import { HttpApi, HttpApiClient, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api"
 import { BoardError } from "./errors.ts"
 import { label } from "./labels.ts"
 
@@ -245,6 +246,157 @@ const EventPage = Schema.Struct({
   cursor: Schema.String,
 })
 
+/** VB's refusal of a call: the status it answered with, and its own code and message. */
+const Refusal = Schema.TaggedStruct("Refusal", { status: Schema.Number, code: Schema.String, message: Schema.String })
+type Refusal = typeof Refusal.Type
+
+/** VB's error body at one status, read as a Refusal that keeps the status. */
+const refusedAt = (status: number) =>
+  WireError.pipe(
+    Schema.decodeTo(
+      Refusal,
+      SchemaTransformation.transform({
+        decode: ({ error }) => Refusal.make({ status, code: error.code, message: error.message }),
+        encode: ({ code, message }) => ({ error: { code, message } }),
+      }),
+    ),
+    HttpApiSchema.status(status),
+  )
+
+/** VB answers any refusal, at any 4xx or 5xx, with the same error body. */
+const Refused = Array.from({ length: 200 }, (_, i) => refusedAt(400 + i))
+
+/** A body VB answers with 200, or 201 when the call made something. */
+const ok = <S extends Schema.Top>(schema: S) => [schema, schema.pipe(HttpApiSchema.status(201))] as const
+
+const Id = { id: Schema.String }
+const Proof = { epoch: Schema.Number, token: Schema.String }
+
+/** VB's routes the board operations call, each with its params, payload, answer and refusal. */
+const VbApi = HttpApi.make("vb").add(
+  HttpApiGroup.make("messages").add(
+    HttpApiEndpoint.get("read", "/messages/:id", {
+      params: Id,
+      query: { limit: Schema.String, after: Schema.optionalKey(Schema.String) },
+      success: ok(WireThread),
+      error: Refused,
+    }),
+    HttpApiEndpoint.post("post", "/messages", {
+      payload: Schema.Struct({ channel: Schema.String, text: Schema.String, labels: Labels, id: Schema.optionalKey(Schema.String) }),
+      success: ok(OneMessage),
+      error: Refused,
+    }),
+    HttpApiEndpoint.post("reply", "/messages", {
+      payload: Schema.Struct({ re: Schema.String, text: Schema.String, labels: Labels }),
+      success: ok(OneMessage),
+      error: Refused,
+    }),
+    HttpApiEndpoint.post("labels", "/messages/:id/labels", {
+      params: Id,
+      payload: Schema.Struct({ set: Schema.optionalKey(Labels), unset: Schema.optionalKey(Schema.Array(Schema.String)) }),
+      success: ok(Schema.Unknown),
+      error: Refused,
+    }),
+    HttpApiEndpoint.post("react", "/messages/:id/reactions", {
+      params: Id,
+      payload: Schema.Struct({ emoji: Schema.String }),
+      success: ok(Schema.Unknown),
+      error: Refused,
+    }),
+  ),
+  HttpApiGroup.make("threads").add(
+    HttpApiEndpoint.get("list", "/threads", {
+      query: {
+        channel: Schema.String,
+        limit: Schema.String,
+        label: Schema.optionalKey(Schema.Array(Schema.String)),
+        before: Schema.optionalKey(Schema.String),
+      },
+      success: ok(ThreadPage),
+      error: Refused,
+    }),
+  ),
+  HttpApiGroup.make("tasks").add(
+    HttpApiEndpoint.post("create", "/tasks", {
+      payload: Schema.Struct({
+        channel: Schema.String,
+        text: Schema.String,
+        labels: Labels,
+        needs: Schema.optionalKey(Schema.Array(Schema.String)),
+      }),
+      success: ok(OneTask),
+      error: Refused,
+    }),
+    HttpApiEndpoint.post("make", "/tasks", { payload: Schema.Struct({ re: Schema.String }), success: ok(OneTask), error: Refused }),
+    HttpApiEndpoint.get("list", "/tasks", {
+      query: {
+        channel: Schema.String,
+        limit: Schema.String,
+        state: Schema.optionalKey(Schema.String),
+        label: Schema.optionalKey(Schema.Array(Schema.String)),
+        after: Schema.optionalKey(Schema.String),
+      },
+      success: ok(TaskPage),
+      error: Refused,
+    }),
+    HttpApiEndpoint.post("claim", "/tasks/:id/claim", {
+      params: Id,
+      payload: Schema.Struct({ token: Schema.String, lease: Schema.optionalKey(Schema.Number) }),
+      success: ok(Claimed),
+      error: Refused,
+    }),
+    HttpApiEndpoint.post("renew", "/tasks/:id/renew", {
+      params: Id,
+      payload: Schema.Struct({ ...Proof, lease: Schema.optionalKey(Schema.Number) }),
+      success: ok(OneTask),
+      error: Refused,
+    }),
+    HttpApiEndpoint.post("release", "/tasks/:id/release", { params: Id, payload: Schema.Struct(Proof), success: ok(OneTask), error: Refused }),
+    HttpApiEndpoint.post("complete", "/tasks/:id/complete", {
+      params: Id,
+      payload: Schema.Struct({ ...Proof, result: Schema.String }),
+      success: ok(OneTask),
+      error: Refused,
+    }),
+    HttpApiEndpoint.post("fail", "/tasks/:id/fail", {
+      params: Id,
+      payload: Schema.Struct({ ...Proof, reason: Schema.String }),
+      success: ok(OneTask),
+      error: Refused,
+    }),
+    HttpApiEndpoint.post("block", "/tasks/:id/block", {
+      params: Id,
+      payload: Schema.Struct({ reason: Schema.String, epoch: Schema.optionalKey(Schema.Number), token: Schema.optionalKey(Schema.String) }),
+      success: ok(OneTask),
+      error: Refused,
+    }),
+    HttpApiEndpoint.post("unblock", "/tasks/:id/unblock", { params: Id, payload: Schema.Struct({}), success: ok(OneTask), error: Refused }),
+    HttpApiEndpoint.post("needs", "/tasks/:id/needs", {
+      params: Id,
+      payload: Schema.Struct({ needs: Schema.Array(Schema.String) }),
+      success: ok(OneTask),
+      error: Refused,
+    }),
+    HttpApiEndpoint.post("reopen", "/tasks/:id/reopen", { params: Id, payload: Schema.Struct({}), success: ok(OneTask), error: Refused }),
+    HttpApiEndpoint.post("cancel", "/tasks/:id/cancel", {
+      params: Id,
+      payload: Schema.Struct({ reason: Schema.String }),
+      success: ok(OneTask),
+      error: Refused,
+    }),
+  ),
+  HttpApiGroup.make("channels").add(
+    HttpApiEndpoint.post("create", "/channels", { payload: Schema.Struct({ path: Schema.String }), success: ok(Schema.Unknown), error: Refused }),
+  ),
+  HttpApiGroup.make("events").add(
+    HttpApiEndpoint.get("read", "/events", {
+      query: { wait: Schema.String, after: Schema.optionalKey(Schema.String) },
+      success: ok(EventPage),
+      error: Refused,
+    }),
+  ),
+)
+
 /** The VB codes that mean "this task can't be claimed now", which a claim of the next one skips. */
 const unclaimable = new Set(["task_claimed", "task_waiting", "task_blocked", "task_finished", "task_assigned", "not_a_task"])
 
@@ -257,8 +409,8 @@ const base64Url = (bytes: Uint8Array): string =>
 const make = Effect.fnUntraced(function*(config: BoardConfig) {
   const profile = config.from === undefined || config.from === "owner" ? undefined : config.from
   const base = config.url.replace(/\/+$/, "")
-  const client = (yield* HttpClient.HttpClient).pipe(
-    HttpClient.mapRequest((request) =>
+  const vb = yield* HttpApiClient.make(VbApi, {
+    transformClient: HttpClient.mapRequest((request) =>
       request.pipe(
         HttpClientRequest.prependUrl(base),
         HttpClientRequest.bearerToken(config.token),
@@ -268,54 +420,35 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
         HttpClientRequest.acceptJson,
       )
     ),
-  )
+  })
 
-  /** One call to VB: the decoded body on 2xx, VB's own refusal as a BoardError otherwise. */
-  const call = <S extends Schema.Top>(
+  /** One call to VB: its answer, or VB's own refusal (or the trouble reaching it) as a BoardError. */
+  const call = <A, R>(
     operation: string,
-    schema: S,
-    request: HttpClientRequest.HttpClientRequest,
-  ): Effect.Effect<S["Type"], BoardError, S["DecodingServices"]> =>
-    client.execute(request).pipe(
-      Effect.mapError((cause) => new BoardError({ operation, reason: cause.message, cause })),
-      Effect.flatMap((response: HttpClientResponse.HttpClientResponse) =>
-        response.json.pipe(
-          Effect.map((body) => ({ status: response.status, body })),
-          // A body that isn't JSON still has a status, which is what tells a refusal from trouble.
-          Effect.mapError((cause) =>
-            new BoardError({
-              operation,
-              reason: response.status >= 400 ? `HTTP ${response.status}` : cause.message,
-              status: response.status,
-              cause,
-            })
-          ),
-        )
-      ),
-      Effect.flatMap(({ status, body }) => {
-        if (status >= 400) {
-          return Schema.decodeUnknownEffect(WireError)(body).pipe(
-            Effect.matchEffect({
-              onFailure: () => Effect.fail(new BoardError({ operation, reason: `HTTP ${status}`, status })),
-              onSuccess: ({ error }) =>
-                Effect.fail(new BoardError({ operation, reason: error.message, code: error.code, status })),
-            }),
-          )
+    effect: Effect.Effect<A, Refusal | HttpClientError.HttpClientError | Schema.SchemaError, R>,
+  ): Effect.Effect<A, BoardError, R> =>
+    effect.pipe(Effect.mapError((cause) => {
+      switch (cause._tag) {
+        case "Refusal":
+          return new BoardError({ operation, reason: cause.message, code: cause.code, status: cause.status })
+        case "SchemaError":
+          return new BoardError({ operation, reason: `unexpected answer from the board: ${cause.message}`, cause })
+        case "HttpClientError": {
+          // A refusal whose body isn't VB's still has a status, which is what tells it from trouble.
+          const status = cause.response?.status
+          if (status === undefined) return new BoardError({ operation, reason: cause.message, cause })
+          return new BoardError({ operation, reason: status >= 400 ? `HTTP ${status}` : cause.message, status, cause })
         }
-        return Schema.decodeUnknownEffect(schema)(body).pipe(
-          Effect.mapError((cause) =>
-            new BoardError({ operation, reason: `unexpected answer from the board: ${cause.message}`, cause })
-          ),
-        )
-      }),
-    )
+      }
+    }))
 
-  const get = (path: string, params: ReadonlyArray<readonly [string, string]> = []) =>
-    HttpClientRequest.get(path, { urlParams: params })
   /** Labels with the writer's \`ab.from\` unless they name one. */
   const signed = (labels: Labels = {}): Labels => (config.from === undefined ? labels : { [label.from]: config.from, ...labels })
-  const post = (path: string, body: unknown) => HttpClientRequest.post(path).pipe(HttpClientRequest.bodyJsonUnsafe(body))
-  const at = (id: string) => encodeURIComponent(id)
+  /** Label filters as VB's query takes them, `key=value` each. */
+  const labelQuery = (labels: Labels = {}) => {
+    const pairs = Object.entries(labels).map(([key, value]) => `${key}=${value}`)
+    return pairs.length > 0 ? { label: pairs } : {}
+  }
 
   const toMessage = (m: WireMessage): Message =>
     new Message({
@@ -386,26 +519,27 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     )
 
   const task = (id: TaskId) =>
-    call("task", WireThread, get(`/messages/${at(id)}`, [["limit", "1"]])).pipe(
+    call("task", vb.messages.read({ params: { id }, query: { limit: "1" } })).pipe(
       Effect.flatMap(({ message }) => toTask("task", message)),
     )
 
   const createTask = Effect.fn("Board.createTask")(function*(input: CreateTask) {
     const { task: root } = yield* call(
       "createTask",
-      OneTask,
-      post("/tasks", {
-        channel: input.channel,
-        text: input.text,
-        labels: signed(input.labels),
-        ...(input.needs && input.needs.length > 0 ? { needs: input.needs } : {}),
+      vb.tasks.create({
+        payload: {
+          channel: input.channel,
+          text: input.text,
+          labels: signed(input.labels),
+          ...(input.needs && input.needs.length > 0 ? { needs: input.needs } : {}),
+        },
       }),
     )
     return yield* toTask("createTask", root)
   })
 
   const makeTask = Effect.fn("Board.makeTask")(function*(root: MessageId) {
-    const made = yield* Effect.result(call("makeTask", OneTask, post("/tasks", { re: root })))
+    const made = yield* Effect.result(call("makeTask", vb.tasks.make({ payload: { re: root } })))
     if (Result.isSuccess(made)) return yield* toTask("makeTask", made.success.task)
     // Already a task (a crash after the first try): read it as it is.
     return yield* task(TaskId.make(root)).pipe(Effect.mapError(() => made.failure))
@@ -416,11 +550,10 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     const token = yield* claimToken(id, nonce)
     const claimed = yield* call(
       "claim",
-      Claimed,
-      post(`/tasks/${at(id)}/claim`, { token, ...(config.lease ? { lease: config.lease } : {}) }),
+      vb.tasks.claim({ params: { id }, payload: { token, ...(config.lease ? { lease: config.lease } : {}) } }),
     )
     const lease = `${claimed.claim.epoch}.${nonce}`
-    yield* call("claim", Schema.Unknown, post(`/messages/${at(id)}/labels`, { set: { [label.claim]: lease } }))
+    yield* call("claim", vb.messages.labels({ params: { id }, payload: { set: { [label.claim]: lease } } }))
     const found = yield* toTask("claim", claimed.task)
     return new BoardClaim({ task: new BoardTask({ ...found, labels: { ...found.labels, [label.claim]: lease } }), lease })
   })
@@ -429,11 +562,18 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     const found: Array<BoardTask> = []
     let after: string | null = null
     while (true) {
-      const params: Array<readonly [string, string]> = [["channel", channel], ["limit", String(PAGE)]]
-      if (filter.state) params.push(["state", filter.state])
-      for (const [key, value] of Object.entries(filter.labels ?? {})) params.push(["label", `${key}=${value}`])
-      if (after !== null) params.push(["after", after])
-      const page: typeof TaskPage.Type = yield* call("listTasks", TaskPage, get("/tasks", params))
+      const page: typeof TaskPage.Type = yield* call(
+        "listTasks",
+        vb.tasks.list({
+          query: {
+            channel,
+            limit: String(PAGE),
+            ...(filter.state ? { state: filter.state } : {}),
+            ...labelQuery(filter.labels),
+            ...(after !== null ? { after } : {}),
+          },
+        }),
+      )
       for (const { message } of page.tasks) found.push(yield* toTask("listTasks", message))
       if (page.tasks.length < PAGE || page.cursor === null) return found
       after = page.cursor
@@ -461,79 +601,80 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
   const renew = Effect.fn("Board.renew")(function*(held: BoardClaim) {
     const { epoch, nonce } = parseLease(held.lease)
     const token = yield* claimToken(held.task.id, nonce)
-    yield* call("renew", OneTask, post(`/tasks/${at(held.task.id)}/renew`, {
-      epoch,
-      token,
-      ...(config.lease ? { lease: config.lease } : {}),
+    yield* call("renew", vb.tasks.renew({
+      params: { id: held.task.id },
+      payload: { epoch, token, ...(config.lease ? { lease: config.lease } : {}) },
     }))
   })
 
   const release = Effect.fn("Board.release")(function*(held: BoardClaim) {
     const { epoch, nonce } = parseLease(held.lease)
     const token = yield* claimToken(held.task.id, nonce)
-    yield* call("release", OneTask, post(`/tasks/${at(held.task.id)}/release`, { epoch, token }))
+    yield* call("release", vb.tasks.release({ params: { id: held.task.id }, payload: { epoch, token } }))
   })
 
   const complete = Effect.fn("Board.complete")(function*(id: TaskId, result: string) {
     const held = yield* proof("complete", id)
-    yield* call("complete", OneTask, post(`/tasks/${at(id)}/complete`, { ...held, result }))
+    yield* call("complete", vb.tasks.complete({ params: { id }, payload: { ...held, result } }))
   })
 
   const fail = Effect.fn("Board.fail")(function*(id: TaskId, reason: string) {
     const held = yield* proof("fail", id)
-    yield* call("fail", OneTask, post(`/tasks/${at(id)}/fail`, { ...held, reason }))
+    yield* call("fail", vb.tasks.fail({ params: { id }, payload: { ...held, reason } }))
   })
 
   const block = Effect.fn("Board.block")(function*(id: TaskId, reason = "blocked") {
     const found = yield* task(id)
     const held = found.state === "claimed" ? yield* proof("block", id) : {}
-    yield* call("block", OneTask, post(`/tasks/${at(id)}/block`, { reason, ...held }))
+    yield* call("block", vb.tasks.block({ params: { id }, payload: { reason, ...held } }))
     // Parked, not lapsed: the claim is over, so its label goes too. A runner tells a lease that
     // lapsed (label still there) from a task its session handed on (label gone) by this.
     if (found.state === "claimed") {
-      yield* call("block", Schema.Unknown, post(`/messages/${at(id)}/labels`, { unset: [label.claim] }))
+      yield* call("block", vb.messages.labels({ params: { id }, payload: { unset: [label.claim] } }))
     }
   })
 
   const unblock = Effect.fn("Board.unblock")(function*(id: TaskId) {
-    yield* call("unblock", OneTask, post(`/tasks/${at(id)}/unblock`, {}))
+    yield* call("unblock", vb.tasks.unblock({ params: { id }, payload: {} }))
   })
 
   const setNeeds = Effect.fn("Board.setNeeds")(function*(id: TaskId, needs: ReadonlyArray<TaskId>) {
-    yield* call("setNeeds", OneTask, post(`/tasks/${at(id)}/needs`, { needs }))
+    yield* call("setNeeds", vb.tasks.needs({ params: { id }, payload: { needs } }))
   })
 
   const reopen = Effect.fn("Board.reopen")(function*(id: TaskId) {
-    yield* call("reopen", OneTask, post(`/tasks/${at(id)}/reopen`, {}))
+    yield* call("reopen", vb.tasks.reopen({ params: { id }, payload: {} }))
   })
 
   const cancel = Effect.fn("Board.cancel")(function*(id: TaskId, reason = "canceled") {
-    yield* call("cancel", OneTask, post(`/tasks/${at(id)}/cancel`, { reason }))
+    yield* call("cancel", vb.tasks.cancel({ params: { id }, payload: { reason } }))
   })
 
   const postMessage = Effect.fn("Board.post")(function*(channel: string, text: string, labels?: Labels, id?: string) {
     const { message } = yield* call(
       "post",
-      OneMessage,
-      post("/messages", { channel, text, labels: signed(labels), ...(id ? { id } : {}) }),
+      vb.messages.post({ payload: { channel, text, labels: signed(labels), ...(id ? { id } : {}) } }),
     )
     return toMessage(message)
   })
 
   const reply = Effect.fn("Board.reply")(function*(thread: MessageId, text: string, labels?: Labels) {
-    const { message } = yield* call("reply", OneMessage, post("/messages", { re: thread, text, labels: signed(labels) }))
+    const { message } = yield* call("reply", vb.messages.reply({ payload: { re: thread, text, labels: signed(labels) } }))
     return toMessage(message)
   })
 
   const thread = Effect.fn("Board.thread")(function*(root: MessageId) {
-    const first = yield* call("thread", WireThread, get(`/messages/${at(root)}`, [["limit", String(PAGE)]]))
+    const first = yield* call("thread", vb.messages.read({ params: { id: root }, query: { limit: String(PAGE) } }))
     const replies = [...first.replies]
     // Without `after` the board answers the newest replies; walk forward from the root for all of them.
     if (first.replies.length >= PAGE) {
       replies.length = 0
       let after = String(first.message.id)
       while (true) {
-        const page = yield* call("thread", WireThread, get(`/messages/${at(root)}`, [["after", after], ["limit", String(PAGE)]]))
+        const page = yield* call(
+          "thread",
+          vb.messages.read({ params: { id: root }, query: { after, limit: String(PAGE) } }),
+        )
         replies.push(...page.replies)
         const last = page.replies.at(-1)
         if (page.replies.length < PAGE || last === undefined) break
@@ -544,39 +685,41 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
   })
 
   const setLabels = Effect.fn("Board.setLabels")(function*(message: MessageId, labels: Labels) {
-    const { message: now } = yield* call("setLabels", WireThread, get(`/messages/${at(message)}`, [["limit", "1"]]))
+    const { message: now } = yield* call("setLabels", vb.messages.read({ params: { id: message }, query: { limit: "1" } }))
     const unset = Object.keys(now.labels).filter((key) => !key.startsWith("board.") && !(key in labels))
-    yield* call("setLabels", Schema.Unknown, post(`/messages/${at(message)}/labels`, {
-      set: labels,
-      ...(unset.length > 0 ? { unset } : {}),
+    yield* call("setLabels", vb.messages.labels({
+      params: { id: message },
+      payload: { set: labels, ...(unset.length > 0 ? { unset } : {}) },
     }))
   })
 
   const addLabels = Effect.fn("Board.addLabels")(function*(message: MessageId, labels: Labels) {
-    yield* call("addLabels", Schema.Unknown, post(`/messages/${at(message)}/labels`, { set: labels }))
+    yield* call("addLabels", vb.messages.labels({ params: { id: message }, payload: { set: labels } }))
   })
 
   const removeLabels = Effect.fn("Board.removeLabels")(function*(message: MessageId, keys: ReadonlyArray<string>) {
     if (keys.length === 0) return
-    yield* call("removeLabels", Schema.Unknown, post(`/messages/${at(message)}/labels`, { unset: keys }))
+    yield* call("removeLabels", vb.messages.labels({ params: { id: message }, payload: { unset: keys } }))
   })
 
   const createChannel = Effect.fn("Board.createChannel")(function*(path: string) {
-    yield* call("createChannel", Schema.Unknown, post("/channels", { path }))
+    yield* call("createChannel", vb.channels.create({ payload: { path } }))
   })
 
   const react = Effect.fn("Board.react")(function*(message: MessageId, emoji: string) {
-    yield* call("react", Schema.Unknown, post(`/messages/${at(message)}/reactions`, { emoji }))
+    yield* call("react", vb.messages.react({ params: { id: message }, payload: { emoji } }))
   })
 
   const threads = Effect.fn("Board.threads")(function*(channel: string, labels: Labels = {}) {
     const found: Array<ThreadSummary> = []
     let before: string | null = null
     while (true) {
-      const params: Array<readonly [string, string]> = [["channel", channel], ["limit", String(PAGE)]]
-      for (const [key, value] of Object.entries(labels)) params.push(["label", `${key}=${value}`])
-      if (before !== null) params.push(["before", before])
-      const page: typeof ThreadPage.Type = yield* call("threads", ThreadPage, get("/threads", params))
+      const page: typeof ThreadPage.Type = yield* call(
+        "threads",
+        vb.threads.list({
+          query: { channel, limit: String(PAGE), ...labelQuery(labels), ...(before !== null ? { before } : {}) },
+        }),
+      )
       // Each page is newest last; older pages come before it.
       found.unshift(
         ...page.threads.map((t) =>
@@ -593,9 +736,15 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
   })
 
   const events = Effect.fn("Board.events")(function*(after: Option.Option<string>, wait: Duration.Duration) {
-    const params: Array<readonly [string, string]> = [["wait", String(Math.ceil(Duration.toSeconds(wait)))]]
-    if (Option.isSome(after)) params.push(["after", after.value])
-    const page = yield* call("events", EventPage, get("/events", params))
+    const page = yield* call(
+      "events",
+      vb.events.read({
+        query: {
+          wait: String(Math.ceil(Duration.toSeconds(wait))),
+          ...(Option.isSome(after) ? { after: after.value } : {}),
+        },
+      }),
+    )
     // Events about no message (a grant, a channel) name no channel or task; the protocol has no use for them.
     const found = page.events.flatMap((e) => {
       const m = e.message
