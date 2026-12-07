@@ -10,7 +10,7 @@ import { Console, DateTime, Effect, Option, Queue, Stdio, Terminal } from "effec
 import { Read } from "@agent-board/protocol"
 import { Command } from "effect/cli"
 import * as Rex from "@agent-board/host-rex"
-import { type OwnerAsk, render, snapshot, type Snapshot, statusReports } from "@agent-board/host-rex/map"
+import { type OwnerAsk, changedReports, nothingSent, render, snapshot, type Snapshot } from "@agent-board/host-rex/map"
 import { Refused } from "../errors.ts"
 import { asCaller } from "../who.ts"
 
@@ -78,7 +78,7 @@ export const map = Command.make(
     const show = (text: string) => terminal.display(text).pipe(Effect.ignore)
     let last: Snapshot | undefined
     let note: string | undefined
-    let ids: ReadonlySet<string> = new Set()
+    let sent = nothingSent
     let questions: ReadonlyArray<OwnerAsk> = []
 
     // Keys: digits jump between sessions; q or ctrl-c ends the map.
@@ -107,9 +107,10 @@ export const map = Command.make(
           const read = yield* Effect.option(snapshot)
           if (Option.isSome(read)) {
             last = { ...read.value, questions }
-            const out = statusReports(last, ids)
-            ids = out.ids
-            yield* show(out.reports.join(""))
+            // Only when something changed: Rex notifies the owner on each report.
+            const out = changedReports(last, sent)
+            sent = out.sent
+            if (out.send !== "") yield* show(out.send)
           }
         }
         if (last !== undefined) {
