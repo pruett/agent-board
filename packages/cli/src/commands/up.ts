@@ -11,8 +11,7 @@
  */
 import { mkdirSync } from "node:fs"
 import { homedir } from "node:os"
-import { Console, Effect, Option, Stream } from "effect"
-import { ChildProcess } from "effect/process"
+import { Console, Effect, Option } from "effect"
 import { Command, Flag } from "effect/cli"
 import { Entries } from "@agent-board/protocol"
 import { buildPrompt, Host, SessionSpec } from "@agent-board/runner"
@@ -36,19 +35,16 @@ Until then, wait.`
 
 /**
  * Runs argv to its end through the program's `ChildProcessSpawner` (tests can swap it) and
- * collects stdout, stderr and the exit code; failing to spawn is a defect, as for any plain spawn.
+ * collects stdout, stderr and the exit code (128 plus the signal's number when a signal ended it).
+ * Failing to spawn is a defect, as for any plain spawn, naming the program and the kind of failure
+ * only: the argv can carry a session's environment.
  * The child stays in our process group, so ending it never signals what it left running (`hc run --bg`'s terminal).
  */
 export const sh = (argv: ReadonlyArray<string>) =>
-  Effect.scoped(Effect.gen(function*() {
-    const [command = "", ...args] = argv
-    const proc = yield* ChildProcess.make(command, args, { stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: false })
-    const [stdout, stderr, exitCode] = yield* Effect.all(
-      [Stream.mkString(Stream.decodeText(proc.stdout)), Stream.mkString(Stream.decodeText(proc.stderr)), proc.exitCode],
-      { concurrency: "unbounded" },
-    )
-    return { stdout, stderr, exitCode: Number(exitCode) }
-  })).pipe(Effect.orDie)
+  Rex.collect(argv).pipe(
+    Effect.mapError((kind) => new Error(`could not run ${argv[0] ?? "(nothing)"}: ${kind}`)),
+    Effect.orDie,
+  )
 
 /** Whether hc has a live terminal of this name. */
 const live = (name: string) =>
