@@ -133,7 +133,13 @@ export const readRawConfig = (
     return upgrade(parsed.success) as Record<string, unknown>
   })
 
-/** Write the whole config file with mode 600, atomically. Comments in the old file are not kept. */
+/** Counts this process's config writes, so concurrent writes never share a temp file. */
+let writes = 0
+
+/**
+ * Write the whole config file with mode 600, atomically: each write goes to its own temp file, then
+ * a rename. Concurrent writes leave one of them whole. Comments in the old file are not kept.
+ */
 export const writeRawConfig = (
   raw: Record<string, unknown>,
   at?: string,
@@ -142,7 +148,7 @@ export const writeRawConfig = (
     const path = yield* pathOr(at)
     const fs = yield* FileSystem.FileSystem
     const paths = yield* Path.Path
-    const tmp = `${path}.${process.pid}.tmp`
+    const tmp = `${path}.${process.pid}.${++writes}.tmp`
     yield* Effect.gen(function*() {
       yield* fs.makeDirectory(paths.dirname(path), { recursive: true, mode: 0o700 })
       yield* fs.writeFileString(tmp, JSON.stringify(raw, null, 2) + "\n", { mode: 0o600 })
