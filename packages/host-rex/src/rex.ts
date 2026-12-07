@@ -3,7 +3,9 @@
  * `RexCommands`, so tests can replace it. The argv of `rex new`/`rex window new` carries the
  * session's environment; nothing here logs an argv.
  */
+import { constants } from "node:os"
 import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import type { PlatformError } from "effect/PlatformError"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { HostError } from "@agent-board/runner"
 import { expectedLabel } from "./names.ts"
@@ -43,6 +45,22 @@ export class RexCommands extends Context.Service<RexCommands, {
 }
 
 /**
+ * The child's exit status as a shell reports it: its exit code, or 128 plus the signal's number
+ * when a signal ended it (what `Bun.spawn`'s `exited` gave). The spawner fails `exitCode` for a
+ * signal exit; that failure names the signal in its cause's message, the only place it is kept.
+ */
+const exitStatus = (exitCode: Effect.Effect<ChildProcessSpawner.ExitCode, PlatformError>) =>
+  exitCode.pipe(
+    Effect.map(Number),
+    Effect.catch((error) => {
+      const cause = error.reason.method === "exitCode" ? error.reason.cause : undefined
+      const name = cause instanceof Error ? /signal: '(\w+)'/.exec(cause.message)?.[1] : undefined
+      const signal = name === undefined ? undefined : (constants.signals as Record<string, number | undefined>)[name]
+      return signal === undefined ? Effect.fail(error) : Effect.succeed(128 + signal)
+    }),
+  )
+
+/**
  * Runs argv to its end with stdin closed and collects stdout, stderr and the exit code; fails with
  * the kind of failure only, never the argv. The child
  * stays in our process group (`detached: false`), as a plain spawn would, so ending its scope never
@@ -54,10 +72,10 @@ export const collect = (argv: ReadonlyArray<string>) =>
     if (command === undefined) return yield* Effect.fail("no command")
     const proc = yield* ChildProcess.make(command, args, { stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: false })
     const [stdout, stderr, exitCode] = yield* Effect.all(
-      [Stream.mkString(Stream.decodeText(proc.stdout)), Stream.mkString(Stream.decodeText(proc.stderr)), proc.exitCode],
+      [Stream.mkString(Stream.decodeText(proc.stdout)), Stream.mkString(Stream.decodeText(proc.stderr)), exitStatus(proc.exitCode)],
       { concurrency: "unbounded" },
     )
-    return { exitCode: Number(exitCode), stdout, stderr } satisfies CommandResult
+    return { exitCode, stdout, stderr } satisfies CommandResult
   })).pipe(
     // Only the kind of failure (NotFound, PermissionDenied, ...): the platform's message and cause carry the argv.
     Effect.mapError((e) => typeof e === "string" ? e : e.reason._tag),

@@ -16,7 +16,7 @@ import { Effect, Layer, Option, Semaphore } from "effect"
 import { Host, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
 import { ambientSpawner, blocksOf, Created, decodeJson, describe, fail, host, makeClient, RexCommands } from "./rex.ts"
 
-export { RexCommands } from "./rex.ts"
+export { collect, RexCommands } from "./rex.ts"
 export type { CommandResult } from "./rex.ts"
 
 export interface RexConfig {
