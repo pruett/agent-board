@@ -1,4 +1,5 @@
-import { Deferred, Effect, Stream } from "effect"
+import { Deferred, Effect, Schema, Stream } from "effect"
+import * as Ndjson from "effect/encoding/Ndjson"
 import type { Host, HostEvent, Node, RenderInfo } from "@agent-board/ui-runtime"
 
 /**
@@ -7,21 +8,14 @@ import type { Host, HostEvent, Node, RenderInfo } from "@agent-board/ui-runtime"
  * This file is a host, so it is the one place in the core that touches Bun's stdin and stdout.
  */
 
-/** Lines of UTF-8 text from a byte stream; a partial last line is kept until its newline or the end. */
+/** Lines of UTF-8 text from a byte stream, split the way Ndjson splits them; a partial last line is kept until its newline or the end, and blank lines are dropped. */
 export async function* lines(input: AsyncIterable<Uint8Array>): AsyncGenerator<string> {
-  const decoder = new TextDecoder()
-  let buffered = ""
-  for await (const chunk of input) {
-    buffered += decoder.decode(chunk, { stream: true })
-    let at: number
-    while ((at = buffered.indexOf("\n")) >= 0) {
-      const line = buffered.slice(0, at).replace(/\r$/, "")
-      buffered = buffered.slice(at + 1)
-      if (line.trim() !== "") yield line
-    }
-  }
-  buffered += decoder.decode()
-  if (buffered.trim() !== "") yield buffered
+  yield* Stream.fromAsyncIterable(input, (cause) => cause).pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.filter((line) => line.trim() !== ""),
+    Stream.toAsyncIterable
+  )
 }
 
 /**
@@ -35,7 +29,44 @@ export const parseError = (error: unknown): string => {
 }
 
 /** What the app sends after the config line. */
-type Incoming = { readonly t: "event"; readonly handler: string; readonly payload?: unknown } | { readonly t: "stop" }
+const Incoming = Schema.Union([
+  Schema.Struct({ t: Schema.Literal("event"), handler: Schema.String, payload: Schema.optional(Schema.Unknown) }),
+  Schema.Struct({ t: Schema.Literal("stop") })
+])
+
+/** What the core sends: the tree with the count of events processed, and the window title. */
+const Outgoing = Schema.Union([
+  Schema.Struct({ t: Schema.Literal("render"), tree: Schema.Unknown, processed: Schema.Number }),
+  Schema.Struct({ t: Schema.Literal("title"), text: Schema.String })
+])
+
+/**
+ * Decodes one line as a message of `schema`, through Ndjson; the failure says what was wrong and never
+ * holds the line: a malformed config line would put the token in the log. Ndjson stops at its first bad
+ * line, so each line gets its own run and the host can go on after one.
+ */
+const decodeLine = <S extends Schema.Constraint>(schema: S, line: string): Effect.Effect<S["Type"], string, S["DecodingServices"]> =>
+  Stream.make(line).pipe(
+    Stream.pipeThroughChannel(Ndjson.decodeSchemaString(schema)()),
+    Stream.runHead,
+    Effect.flatMap((message) => message._tag === "Some" ? Effect.succeed(message.value) : Effect.fail("no message")),
+    Effect.mapError((error) =>
+      typeof error === "string"
+        ? error
+        : Ndjson.isNdjsonError(error)
+        ? `not JSON (${line.length} characters): ${parseError(error.cause)}`
+        : `not a message of the expected shape (${line.length} characters)`
+    )
+  )
+
+/** One outgoing message as a line, without its newline. */
+const encodeLine = (message: typeof Outgoing["Type"]): Effect.Effect<string> =>
+  Stream.make(message).pipe(
+    Stream.pipeThroughChannel(Ndjson.encodeSchemaString(Outgoing)()),
+    Stream.runHead,
+    Effect.map((framed) => (framed._tag === "Some" ? framed.value : "").replace(/\n$/, "")),
+    Effect.orDie
+  )
 
 export interface PipeHost {
   readonly host: Host
@@ -52,23 +83,22 @@ export interface PipeHost {
 export const make = (input: AsyncIterable<string>, write: (line: string) => void): Effect.Effect<PipeHost> =>
   Effect.sync(() => {
     const stop = Deferred.makeUnsafe<void>()
-    const send = (message: unknown) => Effect.sync(() => write(JSON.stringify(message)))
+    const send = (message: typeof Outgoing["Type"]) => encodeLine(message).pipe(Effect.flatMap((line) => Effect.sync(() => write(line))))
     const host: Host = {
       mount: (dispatch) =>
         Stream.fromAsyncIterable(input, (cause) => cause).pipe(
           Stream.runForEach((line) =>
-            Effect.sync(() => {
-              let message: Incoming
-              try {
-                message = JSON.parse(line) as Incoming
-              } catch (error) {
+            decodeLine(Incoming, line).pipe(
+              Effect.matchEffect({
                 // Never echo the line: a malformed config line would put the token in the log.
-                return Effect.logWarning(`PipeHost: not JSON (${line.length} characters): ${parseError(error)}`)
-              }
-              if (message.t === "stop") return Deferred.succeed(stop, undefined)
-              if (message.t === "event") dispatch({ handler: message.handler, payload: message.payload } as HostEvent)
-              return Effect.void
-            }).pipe(Effect.flatten)
+                onFailure: (problem) => Effect.logWarning(`PipeHost: ${problem}`),
+                onSuccess: (message) => {
+                  if (message.t === "stop") return Deferred.succeed(stop, undefined)
+                  dispatch({ handler: message.handler, payload: message.payload } as HostEvent)
+                  return Effect.void
+                }
+              })
+            )
           ),
           Effect.catchCause((cause) => Effect.logError("PipeHost: stdin failed", cause)),
           Effect.ensuring(Deferred.succeed(stop, undefined)),
@@ -101,12 +131,9 @@ const exit = (message: string): never => {
 export const readConfig = async (input: AsyncIterator<string>): Promise<UiConfigLine> => {
   const first = await input.next()
   if (first.done) process.exit(0)
-  let value: unknown
-  try {
-    value = JSON.parse(first.value)
-  } catch (error) {
-    return exit(`the config line is not JSON (${first.value.length} characters): ${parseError(error)}`)
-  }
+  const value: unknown = await Effect.runPromise(
+    decodeLine(Schema.Unknown, first.value).pipe(Effect.catch((problem) => Effect.sync(() => exit(`the config line is ${problem}`))))
+  )
   const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {}
   if (record.t !== "config") {
     const t = typeof record.t === "string" && /^[a-z]{1,16}$/.test(record.t) ? `"${record.t}"` : "something else"
