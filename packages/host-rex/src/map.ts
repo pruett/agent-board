@@ -223,6 +223,24 @@ const b64 = (text: string) => Buffer.from(text.replace(/[\u0000-\u001f\u007f-\u0
 /** An OSC 7501 record id segment: 1 to 32 of `A-Za-z0-9_.+-`. */
 export const recordId = (project: string) => (project.replace(/[^A-Za-z0-9_.+-]+/g, "-").slice(0, 32) || "project")
 
+/** What the map last told Rex: the record ids it reported, and its reports (clears left out), joined. */
+export interface Sent {
+  readonly ids: ReadonlySet<string>
+  readonly text: string
+}
+export const nothingSent: Sent = { ids: new Set(), text: "" }
+
+/**
+ * The OSC 7501 text to write for this snapshot, and what the map has then told Rex. The text is
+ * empty when the reports are the ones last sent: Rex notifies the owner on every report it gets.
+ * Clears for gone projects go out with the change that dropped them, and are not compared.
+ */
+export const changedReports = (snap: Snapshot, last: Sent): { send: string; sent: Sent } => {
+  const out = statusReports(snap, last.ids)
+  const text = statusReports(snap, new Set()).reports.join("")
+  return { send: text === last.text ? "" : out.reports.join(""), sent: { ids: out.ids, text } }
+}
+
 /** One report per project (`id=<project>`), a `clear` for projects gone since `before`, and the board's own root record. */
 export const statusReports = (snap: Snapshot, before: ReadonlySet<string>): { reports: ReadonlyArray<string>; ids: ReadonlySet<string> } => {
   const osc = (pairs: string) => `\x1b]7501;${pairs}\x1b\\`

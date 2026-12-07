@@ -5,8 +5,8 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Host, SessionHandle, SessionSpec } from "@agent-board/runner"
-import { hqLabel, layerNoDeps, projectLabel, RexCommands, type CommandResult } from "@agent-board/host-rex"
-import { render, snapshot, statusReports, worst } from "@agent-board/host-rex/map"
+import { hq, hqLabel, layerNoDeps, projectLabel, RexCommands, type CommandResult } from "@agent-board/host-rex"
+import { changedReports, nothingSent, render, snapshot, statusReports, worst } from "@agent-board/host-rex/map"
 import { items, renderAttention } from "@agent-board/host-rex/attention"
 
 interface FakeBlock { id: string; label: string; window: string; exit: number | null; status?: string }
@@ -23,11 +23,15 @@ const fakeRex = (sessions: Array<FakeSession> = []) => {
     const a = argv.slice(1)
     if (a[0] === "api" && a[1] === "call") {
       const args = JSON.parse(a[3] ?? "{}")
+      // Rex's API takes only a session id here, though its CLI's -s takes a block (task #94).
+      if (args.session_id !== undefined && !String(args.session_id).startsWith("session:")) {
+        return { exitCode: 1, stdout: "", stderr: `Error: invalid session_id: session ID must start with "session:": "${args.session_id}"` }
+      }
       switch (a[2]) {
         case "session.list":
           return ok({ sessions: sessions.map((s) => ({ session_id: s.id, label: s.label })) })
         case "session.view": {
-          const s = sessions.find((x) => x.id === args.session_id || x.blocks.some((b) => b.id === args.session_id))
+          const s = sessions.find((x) => x.id === args.session_id)
           if (!s) return bad
           const windows = [...new Set(s.blocks.map((b) => b.window))].map((w) => ({
             window_id: `window:${w}`,
@@ -149,6 +153,33 @@ describe("rex host", () => {
   })
 })
 
+describe("session ids (#94)", () => {
+  const apiArgs = (fake: ReturnType<typeof fakeRex>, method: string) =>
+    fake.calls.filter((c) => c[1] === "api" && c[3] === method).map((c) => JSON.parse(c[4]!))
+
+  test("pasting into a standing session, showing a block and floating a pane name the session that holds the block, not the block", async () => {
+    const fake = fakeRex([
+      { id: "session:hq", label: hqLabel, blocks: [{ id: "block:o", label: "ab-orchestrator", window: "HQ", exit: null }] },
+      { id: "session:d", label: projectLabel("demo"), blocks: [{ id: "block:l", label: "ab-lead-demo", window: "lead", exit: null }] },
+    ])
+    await run(fake, Host.use((h) => h.start(spec("lead", "demo", "2"))))
+    expect(apiArgs(fake, "block.event")).toEqual([{ session_id: "session:d", block_id: "block:l", event: { type: "paste", payload: { text: "## Task 2" } } }])
+
+    await run(fake, Host.use((h) => h.show(new SessionHandle({ host: "rex", id: "ab-orchestrator", where: "" }))))
+    expect(apiArgs(fake, "session.focus_block")).toEqual([{ session_id: "session:hq", block_id: "block:o" }])
+
+    await Effect.runPromise(hq.pipe(Effect.flatMap((h) => h.float("block:o", [0, 0, 1, 1], "ab-attention", "/work", ["x"])), Effect.ignore, Effect.provide(fake.layer)))
+    expect(apiArgs(fake, "session.new_layer").map((a) => a.session_id)).toEqual(["session:hq"])
+  })
+
+  test("a block id in session_id fails as Rex fails it", async () => {
+    const fake = fakeRex([{ id: "session:d", label: projectLabel("demo"), blocks: [{ id: "block:l", label: "ab-lead-demo", window: "lead", exit: null }] }])
+    const out = await Effect.runPromise(RexCommands.use((r) => r.run(["rex", "api", "call", "block.event", JSON.stringify({ session_id: "block:l", block_id: "block:l", event: { type: "paste" } })])).pipe(Effect.provide(fake.layer)))
+    expect(out.exitCode).toBe(1)
+    expect(out.stderr).toContain(`session ID must start with "session:"`)
+  })
+})
+
 describe("renamed sessions", () => {
   test("an agent renaming HQ or a project's session gets its name back, and the host still finds it", async () => {
     const fake = fakeRex([
@@ -224,6 +255,26 @@ describe("hq map", () => {
     const { reports } = statusReports(snap, new Set())
     expect(reports[0]).toStartWith("\x1b]7501;id=demo:state=blocked:kind=question:")
     expect(reports.at(-1)).toStartWith("\x1b]7501;state=blocked:kind=question:app=agent-board:")
+  })
+
+  test("the map sends Rex the same reports once, and again only when they change", () => {
+    const snap = (state: string) => ({
+      hqContributors: [],
+      projects: [{ project: "demo", sessionId: "session:d", lead: { blockId: "block:l", role: "lead", alive: true, status: { state } }, contributors: [] }],
+    })
+    const first = changedReports(snap("done"), nothingSent)
+    expect(first.send).toContain("id=demo:state=done")
+    const same = changedReports(snap("done"), first.sent)
+    expect(same.send).toBe("")
+    expect([...same.sent.ids]).toEqual(["demo"])
+    const changed = changedReports(snap("working"), same.sent)
+    expect(changed.send).toContain("id=demo:state=working")
+    // A project that is gone is cleared once, then nothing more is sent.
+    const gone = changedReports({ hqContributors: [], projects: [] }, changed.sent)
+    expect(gone.send).toContain("id=demo:state=clear")
+    expect([...gone.sent.ids]).toEqual([])
+    const after = changedReports({ hqContributors: [], projects: [] }, gone.sent)
+    expect(after.send).toBe("")
   })
 
   test("worst picks the state that most needs a person", () => {
