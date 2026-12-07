@@ -14,7 +14,7 @@
  */
 import { Effect, Layer, Option, Semaphore } from "effect"
 import { Host, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
-import { blocksOf, Created, decodeJson, describe, fail, host, makeClient, RexCommands } from "./rex.ts"
+import { ambientSpawner, blocksOf, Created, decodeJson, describe, fail, host, makeClient, RexCommands } from "./rex.ts"
 
 export { RexCommands } from "./rex.ts"
 export type { CommandResult } from "./rex.ts"
@@ -347,5 +347,6 @@ export const hq = Effect.gen(function*() {
 /** The Rex Host over a `RexCommands` the caller provides (tests use a fake). */
 export const layerNoDeps = (config: RexConfig = {}): Layer.Layer<Host, never, RexCommands> => Layer.effect(Host, make(config))
 
-/** The Rex Host, running the real `rex`. */
-export const layer = (config: RexConfig = {}): Layer.Layer<Host> => layerNoDeps(config).pipe(Layer.provide(RexCommands.layer))
+/** The Rex Host, running the real `rex` through the program's `ChildProcessSpawner`. */
+export const layer = (config: RexConfig = {}): Layer.Layer<Host> =>
+  layerNoDeps(config).pipe(Layer.provide(RexCommands.layer), Layer.provide(ambientSpawner))

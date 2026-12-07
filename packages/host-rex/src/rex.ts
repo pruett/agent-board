@@ -3,7 +3,8 @@
  * `RexCommands`, so tests can replace it. The argv of `rex new`/`rex window new` carries the
  * session's environment; nothing here logs an argv.
  */
-import { Context, Effect, Layer, Option, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { HostError } from "@agent-board/runner"
 import { expectedLabel } from "./names.ts"
 
@@ -22,26 +23,60 @@ export interface CommandResult {
 export class RexCommands extends Context.Service<RexCommands, {
   run(argv: ReadonlyArray<string>): Effect.Effect<CommandResult, HostError>
 }>()("@agent-board/host-rex/RexCommands") {
-  /** Spawns the real `rex`. Never logs the argv: a start's carries the session's environment. */
-  static readonly layer = Layer.succeed(
+  /**
+   * Spawns the real `rex` through the `ChildProcessSpawner` the program provides, so a test can
+   * swap either. Never logs the argv: a start's carries the session's environment.
+   */
+  static readonly layer: Layer.Layer<RexCommands, never, ChildProcessSpawner.ChildProcessSpawner> = Layer.effect(
     RexCommands,
-    RexCommands.of({
-      run: (argv) =>
-        Effect.tryPromise({
-          try: async () => {
-            const proc = Bun.spawn([...argv], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
-            const [stdout, stderr, exitCode] = await Promise.all([
-              new Response(proc.stdout).text(),
-              new Response(proc.stderr).text(),
-              proc.exited,
-            ])
-            return { exitCode, stdout, stderr }
-          },
-          catch: (cause) => fail("command", `could not run ${argv[0] ?? "(nothing)"}: ${String(cause)}`, cause),
-        }),
+    Effect.gen(function*() {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      return RexCommands.of({
+        run: (argv) =>
+          collect(argv).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.mapError((reason) => fail("command", `could not run ${argv[0] ?? "(nothing)"}: ${reason}`)),
+          ),
+      })
     }),
   )
 }
+
+/**
+ * Runs argv to its end with stdin closed and collects stdout, stderr and the exit code; fails with
+ * the kind of failure only, never the argv. The child
+ * stays in our process group (`detached: false`), as a plain spawn would, so ending its scope never
+ * signals a group the command left behind (a server it started, say).
+ */
+export const collect = (argv: ReadonlyArray<string>) =>
+  Effect.scoped(Effect.gen(function*() {
+    const [command, ...args] = argv
+    if (command === undefined) return yield* Effect.fail("no command")
+    const proc = yield* ChildProcess.make(command, args, { stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: false })
+    const [stdout, stderr, exitCode] = yield* Effect.all(
+      [Stream.mkString(Stream.decodeText(proc.stdout)), Stream.mkString(Stream.decodeText(proc.stderr)), proc.exitCode],
+      { concurrency: "unbounded" },
+    )
+    return { exitCode: Number(exitCode), stdout, stderr } satisfies CommandResult
+  })).pipe(
+    // Only the kind of failure (NotFound, PermissionDenied, ...): the platform's message and cause carry the argv.
+    Effect.mapError((e) => typeof e === "string" ? e : e.reason._tag),
+  )
+
+/**
+ * The `ChildProcessSpawner` the program already runs with (`BunServices` in the CLI), read when the
+ * layer is built. `layer()` is typed as needing nothing because the runner builds its Host layer
+ * that way; it dies naming the gap when no spawner is there.
+ */
+export const ambientSpawner: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner> = Layer.effect(
+  ChildProcessSpawner.ChildProcessSpawner,
+  Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner).pipe(
+    Effect.flatMap(Option.match({
+      onNone: () => Effect.die(new Error("no ChildProcessSpawner: provide BunServices.layer to run rex")),
+      onSome: Effect.succeed,
+    })),
+  ),
+)
 
 // --- Rex's JSON -------------------------------------------------------------------------------
 
