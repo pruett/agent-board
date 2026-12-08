@@ -21,19 +21,24 @@ const boardConfig = Effect.gen(function*() {
 
 export const serve = Command.make(
   "serve",
-  {},
-  Effect.fn(function*() {
+  {
+    quiet: Flag.Boolean("quiet").pipe(
+      Flag.withDescription("No log line per request; errors and Postgres connection news still print"),
+      Flag.withDefault(false),
+    ),
+  },
+  Effect.fn(function*(o) {
     const config: BoardConfig = yield* boardConfig
     // Loaded here, not at the top: Board and pg are big, and only this command needs them.
     const server = yield* Effect.promise(() => import("@agent-board/board-server"))
     yield* Effect.scoped(Effect.gen(function*() {
-      const serving = yield* server.serve(config).pipe(Effect.mapError((e) => new Refused({ message: e.message })))
+      const serving = yield* server.serve({ ...config, quiet: o.quiet }).pipe(Effect.mapError((e) => new Refused({ message: e.message })))
       for (const line of server.describeServing(serving)) yield* Console.log(line)
       yield* Effect.never
     }))
   }),
 ).pipe(Command.withDescription(
-  "Serve the board on this machine, on Postgres, at the config file's url, until stopped; settings in [board] (databaseUrl, port, files), tokens from BOARD_TOKEN, BOARD_OWNER_ID, BOARD_OWNER_HANDLE, BOARD_TOKENS",
+  "Serve the board on this machine, on Postgres, at the config file's url, until stopped, logging a line per request (--quiet for errors only); settings in [board] (databaseUrl, port, files), tokens from BOARD_TOKEN, BOARD_OWNER_ID, BOARD_OWNER_HANDLE, BOARD_TOKENS",
 ))
 
 /** pg_dump: on the PATH, else where Homebrew puts it (launchd's PATH is short). */

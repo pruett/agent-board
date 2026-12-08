@@ -12,6 +12,11 @@ import { postgres } from "@vercel/board/backend-postgres"
 import { makeTokenAuth } from "@board/auth-token"
 import { fsBlob } from "@board/blob-fs"
 import { Effect, Redacted, Schema, Scope } from "effect"
+import pg from "pg"
+import { type Log, logRequests, makeLog, messageOf, noteCaller, watchPool } from "./log.ts"
+
+export { isConnectionError, logRequests, makeLog, messageOf, noteCaller, safePath, stamp, watchPool } from "./log.ts"
+export type { Log, LogOptions, WatchedPool } from "./log.ts"
 
 export type ServeOptions = {
   /** The board's public URL, `http://localhost:8788/api/board`; its path is the mount. */
@@ -24,6 +29,12 @@ export type ServeOptions = {
   readonly databaseUrl: Redacted.Redacted<string>
   /** The folder that keeps attachments. */
   readonly files: string
+  /** No line per request; errors and database news still print. Default false. */
+  readonly quiet?: boolean
+  /** Where log lines go. Default: stdout. */
+  readonly write?: (line: string) => void
+  /** Tokens to keep out of every line, besides the database password. Default: `BOARD_TOKEN`. */
+  readonly secrets?: ReadonlyArray<string>
 }
 
 /** What is serving, for the startup lines. */
@@ -58,20 +69,28 @@ export const describeDatabase = (connectionString: string): string => {
   }
 }
 
-/** Any message from pg or Board with the password taken out, in case one quotes the URL. */
-const scrub = (text: string, databaseUrl: Redacted.Redacted<string>): string => {
-  const secret = Redacted.value(databaseUrl)
+/**
+ * A scrubber for any text from pg, Board or a request: the connection string becomes
+ * `describeDatabase`'s, and its password, each secret (8 characters or more) and any bearer
+ * credential become `[redacted]`.
+ */
+export const makeScrub = (databaseUrl: Redacted.Redacted<string>, secrets: ReadonlyArray<string> = []) => {
+  const url = Redacted.value(databaseUrl)
   let password = ""
   try {
-    password = decodeURIComponent(new URL(secret).password)
+    password = decodeURIComponent(new URL(url).password)
   } catch {}
-  let out = text.split(secret).join(describeDatabase(secret))
-  if (password.length > 0) out = out.split(password).join("[redacted]")
-  return out
+  // Longest first, so a secret that contains another is replaced whole.
+  const hidden = [...(password ? [password] : []), ...secrets.filter((s) => s.length >= 8)].sort((a, b) => b.length - a.length)
+  return (text: string): string => {
+    let out = url.length > 0 ? text.split(url).join(describeDatabase(url)) : text
+    for (const secret of hidden) out = out.split(secret).join("[redacted]")
+    return out.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/=-]+/gi, "$1 [redacted]")
+  }
 }
 
-const failure = (what: string, databaseUrl: Redacted.Redacted<string>) => (cause: unknown) =>
-  new ServeError({ message: scrub(`${what}: ${cause instanceof Error ? cause.message : String(cause)}`, databaseUrl) })
+const failure = (what: string, scrub: (text: string) => string) => (cause: unknown) =>
+  new ServeError({ message: scrub(`${what}: ${messageOf(cause)}`) })
 
 /**
  * Serve the board until the scope closes: migrate the database (`autoMigrate`, and once up front so
@@ -88,22 +107,46 @@ export const serve = (options: ServeOptions): Effect.Effect<Serving, ServeError,
         })
       ),
     )
+    const secrets = options.secrets ?? [process.env.BOARD_TOKEN ?? ""]
+    const scrub = makeScrub(options.databaseUrl, secrets)
+    const log: Log = makeLog({
+      write: options.write ?? ((line) => console.log(line)),
+      scrub,
+      quiet: options.quiet ?? false,
+    })
     const blob = fsBlob(options.files)
+    // Our own pool, so its errors (a dropped connection, a failed query) reach the log; the
+    // backend leaves a pool it was given open, so closing ends it after the backend.
+    const pool = yield* Effect.acquireRelease(
+      Effect.sync(() => new pg.Pool({ connectionString: Redacted.value(options.databaseUrl), max: 10 })),
+      (p) => Effect.promise(() => p.end()).pipe(Effect.ignore),
+    )
     const backend = yield* Effect.acquireRelease(
-      Effect.sync(() => postgres({ connectionString: Redacted.value(options.databaseUrl), blob, autoMigrate: true })),
+      Effect.sync(() => postgres({ pool: watchPool(pool, log), blob, autoMigrate: true })),
       (b) => Effect.promise(() => b.close()).pipe(Effect.ignore),
     )
-    yield* Effect.tryPromise({ try: () => backend.migrate(), catch: failure("could not migrate the database", options.databaseUrl) })
-    const schema = yield* Effect.tryPromise({ try: () => backend.tables(), catch: failure("could not read the schema version", options.databaseUrl) })
+    yield* Effect.tryPromise({ try: () => backend.migrate(), catch: failure("could not migrate the database", scrub) })
+    const schema = yield* Effect.tryPromise({ try: () => backend.tables(), catch: failure("could not read the schema version", scrub) })
 
     const basePath = new URL(options.url).pathname.replace(/\/+$/, "")
-    const team = board({ url: options.url, basePath, backend, authenticate })
+    const team = board({
+      url: options.url,
+      basePath,
+      backend,
+      // Who called, for the request's log line.
+      authenticate: (request) =>
+        authenticate(request).then((principal) => {
+          noteCaller(principal?.id)
+          return principal
+        }),
+    })
+    const fetch = logRequests((request) => team.fetch(request), log)
     const hostname = options.hostname ?? defaultHostname(options.url)
     const server = yield* Effect.acquireRelease(
       Effect.try({
         // idleTimeout 0: long polls and the event stream stay open as long as the client wants.
-        try: () => Bun.serve({ port: options.port, hostname, idleTimeout: 0, fetch: (request) => team.fetch(request) }),
-        catch: failure(`could not listen on ${hostname}:${options.port}`, options.databaseUrl),
+        try: () => Bun.serve({ port: options.port, hostname, idleTimeout: 0, fetch }),
+        catch: failure(`could not listen on ${hostname}:${options.port}`, scrub),
       }),
       (s) => Effect.promise(() => s.stop(true)),
     )
