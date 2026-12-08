@@ -90,7 +90,7 @@ export const self = (): ReadonlyArray<string> =>
     ? [process.execPath, "--no-env-file", process.argv[1]]
     : [process.execPath]
 
-/** HQ in Rex: the orchestrator, the HQ map beside it, the runner below the map. */
+/** HQ in Rex: the orchestrator on the left, the HQ map on the right, the runner in its own tab. */
 const upRex = Effect.fn(function*(settings: Settings) {
   if (!Bun.which("rex")) return yield* new Refused({ message: "rex is not on the PATH; agent-board up --host rex needs Rex" })
   const toRefused = (e: { readonly reason: string }) => new Refused({ message: e.reason })
@@ -111,22 +111,19 @@ const upRex = Effect.fn(function*(settings: Settings) {
   }
   if (Option.isNone(orchestrator)) return yield* new Refused({ message: "the orchestrator did not stay up in Rex" })
 
-  // The right column: the map above the runner. Whichever is missing opens beside the other.
+  // The orchestrator on the left, the map filling the right (60%); the runner's logs in their own tab.
   const running = yield* run(hq.live(Rex.mapName)).pipe(Effect.mapError(toRefused))
-  const runner = yield* run(hq.live(Rex.runnerName)).pipe(Effect.mapError(toRefused))
   const map = Option.isSome(running)
     ? running.value
-    : yield* run(
-      Option.isSome(runner)
-        ? hq.split(runner.value, "above", 45, Rex.mapName, homedir(), [...self(), "map"])
-        : hq.split(orchestrator.value, "right", 42, Rex.mapName, homedir(), [...self(), "map"]),
-    ).pipe(Effect.mapError(toRefused))
+    : yield* run(hq.split(orchestrator.value, "right", 60, Rex.mapName, homedir(), [...self(), "map"])).pipe(Effect.mapError(toRefused))
   yield* Console.log(`map: ${Option.isSome(running) ? "running" : "started"} (${map})`)
 
+  const runner = yield* run(hq.live(Rex.runnerName)).pipe(Effect.mapError(toRefused))
   if (Option.isSome(runner)) yield* Console.log(`runner: running (${runner.value})`)
   else {
-    const block = yield* run(hq.split(map, "below", 55, Rex.runnerName, homedir(), [...self(), "runner", "--host", "rex"])).pipe(Effect.mapError(toRefused))
-    yield* Console.log(`runner: started (${block})`)
+    const block = yield* run(hq.tab(orchestrator.value, "⚙ runner", Rex.runnerName, homedir(), [...self(), "runner", "--host", "rex"]))
+      .pipe(Effect.mapError(toRefused))
+    yield* Console.log(`runner: started in its own tab (${block})`)
   }
 
   yield* run(hq.select).pipe(Effect.ignore)

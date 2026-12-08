@@ -282,7 +282,7 @@ export const make = (config: RexConfig = {}) =>
     return Host.of({ start, status, stop, show, projects, closeProject })
   })
 
-/** What `up` needs beyond the host: find HQ's panes and open the map and runner beside the orchestrator. */
+/** What `up` needs beyond the host: find HQ's panes, open the map beside the orchestrator and the runner in its own tab. */
 export const hq = Effect.gen(function*() {
   const rex = yield* makeClient
 
@@ -311,6 +311,20 @@ export const hq = Effect.gen(function*() {
       return block.value
     })
 
+  /** Open `argv` in a new tab of `anchor`'s session, the tab titled `title`, the block labelled `name`; returns its block. */
+  const tab = (anchor: string, title: string, name: string, cwd: string, argv: ReadonlyArray<string>) =>
+    Effect.gen(function*() {
+      const holder = yield* rex.sessionOf("up", anchor)
+      if (Option.isNone(holder)) return yield* fail("up", `no session holds ${anchor}`)
+      const sessionId = holder.value.sessionId
+      const result = yield* rex.rex(["window", "new", title, "-s", sessionId, "-c", cwd, "--focus=false", "--json", "--", ...argv])
+      if (result.exitCode !== 0) return yield* fail("up", `rex could not open ${name}: ${describe(result)}`)
+      const block = decodeJson(Created, result.stdout).pipe(Option.flatMap((o) => Option.fromNullishOr(o.block_ids?.[0])))
+      if (Option.isNone(block)) return yield* fail("up", `rex printed no block for ${name}`)
+      yield* rex.setBlockLabel("up", sessionId, block.value, name).pipe(Effect.ignore)
+      return block.value
+    })
+
   /** Put HQ first in Rex's session list and ask the app to show it (needs Remote Control; best effort). */
   const select = Effect.gen(function*() {
     const all = yield* rex.sessions("up")
@@ -323,7 +337,7 @@ export const hq = Effect.gen(function*() {
     yield* rex.rex(["--timeout", "3s", "do", "session.select", `session_id=${session.session_id}`]).pipe(Effect.ignore)
   })
 
-  return { live, split, select }
+  return { live, split, tab, select }
 })
 
 /** The Rex Host over a `RexCommands` the caller provides (tests use a fake). */
