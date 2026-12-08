@@ -254,6 +254,9 @@ export const render = (
       lines.push(dim(clip("  [a-z] answer a question, or show a blocked agent", width)))
     }
     lines.push(dim("─".repeat(Math.max(0, width))))
+  } else {
+    lines.push(`${green("📥 nothing needs you")}${dim(clip("  · ⌘K Agent Board: Needs You…", width - 21))}`)
+    lines.push(dim("─".repeat(Math.max(0, width))))
   }
   row("", `${roleIcon.orchestrator} orchestrator`, snap.orchestrator)
   row("", "⚙ runner", snap.runner)
