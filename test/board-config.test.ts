@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Exit, Option, Redacted } from "effect"
 import { decodeBoardConfig } from "../packages/cli/src/settings.ts"
+import { configJsonSchema } from "../packages/cli/src/agentsConfig.ts"
 import { backupName, pgDumpTarget, toPrune } from "../packages/cli/src/backup.ts"
 import { defaultHostname, describeDatabase } from "@agent-board/board-server"
 
@@ -41,6 +42,14 @@ describe("[board] in config.toml", () => {
     expect(refusal(decode({ url: "http://localhost:8788/api/board", board: { databaseUrl: "$NOPE" } }))).toContain("$NOPE")
     expect(refusal(decode({ url: "http://localhost:8788/api/board", board: { databaseUrl: "x", port: 70000 } }))).toContain("port")
     expect(refusal(decode({ board: { databaseUrl: "x" } }))).toContain("url")
+  })
+
+  test("config.schema.json describes [board] for editors", () => {
+    const board = (configJsonSchema() as { properties: Record<string, any> }).properties.board
+    expect(board.required).toEqual(["databaseUrl"])
+    expect(board.properties.port).toMatchObject({ minimum: 1, maximum: 65535 })
+    for (const key of ["databaseUrl", "port", "files"]) expect(board.properties[key].description).toBeString()
+    expect(board.description).toContain("board serve")
   })
 })
 

@@ -366,12 +366,19 @@ export const readSettings = (at?: string): Effect.Effect<Settings, Refused, File
  * Postgres, at the `url` above. Not part of `Settings`, so writing the settings keeps it as written.
  */
 export const BoardTable = Schema.Struct({
-  /** The Postgres connection string, or `"$NAME"` to read it from the environment. Never printed. */
-  databaseUrl: Schema.String.check(Schema.isMinLength(1, { message: "must be a connection string or $NAME" })),
-  /** The port to listen on; default the url's port. */
-  port: Schema.optionalKey(Schema.Int.check(Schema.makeFilter((n: number) => (n >= 1 && n <= 65535) || "must be 1 to 65535"))),
-  /** Where attachments are kept; default `~/.local/state/agent-board/files`. */
-  files: Schema.optionalKey(Schema.String),
+  databaseUrl: Schema.String.check(Schema.isMinLength(1, { message: "must be a connection string or $NAME" })).annotate({
+    description: "The Postgres connection string, or \"$NAME\" to read it from the environment. Never printed.",
+  }),
+  port: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }, { message: "must be 1 to 65535" })).annotate({
+      description: "The port to listen on; default the url's port.",
+    }),
+  ),
+  files: Schema.optionalKey(Schema.String.annotate({
+    description: "Where attachments are kept; default ~/.local/state/agent-board/files.",
+  })),
+}).annotate({
+  description: "This machine serves the board: `agent-board board serve` on Postgres, at the top-level url. One database is one board.",
 })
 
 /** Where `board serve` keeps files and `board backup` its dumps, by default. */
