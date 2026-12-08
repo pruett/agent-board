@@ -7,7 +7,7 @@
  */
 import { Effect, Option, Schema } from "effect"
 import { type AgentStatus, blocksOf, makeClient } from "./rex.ts"
-import { hqLabel, mapName, projectPrefix, roleIcon, runnerName, standingName } from "./index.ts"
+import { boardName, hqLabel, mapName, projectPrefix, roleIcon, runnerName, standingName } from "./index.ts"
 
 export interface Agent {
   readonly blockId: string
@@ -82,7 +82,7 @@ export const snapshot = Effect.gen(function*() {
       for (const b of blocks) {
         if (b.label === standingName("orchestrator")) orchestrator = yield* agent(b.blockId, "orchestrator")
         else if (b.label === runnerName) runner = yield* agent(b.blockId, "runner")
-        else if (b.label !== mapName) {
+        else if (b.label !== mapName && b.label !== boardName) {
           const { role, task } = parseTab(b.windowLabel)
           hqContributors.push(yield* agent(b.blockId, role, task))
         }

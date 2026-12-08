@@ -30,6 +30,7 @@ export const unknownExitCode = -1
 export {
   expectedLabel,
   hqLabel,
+  boardName,
   mapName,
   projectLabel,
   projectPrefix,

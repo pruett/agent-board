@@ -111,7 +111,7 @@ const upRex = Effect.fn(function*(settings: Settings) {
   }
   if (Option.isNone(orchestrator)) return yield* new Refused({ message: "the orchestrator did not stay up in Rex" })
 
-  // The orchestrator on the left, the map filling the right (60%); the runner's logs in their own tab.
+  // The orchestrator on the left, the map filling the right (60%); the runner in the "logs" tab.
   const running = yield* run(hq.live(Rex.mapName)).pipe(Effect.mapError(toRefused))
   const map = Option.isSome(running)
     ? running.value
@@ -121,9 +121,9 @@ const upRex = Effect.fn(function*(settings: Settings) {
   const runner = yield* run(hq.live(Rex.runnerName)).pipe(Effect.mapError(toRefused))
   if (Option.isSome(runner)) yield* Console.log(`runner: running (${runner.value})`)
   else {
-    const block = yield* run(hq.tab(orchestrator.value, "⚙ runner", Rex.runnerName, homedir(), [...self(), "runner", "--host", "rex"]))
+    const block = yield* run(hq.tab(orchestrator.value, "logs", Rex.runnerName, homedir(), [...self(), "runner", "--host", "rex"]))
       .pipe(Effect.mapError(toRefused))
-    yield* Console.log(`runner: started in its own tab (${block})`)
+    yield* Console.log(`runner: started in the logs tab (${block})`)
   }
 
   yield* run(hq.select).pipe(Effect.ignore)
