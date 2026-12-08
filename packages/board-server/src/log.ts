@@ -10,6 +10,7 @@
  *   2026-12-08 14:03:20 postgres: connection back after 6s (3 connection errors)
  */
 import { AsyncLocalStorage } from "node:async_hooks"
+import type { EventEmitter } from "node:events"
 import type { Pool, PoolClient, QueryResult } from "pg"
 
 export type Log = {
@@ -171,53 +172,95 @@ const codeOf = (cause: unknown) => {
   return typeof code === "string" ? ` (${code})` : ""
 }
 
+/** Errors that mean Postgres can't be reached at all, not that one connection was dropped. */
+const UNREACHABLE_CODES = new Set(["ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EHOSTUNREACH", "EAI_AGAIN", "57P03"])
+const isUnreachable = (cause: unknown): boolean => {
+  const code = connectionCodeOf(cause) ?? (typeof cause === "object" && cause !== null ? (cause as { code?: unknown }).code : undefined)
+  return (typeof code === "string" && UNREACHABLE_CODES.has(code)) || /timeout exceeded when trying to connect|ECONNREFUSED/i.test(messageOf(cause))
+}
+
+/** The events a checked-out client takes listeners for, forwarded so Board's `checkout` can hear it. */
+type Listen = (event: "error", listener: (cause: Error) => void) => unknown
+
+/** A connection out of a `WatchedPool`: pg's `query` and `release`, and its "error" event. */
+export type WatchedClient = {
+  query(text: string, values?: unknown[]): Promise<QueryResult>
+  release(error?: unknown): void
+  on: Listen
+  once: Listen
+  off: Listen
+  removeListener: Listen
+}
+
 /** What the board needs of a pg Pool (`PgPool` in `@vercel/board/backend-postgres`). */
 export type WatchedPool = {
   query(text: string, values?: unknown[]): Promise<QueryResult>
-  connect(): Promise<{ query(text: string, values?: unknown[]): Promise<QueryResult>; release(error?: unknown): void }>
+  connect(): Promise<WatchedClient>
   end(): Promise<void>
 }
 
 /**
- * The pool, logging what goes wrong: an idle client's lost connection (the Pool's "error" event),
- * a failed connect, a failed query, and the first success after the connection was lost. While it
- * is down, further connection failures are counted, not each printed.
+ * The pool, logging what goes wrong: a client's lost connection (the Pool's "error" event for an
+ * idle one, the client's own for one checked out), a failed connect, a failed query, and the first
+ * success after Postgres could not be reached. While it is down, further connection failures are
+ * counted, not each printed. A dropped connection alone is not an outage: pg makes a new one, so
+ * the next success after it says nothing.
+ *
+ * A checked-out client is heard until it is released, and its on/once/off/removeListener reach the
+ * real client: pg-pool stops listening to a client it hands out, and an "error" nobody hears is an
+ * uncaught exception that ends the process.
  */
 export const watchPool = (pool: Pick<Pool, "query" | "connect" | "end" | "on">, log: Log, now: () => number = Date.now): WatchedPool => {
-  let down: { since: number; failures: number } | null = null
-  const lost = (what: string, cause: unknown) => {
+  let down: { since: number; failures: number; outage: boolean } | null = null
+  const lost = (what: string, cause: unknown, outage: boolean) => {
     if (down) {
       down.failures++
+      down.outage ||= outage
       return
     }
-    down = { since: now(), failures: 1 }
+    down = { since: now(), failures: 1, outage }
     log.error(`postgres: ${what}: ${messageOf(cause)}`)
   }
+  const dropped = (cause: unknown) => lost("connection lost", cause, false)
   const failed = (cause: unknown): never => {
-    if (isConnectionError(cause)) lost("connection lost", cause)
+    if (isConnectionError(cause)) lost(isUnreachable(cause) ? "cannot connect" : "connection lost", cause, isUnreachable(cause))
     else log.error(`postgres: query failed${codeOf(cause)}: ${messageOf(cause)}`)
     throw cause
   }
   const ok = <A>(value: A): A => {
-    if (down) {
+    if (down?.outage) {
       const seconds = Math.round((now() - down.since) / 1000)
       log.error(`postgres: connection back after ${seconds}s (${down.failures} connection error${down.failures === 1 ? "" : "s"})`)
-      down = null
     }
+    down = null
     return value
   }
-  pool.on("error", (cause) => lost("connection lost", cause))
-  const wrap = (client: PoolClient) => ({
-    query: (text: string, values?: unknown[]) => client.query(text, values).then(ok, failed),
-    release: (error?: unknown) => client.release(error),
-  })
+  pool.on("error", dropped)
+  const wrap = (client: PoolClient): WatchedClient => {
+    // pg's Client is an EventEmitter; @types/pg leaves that out of PoolClient.
+    const events = client as unknown as EventEmitter
+    events.on("error", dropped)
+    let released = false
+    return {
+      query: (text, values) => client.query(text, values).then(ok, failed),
+      release: (error) => {
+        if (!released) events.off("error", dropped)
+        released = true
+        client.release(error as Error | boolean | undefined)
+      },
+      on: (event, listener) => events.on(event, listener),
+      once: (event, listener) => events.once(event, listener),
+      off: (event, listener) => events.off(event, listener),
+      removeListener: (event, listener) => events.removeListener(event, listener),
+    }
+  }
   return {
     query: (text, values) => pool.query(text, values).then(ok, failed),
     connect: () =>
       pool.connect().then(
         (client) => ok(wrap(client)),
         (cause): never => {
-          lost("cannot connect", cause)
+          lost("cannot connect", cause, true)
           throw cause
         },
       ),

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { EventEmitter } from "node:events"
 import { Redacted } from "effect"
-import { logRequests, makeLog, makeScrub, noteCaller, safePath, watchPool } from "@agent-board/board-server"
+import { authSecrets, logRequests, makeLog, makeScrub, noteCaller, safePath, watchPool } from "@agent-board/board-server"
 
 const PASSWORD = "pg-pa55word-xyz"
 const DB = Redacted.make(`postgres://kevin:${PASSWORD}@db.example:5432/agent_board`)
@@ -83,9 +83,19 @@ class FakePool extends EventEmitter {
     if (this.failWith) throw this.failWith
     return { rows: [], rowCount: 0 }
   }
+  /** The clients handed out, each an EventEmitter like pg's Client. */
+  clients: Array<EventEmitter & { released: boolean }> = []
   async connect() {
     if (this.failWith) throw this.failWith
-    return { query: () => this.query(), release: () => {} }
+    const client = Object.assign(new EventEmitter(), {
+      released: false,
+      query: () => this.query(),
+      release: () => {
+        client.released = true
+      },
+    })
+    this.clients.push(client)
+    return client
   }
   async end() {}
 }
@@ -121,5 +131,58 @@ describe("Postgres pool lines", () => {
       `postgres: query failed (42P01): relation "x" does not exist`,
     ])
     clean(lines)
+  })
+
+  test("a checked-out client's 'error' is heard and logged, scrubbed; listeners reach the client", async () => {
+    const { lines, log } = capture()
+    const pool = new FakePool()
+    const watched = watchPool(pool as never, log)
+    const client = await watched.connect()
+    const real = pool.clients[0]!
+    // Board's checkout() listens on the client it holds; that must reach the real client.
+    const heard: unknown[] = []
+    const board = (e: Error) => heard.push(e)
+    client.on("error", board)
+    expect(real.listenerCount("error")).toBe(2)
+
+    // pg emits this when the server ends the connection under a transaction; unheard, it throws.
+    const cause = new Error(`Connection terminated unexpectedly (postgres://kevin:${PASSWORD}@db.example:5432/agent_board ${TOKEN})`)
+    expect(() => real.emit("error", cause)).not.toThrow()
+    expect(heard).toEqual([cause])
+
+    client.off("error", board)
+    client.release(cause)
+    expect(real.released).toBe(true)
+    expect(real.listenerCount("error")).toBe(0)
+
+    // A dropped connection is not an outage: the next success says nothing.
+    await watched.query("select 1")
+    expect(lines.map((l) => l.slice(20))).toEqual([
+      "postgres: connection lost: Connection terminated unexpectedly (postgres://kevin@db.example:5432/agent_board [redacted])",
+    ])
+    clean(lines)
+  })
+
+  test("an idle client's 'error' then a good query: no 'connection back' line", async () => {
+    const { lines, log } = capture()
+    const pool = new FakePool()
+    const watched = watchPool(pool as never, log)
+    pool.emit("error", new Error("Connection terminated unexpectedly"))
+    await watched.query("select 1")
+    pool.emit("error", new Error("terminating connection due to administrator command"))
+    expect(lines.map((l) => l.slice(20))).toEqual([
+      "postgres: connection lost: Connection terminated unexpectedly",
+      "postgres: connection lost: terminating connection due to administrator command",
+    ])
+  })
+})
+
+describe("authSecrets", () => {
+  test("the board's token, each agent token's key, and the agent tokens' setting", () => {
+    const key = "a".repeat(64)
+    const agents = JSON.stringify({ [key]: { id: "token:agent:lead", handle: "lead" } })
+    expect(authSecrets({ token: Redacted.make(TOKEN), agents: Redacted.make(agents) } as never)).toEqual([TOKEN, agents, key])
+    expect(authSecrets({ token: Redacted.make(TOKEN), agents: Redacted.make("not json") } as never)).toEqual([TOKEN, "not json"])
+    expect(authSecrets({ token: Redacted.make(TOKEN) } as never)).toEqual([TOKEN])
   })
 })

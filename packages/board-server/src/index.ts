@@ -37,7 +37,7 @@ export type ServeOptions = {
   readonly auth: TokenAuthSettings
   /** What messages call each `auth` setting. Default: the config file's keys. */
   readonly authNames?: TokenAuthNames
-  /** Tokens to keep out of every line, besides the database password and `auth.token`. */
+  /** Tokens to keep out of every line, besides the database password and every token in `auth`. */
   readonly secrets?: ReadonlyArray<string>
 }
 
@@ -91,6 +91,22 @@ export const makeScrub = (databaseUrl: Redacted.Redacted<string>, secrets: Reado
     for (const secret of hidden) out = out.split(secret).join("[redacted]")
     return out.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/=-]+/gi, "$1 [redacted]")
   }
+}
+
+/**
+ * Every token in the auth settings, to keep out of the log: the board's token, and each agent
+ * token's entry (its sha256 key) and the agent tokens' setting as written.
+ */
+export const authSecrets = (auth: TokenAuthSettings): ReadonlyArray<string> => {
+  const out = [Redacted.value(auth.token)]
+  if (auth.agents === undefined) return out
+  const json = Redacted.value(auth.agents)
+  out.push(json.trim())
+  try {
+    const parsed: unknown = JSON.parse(json)
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) out.push(...Object.keys(parsed))
+  } catch {}
+  return out
 }
 
 /** The config file's keys, for messages about the token settings. */
@@ -163,7 +179,7 @@ export const serve = (options: ServeOptions): Effect.Effect<Serving, ServeError,
     const authenticate = yield* makeTokenAuthFrom(options.auth, options.authNames ?? configNames).pipe(
       Effect.mapError((e) => new ServeError({ message: `the board's token settings: ${e.message}` })),
     )
-    const secrets = [Redacted.value(options.auth.token), ...(options.secrets ?? [])]
+    const secrets = [...authSecrets(options.auth), ...(options.secrets ?? [])]
     const scrub = makeScrub(options.databaseUrl, secrets)
     const log: Log = makeLog({
       write: options.write ?? ((line) => console.log(line)),
