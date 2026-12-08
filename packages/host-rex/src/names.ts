@@ -13,7 +13,7 @@ export const standingName = (role: "orchestrator" | "lead", project?: string): s
 /** The fixed block labels of HQ's other panes, opened by `up`. */
 export const mapName = "ab-map"
 export const runnerName = "ab-runner"
-/** The local board server's pane (`wrangler dev`), when it runs in HQ's logs tab beside the runner. */
+/** The local board server's pane (`agent-board board serve`), in HQ's logs tab beside the runner; `up` opens it when config.toml has `[board]`. */
 export const boardName = "ab-board"
 
 /** The blocks that mark a session as HQ, whatever it is called now. */

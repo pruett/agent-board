@@ -6,8 +6,9 @@
  * machine's runner as a tab there (`ab-runner`); Herdr switched to HQ.
  *
  * Rex: one Rex session, `🧭 agent-board`, whose HQ tab holds the orchestrator on the left and, on
- * the right, the HQ map (every project session and its agents, live) above the runner. The runner
- * opens each project as its own Rex session after HQ.
+ * the right, the HQ map (every project session and its agents, live); the runner in the logs tab,
+ * with `board serve` beside it when config.toml has a `[board]` table. The runner opens each
+ * project as its own Rex session after HQ.
  */
 import { mkdirSync } from "node:fs"
 import { homedir } from "node:os"
@@ -20,7 +21,7 @@ import * as Rex from "@agent-board/host-rex"
 import { manual } from "../assets.ts"
 import { Refused, refused } from "../errors.ts"
 import { agentTexts, loadMachineAgents, rolePrompt, sessionAgent } from "../agentsConfig.ts"
-import { detectHost, readSettings, type Settings } from "../settings.ts"
+import { detectHost, hasBoardTable, readRawConfig, readSettings, type Settings } from "../settings.ts"
 import { asCaller } from "../who.ts"
 
 /** The runner's terminal in HQ. */
@@ -112,18 +113,32 @@ const upRex = Effect.fn(function*(settings: Settings) {
   if (Option.isNone(orchestrator)) return yield* new Refused({ message: "the orchestrator did not stay up in Rex" })
 
   // The orchestrator on the left, the map filling the right (60%); the runner in the "logs" tab.
-  const running = yield* run(hq.live(Rex.mapName)).pipe(Effect.mapError(toRefused))
-  const map = Option.isSome(running)
-    ? running.value
+  const mapRunning = yield* run(hq.live(Rex.mapName)).pipe(Effect.mapError(toRefused))
+  const map = Option.isSome(mapRunning)
+    ? mapRunning.value
     : yield* run(hq.split(orchestrator.value, "right", 60, Rex.mapName, homedir(), [...self(), "map"])).pipe(Effect.mapError(toRefused))
-  yield* Console.log(`map: ${Option.isSome(running) ? "running" : "started"} (${map})`)
+  yield* Console.log(`map: ${Option.isSome(mapRunning) ? "running" : "started"} (${map})`)
 
-  const runner = yield* run(hq.live(Rex.runnerName)).pipe(Effect.mapError(toRefused))
-  if (Option.isSome(runner)) yield* Console.log(`runner: running (${runner.value})`)
-  else {
-    const block = yield* run(hq.tab(orchestrator.value, "logs", Rex.runnerName, homedir(), [...self(), "runner", "--host", "rex"]))
+  const running = yield* run(hq.live(Rex.runnerName)).pipe(Effect.mapError(toRefused))
+  let runner: string
+  if (Option.isSome(running)) {
+    runner = running.value
+    yield* Console.log(`runner: running (${runner})`)
+  } else {
+    runner = yield* run(hq.tab(orchestrator.value, "logs", Rex.runnerName, homedir(), [...self(), "runner", "--host", "rex"]))
       .pipe(Effect.mapError(toRefused))
-    yield* Console.log(`runner: started in the logs tab (${block})`)
+    yield* Console.log(`runner: started in the logs tab (${runner})`)
+  }
+
+  // With a [board] table, this machine serves the board: `board serve` beside the runner.
+  if (hasBoardTable(yield* readRawConfig())) {
+    const serving = yield* run(hq.live(Rex.boardName)).pipe(Effect.mapError(toRefused))
+    if (Option.isSome(serving)) yield* Console.log(`board: running (${serving.value})`)
+    else {
+      const block = yield* run(hq.split(runner, "right", 50, Rex.boardName, homedir(), [...self(), "board", "serve"]))
+        .pipe(Effect.mapError(toRefused))
+      yield* Console.log(`board: started beside the runner (${block})`)
+    }
   }
 
   yield* run(hq.select).pipe(Effect.ignore)
@@ -176,4 +191,4 @@ export const up = Command.make(
     yield* sh(["herdr-app", "do", "space.select", "--id", Herdr.hqSpace])
     yield* Console.log(`HQ: ${Herdr.hqName}`)
   }),
-).pipe(Command.withDescription("Open HQ in Herdr or Rex: the orchestrator, idle, and this machine's runner (and in Rex, the HQ map); safe to rerun"))
+).pipe(Command.withDescription("Open HQ in Herdr or Rex: the orchestrator, idle, and this machine's runner (and in Rex, the HQ map, and board serve when config.toml has [board]); safe to rerun"))
