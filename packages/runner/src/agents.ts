@@ -40,6 +40,8 @@ const text = (description: string) => Schema.optionalKey(Text.annotate({ descrip
 export const Harness = Schema.Struct({
   /** The program and its fixed flags, without model or prompt, e.g. ["claude", "--permission-mode", "auto"]. */
   command: Command.annotate({ description: "The program and its fixed flags, without model or prompt, e.g. [\"claude\", \"--permission-mode\", \"auto\"]." }),
+  /** The model id a session gets when its role, the board and its model name give none. */
+  model: Schema.optionalKey(Schema.String.annotate({ description: "The model id a session gets when its role, the board and its model name give none, e.g. \"fusion\" for devin." })),
   /** The flag before a model id; default `--model`. Empty: this harness takes no model. */
   modelFlag: Schema.optionalKey(Schema.String.annotate({ description: "The flag before a model id; default `--model`. Empty: this harness takes no model." })),
   /** The arguments a headless run puts before the prompt (claude: ["-p"], codex: ["exec"]); the host's default when absent. */
@@ -240,7 +242,8 @@ export const resolveAgent = (
       }),
     )
   }
-  const id = named === undefined ? modelName : named.id
+  // The role's or board's model, else the harness's own default.
+  const id = (named === undefined ? modelName : named.id) ?? harness.model
   const flag = harness.modelFlag ?? "--model"
   const command = [
     ...(own.command ?? harness.command),

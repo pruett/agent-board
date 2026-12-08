@@ -64,6 +64,15 @@ describe("resolveAgent", () => {
     expect(Result.getOrThrow(resolveAgent(base, "lead")).promptArgs).toBeUndefined()
   })
 
+  test("a harness's model is the default: a role or the board naming one wins", () => {
+    const c = config({ ...base.file, harnesses: { ...base.file.harnesses, devin: { command: ["devin"], model: "fusion" } }, roles: { lead: { harness: "devin" } } })
+    expect(Result.getOrThrow(resolveAgent(c, "lead")).command).toEqual(["devin", "--model", "fusion"])
+    expect(Result.getOrThrow(resolveAgent(c, "lead", { "lead.model": "swe-2-1" })).command).toEqual(["devin", "--model", "swe-2-1"])
+    const own = config({ ...c.file, roles: { lead: { harness: "devin", model: "x" } } })
+    expect(Result.getOrThrow(resolveAgent(own, "lead")).model).toBe("x")
+    expect(Result.getOrThrow(resolveAgent(c, "reviewer")).command).toEqual(["claude", "--permission-mode", "auto"]) // a harness with no model passes none
+  })
+
   test("a harness the file does not define is an error naming who asked for it", () => {
     const bad = config({ ...base.file, models: { m: { harness: "gemini" } }, roles: { lead: { model: "m" } } })
     const r = resolveAgent(bad, "lead")
