@@ -22,28 +22,42 @@ process: a restart drops what was pending, and a claim past its `until` is claim
 
 ## Start the board
 
-On the machine that serves it, add a `[board]` table to `~/.config/agent-board/config.toml`
-(beside the top-level `url`), then run `agent-board board serve`:
+The board's database is Postgres 17 from Homebrew, on the machine that serves it:
+
+```sh
+brew install postgresql@17
+brew services start postgresql@17
+createdb agent_board
+```
+
+Every setting is in `~/.config/agent-board/config.toml`, none in the shell's environment. Add a
+`[board]` table beside the top-level `url` and `token` (`agent-board init` writes those):
 
 ```toml
 url = "http://localhost:8788/api/board"
+token = "…"                                 # the board's one token, for the owner and every role
 
 [board]
-databaseUrl = "postgres://localhost:5432/agent_board"   # a connection string, "$NAME" or "op://vault/item/field"
+databaseUrl = "postgres://localhost:5432/agent_board"
 # port = 8788                               # default: the url's port
 # files = "~/.local/state/agent-board/files" # attachments
+# ownerId = "token:user:pruett"             # who the token signs in as (the default)
+# ownerHandle = "pruett"                    # (the default)
+# tokens = "op://vault/item/field"          # optional per-agent tokens: JSON, "$NAME" or op://
 ```
 
-```sh
-export BOARD_TOKEN=<at least 32 characters>   # the owner's token; BOARD_OWNER_ID, BOARD_OWNER_HANDLE, BOARD_TOKENS optional
-agent-board board serve
-```
+Then run `agent-board board serve`, or `agent-board up`, which opens it in Rex HQ's logs tab (the
+`ab-board` pane beside the runner) when `[board]` is set.
 
 It applies Board's schema on start (`autoMigrate`), listens on 127.0.0.1 when the url is
 loopback, and prints the backend, schema version, files folder and URL (the database URL without
-its password). In Rex, `agent-board up` opens it in the `ab-board` pane beside the runner when
-`[board]` is set. `agent-board board backup` writes `pg_dump -Fc` dumps to
-`~/.local/state/agent-board/backups/` and keeps the newest 14; `scripts/launchd/` runs it nightly.
+its password). When Postgres is not running it says so: `could not reach Postgres at
+postgres://localhost:5432/agent_board (connection refused): is it running? brew services start
+postgresql@17`.
+
+Backups: `agent-board board backup` writes `pg_dump -Fc` dumps to
+`~/.local/state/agent-board/backups/` and keeps the newest 14. Install the nightly run (03:30) from
+`scripts/launchd/dev.agent-board.backup.plist`; `scripts/launchd/README.md` has the steps.
 
 `spike/` holds the first experiment (2026-11-22), which ran Board inside a Cloudflare Durable
 Object; see `spike/README.md`. That hosting was retired in #8409.
@@ -62,12 +76,12 @@ Two things stay out of git on purpose. Recreate them on each machine:
    `bun run vb …` from the repo root (or `bun run --cwd <repo> vb …` from anywhere):
    `scripts/vb.ts` takes `BOARD_TOKEN` and `BOARD_URL` from the environment if set, else from
    `.env`, and `BOARD_URL` defaults to `http://localhost:8788/api/board`. It is the same
-   `BOARD_TOKEN` that `board serve` was started with:
+   token as config.toml's top-level `token`, which `board serve` signs the owner in with:
    ```bash
    printf 'BOARD_TOKEN=%s\n' "$BOARD_TOKEN" > .env.tmp && chmod 600 .env.tmp && mv .env.tmp .env
    bun run vb whoami
    ```
-2. **Agents** share the board's one token: `agent-board init --token <BOARD_TOKEN>`. Roles are told
+2. **Agents** share the board's one token: `agent-board init --token <token>`. Roles are told
    apart by the `ab.from` label on what they write, not by token.
 
 ## Run agents on a machine
@@ -84,7 +98,7 @@ machine's PATH. While developing, `bun run agent-board <args>` runs it from sour
 (`$XDG_CONFIG_HOME` if set; mode 600; refuses to replace them without `--force`):
 
 ```sh
-agent-board init --url http://localhost:8788/api/board --token <BOARD_TOKEN> --machine mac-1
+agent-board init --url http://localhost:8788/api/board --token <token> --machine mac-1
 ```
 
 | Flag | Default | What it sets |
@@ -92,7 +106,7 @@ agent-board init --url http://localhost:8788/api/board --token <BOARD_TOKEN> --m
 | `--url` | (required) | The board, `https://…/api/board` |
 | `--machine` | `<host>-<6 hex>`: the host name, lowercased, and a hash of the machine's id (macOS IOPlatformUUID, Linux `/etc/machine-id`, else a random id kept in `~/.local/state/agent-board/machine-id`); read fresh each run and not saved. `agent-board machine` shows it and where it came from | This machine's name, in setting keys and token names |
 | `--roles` | `orchestrator,lead,implementer,reviewer,researcher` | Roles this machine's runner serves |
-| `--token` | (required) | The board's token (`BOARD_TOKEN`), shared by every role |
+| `--token` | (required) | The board's token, shared by every role (`board serve` signs the owner in with it) |
 | `--max` | `4` | Sessions at once on this machine |
 | `--root` | `~/agent-board/work` | Where a session runs until its lead saves `working_directory.<machine>`: `<root>/<project>`, and `<root>/orchestrator` for the orchestrator |
 | `--agent` | `claude` | The agent command for every role, without the prompt (`config init` moves it into the agent settings) |
