@@ -1,6 +1,8 @@
 node_modules/
+.wrangler/
 .board/
 dist/
+.dev.vars
 *.log
 spike/shot.png
 spike/prd.md
