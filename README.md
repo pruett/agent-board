@@ -189,7 +189,9 @@ it cannot edit in place, such as one with older keys to move, is rewritten whole
 comments). An older `config.json` is moved to `config.toml` the first time the CLI reads it, and kept
 as `config.json.migrated`. The host is never stored: the runner and `up` start sessions where
 agent-board itself runs (Rex inside Rex, Herdr inside Herdr, else Rex); `--host` or
-`AGENT_BOARD_HOST` picks another (`headless` for background `claude -p`).
+`AGENT_BOARD_HOST` picks another (`headless` for background `claude -p`). The `token` may be
+`"$NAME"` (or `"${NAME}"`), read from the environment, so the file can live in a dotfiles repo; a
+config file that is a symlink is written through to the file it points at.
 
 ```toml
 #:schema ./config.schema.json

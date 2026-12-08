@@ -1,6 +1,6 @@
 /** The agent settings in config.toml: harnesses, models, roles and env, layered over the built-in defaults. */
 import { describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, type FileSystem, Option, type Path, Redacted, Result } from "effect"
@@ -254,6 +254,57 @@ harness = "claude"
     expect(written).toMatchObject({ token, machine: "m1", models: { mine: { harness: "claude" } } })
     expect(statSync(path).mode & 0o777).toBe(0o600)
     expect((await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))).file.models?.mine).toEqual({ harness: "claude" })
+  })
+})
+
+describe("a token written as $NAME", () => {
+  const good = { url: "https://example.com/api/board", machine: "m1", serve: ["lead"], maxSessions: 2, defaultRoot: "/tmp/w" }
+  const token = "e".repeat(40)
+
+  test("is read from the environment, is kept as $NAME when the settings are written back, and never prints", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ab-tokenref-"))
+    const path = join(dir, "config.toml")
+    writeFileSync(path, encodeToml({ ...good, token: "$AB_TEST_TOKEN" }))
+    process.env.AB_TEST_TOKEN = token
+    try {
+      const settings = await run(readSettings(path))
+      expect(Redacted.value(settings.token)).toBe(token)
+      await run(writeSettings({ ...settings, machine: "m2" }, path))
+      const written = Result.getOrThrow(parseToml(readFileSync(path, "utf8")))
+      expect(written).toMatchObject({ token: "$AB_TEST_TOKEN", machine: "m2" })
+      expect(readFileSync(path, "utf8")).not.toContain(token)
+      // ${NAME} works too; a short value is refused without printing it.
+      writeFileSync(path, encodeToml({ ...good, token: "${AB_TEST_TOKEN}" }))
+      expect(Redacted.value((await run(readSettings(path))).token)).toBe(token)
+      process.env.AB_TEST_TOKEN = "short-secret"
+      const short = await run(Effect.flip(readSettings(path)))
+      expect(short.message).toContain("$AB_TEST_TOKEN")
+      expect(short.message).not.toContain("short-secret")
+      delete process.env.AB_TEST_TOKEN
+      expect((await run(Effect.flip(readSettings(path)))).message).toContain("token is $AB_TEST_TOKEN, which is not set")
+    } finally {
+      delete process.env.AB_TEST_TOKEN
+    }
+  })
+})
+
+describe("a config file that is a symlink", () => {
+  test("is written through: the link stays and its target gets the new text, mode 600", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ab-symlink-"))
+    mkdirSync(join(dir, "dotfiles"))
+    mkdirSync(join(dir, "agent-board"))
+    const target = join(dir, "dotfiles", "config.toml")
+    const link = join(dir, "agent-board", "config.toml")
+    const token = "s".repeat(40)
+    writeFileSync(target, `# mine\n${encodeToml({ url: "https://example.com/api/board", machine: "m1", token, serve: ["lead"], maxSessions: 2, defaultRoot: "/tmp/w" })}\n# kept\n[models.mine]\nharness = "claude"\n`)
+    symlinkSync(target, link)
+    const settings = await run(readSettings(link))
+    await run(writeSettings({ ...settings, machine: "m2" }, link))
+    expect(lstatSync(link).isSymbolicLink()).toBe(true)
+    const text = readFileSync(target, "utf8")
+    expect(text).toContain('machine = "m2"')
+    expect(text).toContain("# kept\n[models.mine]")
+    expect(statSync(target).mode & 0o777).toBe(0o600)
   })
 })
 

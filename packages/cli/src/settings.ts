@@ -7,11 +7,13 @@
  * included. An older `config.json` (JSON with comments) beside it is moved into config.toml on the
  * first read and kept as `config.json.migrated`. Decoded with Schema, not ConfigProvider: the file is
  * one nested value that also feeds the agents layers. A missing or malformed value is an error naming
- * the field; the token decodes as Redacted, so no message or log ever carries it.
+ * the field; the token decodes as Redacted, so no message or log ever carries it. The token may be
+ * `"$NAME"`, read from the environment, so the file itself holds no secret; a config file that is a
+ * symlink is written through to its target.
  */
 import { homedir } from "node:os"
 import { BunServices } from "@effect/platform-bun"
-import { Console, Effect, FileSystem, Layer, Path, Result, Schema } from "effect"
+import { Console, Effect, FileSystem, Layer, Option, Path, Result, Schema } from "effect"
 import { Role } from "@agent-board/protocol"
 import { Refused } from "./errors.ts"
 import { encodeToml, parseToml, replaceTopLevel } from "./toml.ts"
@@ -35,6 +37,18 @@ export const Token = Schema.String.check(
 
 /** A token in the config file: a string there, Redacted once decoded, so it never prints. */
 export const RedactedToken = Schema.RedactedFromValue(Token)
+
+/** `$NAME` or `${NAME}`: a value read from the environment instead of written in the file. */
+const reference = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/
+
+/** The variable a `$NAME` value names, if it is one. */
+const referenced = (value: unknown): string | undefined => {
+  const m = typeof value === "string" ? reference.exec(value) : null
+  return m === null ? undefined : (m[1] ?? m[2])
+}
+
+/** The `$NAME` each decoded settings value's token came from, so writing it back keeps the reference. */
+const tokenRefs = new WeakMap<object, string>()
 
 /** Which host the runner starts sessions in. Never stored: see `detectHost`. */
 export const HostName = Schema.Literals(["herdr", "rex", "headless"])
@@ -229,9 +243,15 @@ export const writeConfigText = (
   at?: string,
 ): Effect.Effect<void, Refused, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
-    const path = yield* pathOr(at)
+    const given = yield* pathOr(at)
     const fs = yield* FileSystem.FileSystem
     const paths = yield* Path.Path
+    // Through a symlink (a config file kept in a dotfiles repo), write the file it points at, so the
+    // rename replaces that file and the link stays.
+    const linked = yield* fs.readLink(given).pipe(Effect.option)
+    const path = Option.isNone(linked)
+      ? given
+      : yield* fs.realPath(given).pipe(Effect.orElseSucceed(() => paths.resolve(paths.dirname(given), linked.value)))
     const tmp = `${path}.${process.pid}.${++writes}.tmp`
     yield* Effect.gen(function*() {
       yield* fs.makeDirectory(paths.dirname(path), { recursive: true, mode: 0o700 })
@@ -259,11 +279,24 @@ export const writeRawConfig = (
 export const hasSettings = (raw: Record<string, unknown>): boolean => "url" in raw
 
 /** Decode a settings value; the error names the field. */
-export const decodeSettings = (input: unknown, path: string): Effect.Effect<Settings, Refused> => {
-  const decoded = Schema.decodeUnknownResult(Settings)(upgrade(input))
-  return Result.isSuccess(decoded)
-    ? Effect.succeed(decoded.success)
-    : Effect.fail(new Refused({ message: `settings file ${path}: ${describeIssue(decoded.failure)}` }))
+export const decodeSettings = (
+  input: unknown,
+  path: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Effect.Effect<Settings, Refused> => {
+  const raw = upgrade(input)
+  // A token written as "$NAME" is read from this process's environment, so the file can be shared.
+  const name = typeof raw === "object" && raw !== null ? referenced((raw as { token?: unknown }).token) : undefined
+  if (name !== undefined && !env[name]) {
+    return Effect.fail(new Refused({ message: `settings file ${path}: token is $${name}, which is not set in this environment` }))
+  }
+  const decoded = Schema.decodeUnknownResult(Settings)(name === undefined ? raw : { ...(raw as object), token: env[name] })
+  if (Result.isFailure(decoded)) {
+    const issue = describeIssue(decoded.failure)
+    return Effect.fail(new Refused({ message: `settings file ${path}: ${name === undefined ? issue : `$${name}: ${issue}`}` }))
+  }
+  if (name !== undefined) tokenRefs.set(decoded.success, (raw as { token: string }).token)
+  return Effect.succeed(decoded.success)
 }
 
 /** The settings file, or a refusal saying how to make one. */
@@ -310,9 +343,15 @@ export const writeSettings = (
     const existing = upgrade(parsed) as Record<string, unknown>
     const owned = [...Object.keys(Settings.fields), ...retired]
     const others = Object.fromEntries(Object.entries(existing).filter(([key]) => !owned.includes(key)))
-    const encoded = yield* Schema.encodeEffect(Settings)(settings).pipe(
+    const plain = yield* Schema.encodeEffect(Settings)(settings).pipe(
       Effect.mapError((cause) => new Refused({ message: `could not write ${path}: ${describeIssue(cause)}` })),
     )
+    // A token that came from "$NAME" is written back as "$NAME": the one it was decoded from, else the
+    // file's own when that names the same value.
+    const fileRef = referenced(parsed.token) === undefined ? undefined : parsed.token as string
+    const ref = tokenRefs.get(settings) ??
+      (fileRef !== undefined && process.env[referenced(fileRef)!] === plain.token ? fileRef : undefined)
+    const encoded = ref === undefined ? plain : { ...plain, token: ref }
     // Edit in place unless the upgrade moved a key (typesafeApiKey into env, a roles list to serve).
     const inPlace = text !== undefined && !("typesafeApiKey" in parsed) && !Array.isArray(parsed.roles)
       ? replaceTopLevel(text, owned, encoded)

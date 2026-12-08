@@ -11,7 +11,7 @@
  *   - BOARD_URL and BOARD_TOKEN in the environment, when both are set;
  *   - with --token-from-env, BOARD_TOKEN from the environment and --board-url (or BOARD_URL);
  *   - otherwise $XDG_CONFIG_HOME/agent-board/config.toml (default ~/.config): url, machine,
- *     token, projects; an older config.json there when the CLI has not moved it to config.toml yet.
+ *     token (a literal, or "$NAME" read from the environment), projects; an older config.json there when the CLI has not moved it to config.toml yet.
  * --board-url overrides the URL either way. BOARD_PROJECTS (comma-separated) overrides projects,
  * BOARD_MACHINE the machine name. Only the listen URL and the board URL are ever logged.
  */
@@ -58,8 +58,13 @@ const fromFile = Effect.gen(function*() {
   if (typeof s.url !== "string" || !isUrl(s.url)) return yield* refuse(`${path}: url must be an http or https URL`)
   if (typeof s.machine !== "string" || s.machine === "") return yield* refuse(`${path}: machine is missing`)
   if (typeof s.token !== "string" || s.token === "") return yield* refuse(`${path}: token is missing; run agent-board init --token <BOARD_TOKEN>`)
+  // A token written as "$NAME" or "${NAME}" is read from this process's environment.
+  const ref = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/.exec(s.token)
+  const name = ref === null ? undefined : (ref[1] ?? ref[2])!
+  const token = name === undefined ? s.token : env[name]
+  if (!token) return yield* refuse(`${path}: token is $${name}, which is not set in this environment`)
   const projects = Array.isArray(s.projects) ? s.projects.filter((p): p is string => typeof p === "string") : []
-  return { boardUrl: s.url, token: s.token, machine: s.machine, projects } satisfies Resolved
+  return { boardUrl: s.url, token, machine: s.machine, projects } satisfies Resolved
 })
 
 /** The board, token, machine and projects, by the precedence in the header comment. */
