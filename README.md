@@ -131,7 +131,7 @@ agent-board init --url http://localhost:8788/api/board --token <BOARD_TOKEN> --m
 | Flag | Default | What it sets |
 |---|---|---|
 | `--url` | (required) | The board, `https://…/api/board` |
-| `--machine` | the host name, lowercased, read fresh each run and not saved | This machine's name, in setting keys and token names |
+| `--machine` | `<host>-<6 hex>`: the host name, lowercased, and a hash of the machine's id (macOS IOPlatformUUID, Linux `/etc/machine-id`, else a random id kept in `~/.local/state/agent-board/machine-id`); read fresh each run and not saved. `agent-board machine` shows it and where it came from | This machine's name, in setting keys and token names |
 | `--roles` | `orchestrator,lead,implementer,reviewer,researcher` | Roles this machine's runner serves |
 | `--token` | (required) | The board's token (`BOARD_TOKEN`), shared by every role |
 | `--max` | `4` | Sessions at once on this machine |

@@ -16,6 +16,7 @@ import { BunServices } from "@effect/platform-bun"
 import { Console, Effect, FileSystem, Layer, Option, Path, Result, Schema } from "effect"
 import { Role } from "@agent-board/protocol"
 import { Refused } from "./errors.ts"
+import { type MachineId, machineId } from "./machineId.ts"
 import { encodeToml, parseToml, replaceTopLevel } from "./toml.ts"
 
 /** A board URL: http or https. */
@@ -36,14 +37,21 @@ export const Token = Schema.String.check(
 )
 
 /**
- * This machine's name when the config file names none: its host name (before the first dot),
- * lowercased, with anything but letters, digits and `-` made `-`. Read fresh each time, so one config
- * file can be shared between machines, each still named for itself.
+ * The host name's part before the first dot, lowercased, with anything but letters, digits and `-`
+ * made `-`: what an older version named the machine by default.
  */
-export const defaultMachine = (host: string = hostname()): string =>
+export const hostSlug = (host: string = hostname()): string =>
   host.split(".")[0]!.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/^-+/, "").slice(0, 40) || "machine"
 
-/** Settings whose machine came from the host name, not the file: writing them back leaves it out. */
+/**
+ * This machine's name when the config file names none: `<host slug>-<6 hex>`, the hex from a hash of
+ * the machine's id (see machineId.ts), so two machines with one host name still differ. Read fresh
+ * each run, so one config file can be shared between machines, each still named for itself.
+ */
+export const defaultMachine = (host: string = hostname(), id: MachineId = machineId()): string =>
+  `${hostSlug(host).slice(0, 33).replace(/-+$/, "") || "machine"}-${id.hash}`
+
+/** Settings whose machine is the default name, not the file's: writing them back leaves it out. */
 const hostNamed = new WeakSet<object>()
 
 /** A token in the config file: a string there, Redacted once decoded, so it never prints. */
@@ -87,7 +95,7 @@ const Command = Schema.Array(Schema.String).check(Schema.isMinLength(1, { messag
 export const Settings = Schema.Struct({
   /** The board's mount, `https://…/api/board`. */
   url: BoardUrl,
-  /** This machine's name; the host name when the file names none (see `defaultMachine`). */
+  /** This machine's name; `<host>-<6 hex>` when the file names none (see `defaultMachine`). */
   machine: MachineName,
   /** The board's token, shared by every role; who speaks is the `ab.from` label. Never printed. */
   token: RedactedToken,
@@ -296,7 +304,7 @@ export const decodeSettings = (
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): Effect.Effect<Settings, Refused> => {
   const given = upgrade(input)
-  // No machine in the file: this machine's host name.
+  // No machine in the file: this machine's default name.
   const fromHost = typeof given === "object" && given !== null && !("machine" in given)
   const raw = fromHost ? { ...(given as object), machine: defaultMachine() } : given
   // A token written as "$NAME" is read from this process's environment, so the file can be shared.
@@ -368,7 +376,7 @@ export const writeSettings = (
     const fileRef = referenced(parsed.token) === undefined ? undefined : parsed.token as string
     const ref = tokenRefs.get(settings) ??
       (fileRef !== undefined && process.env[referenced(fileRef)!] === plain.token ? fileRef : undefined)
-    // A machine named by the host name stays out of the file, so the file still fits any machine.
+    // A machine with the default name stays out of the file, so the file still fits any machine.
     const hostName = hostNamed.has(settings) || (!("machine" in parsed) && text !== undefined && plain.machine === defaultMachine())
     const { machine: _machine, ...rest } = plain
     const named = hostName ? rest : plain

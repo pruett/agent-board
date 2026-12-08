@@ -1,12 +1,14 @@
 /** The agent settings in config.toml: harnesses, models, roles and env, layered over the built-in defaults. */
 import { describe, expect, test } from "bun:test"
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect, type FileSystem, Option, type Path, Redacted, Result } from "effect"
+import { Effect, type FileSystem, Option, type Path, Redacted, Result, Schema } from "effect"
 import { type AgentsConfig, buildPrompt, mergeLayers, promptTexts, resolveAgent } from "@agent-board/runner"
 import { loadAgents, rolePrompt } from "../packages/cli/src/agentsConfig.ts"
-import { defaultMachine, detectHost, platformLayer, readSettings, writeSettings } from "../packages/cli/src/settings.ts"
+import { defaultMachine, detectHost, hostSlug, MachineName, platformLayer, readSettings, writeSettings } from "../packages/cli/src/settings.ts"
+import { type MachineIdDeps, readMachineId } from "../packages/cli/src/machineId.ts"
 import { encodeToml, parseToml } from "../packages/cli/src/toml.ts"
 
 /** Run a config effect with the Bun file system. */
@@ -311,9 +313,15 @@ describe("a token written as $NAME", () => {
 })
 
 describe("the machine's name", () => {
-  test("is the host name when the file names none, and stays out of the file when written back", async () => {
-    expect(defaultMachine("Kevin-Pruett.local")).toBe("kevin-pruett")
-    expect(defaultMachine("Box_1.example.com")).toBe("box-1")
+  test("is the host name and a hash of the machine's id when the file names none, and stays out of the file when written back", async () => {
+    const id = { hash: "a1b2c3", source: "test" }
+    expect(hostSlug("Kevin-Pruett.local")).toBe("kevin-pruett")
+    expect(defaultMachine("Kevin-Pruett.local", id)).toBe("kevin-pruett-a1b2c3")
+    expect(defaultMachine("Box_1.example.com", id)).toBe("box-1-a1b2c3")
+    // Long host names are cut so the name still fits 40 characters.
+    expect(defaultMachine("x".repeat(60), id)).toBe("x".repeat(33) + "-a1b2c3")
+    expect(Schema.is(MachineName)(defaultMachine("x".repeat(60), id))).toBe(true)
+    expect(defaultMachine("---", id)).toBe("machine-a1b2c3")
     const dir = mkdtempSync(join(tmpdir(), "ab-machine-"))
     const path = join(dir, "config.toml")
     const token = "h".repeat(40)
@@ -327,6 +335,50 @@ describe("the machine's name", () => {
     // A name in the file wins, and is kept.
     await run(writeSettings({ ...settings, machine: "named" }, path))
     expect((await run(readSettings(path))).machine).toBe("named")
+  })
+})
+
+describe("the machine's id", () => {
+  const deps = (over: Partial<MachineIdDeps> & { files?: Record<string, string> }): MachineIdDeps & { written: Record<string, string> } => {
+    const files: Record<string, string> = { ...over.files }
+    const written: Record<string, string> = {}
+    return {
+      platform: "linux",
+      readFile: (p) => files[p],
+      writeFile: (p, t) => {
+        if (p in files) throw new Error("exists")
+        files[p] = t
+        written[p] = t
+      },
+      ioreg: () => undefined,
+      stateFile: "/state/agent-board/machine-id",
+      randomId: () => "random-1",
+      ...over,
+      written,
+    }
+  }
+  const sha6 = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 6)
+
+  test("on macOS is IOPlatformUUID, hashed", () => {
+    const id = readMachineId(deps({ platform: "darwin", ioreg: () => `  "IOPlatformUUID" = "ABCD-1234"\n` }))
+    expect(id).toEqual({ hash: sha6("ABCD-1234"), source: "macOS IOPlatformUUID" })
+    expect(JSON.stringify(id)).not.toContain("ABCD-1234")
+  })
+
+  test("on Linux is /etc/machine-id, else dbus's", () => {
+    expect(readMachineId(deps({ files: { "/etc/machine-id": "e1\n", "/var/lib/dbus/machine-id": "d1" } })))
+      .toEqual({ hash: sha6("e1"), source: "/etc/machine-id" })
+    expect(readMachineId(deps({ files: { "/etc/machine-id": "\n", "/var/lib/dbus/machine-id": "d1\n" } })))
+      .toEqual({ hash: sha6("d1"), source: "/var/lib/dbus/machine-id" })
+  })
+
+  test("else is a random id made once in the state directory", () => {
+    const d = deps({ platform: "darwin" })
+    const first = readMachineId(d)
+    expect(first).toEqual({ hash: sha6("random-1"), source: "/state/agent-board/machine-id" })
+    expect(d.written).toEqual({ "/state/agent-board/machine-id": "random-1\n" })
+    // The next read keeps it.
+    expect(readMachineId({ ...d, randomId: () => "random-2" })).toEqual(first)
   })
 })
 

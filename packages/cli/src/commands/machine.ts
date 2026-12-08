@@ -11,14 +11,17 @@ import { jevClassifier } from "../jev.ts"
 import { loadAgents, sessionAgent } from "../agentsConfig.ts"
 import { Refused, Usage } from "../errors.ts"
 import { json, printJson } from "../io.ts"
+import { machineId } from "../machineId.ts"
 import {
   BoardUrl,
   decodeSettings,
+  defaultMachine,
   expandHome,
   detectHost,
   HostName,
   MachineName,
   hasSettings,
+  hostSlug,
   readRawConfig,
   readSettings,
   type Settings,
@@ -45,7 +48,7 @@ export const init = Command.make(
     url: Flag.String("url").pipe(Flag.withDescription("The board's URL, https://…/api/board"), Flag.withSchema(BoardUrl)),
     token: Flag.String("token").pipe(Flag.withDescription("The board's token (BOARD_TOKEN), shared by every role")),
     machine: Flag.String("machine").pipe(
-      Flag.withDescription("This machine's name, saved in the file; default the host name, read fresh each run and not saved"),
+      Flag.withDescription("This machine's name, saved in the file; default <host>-<6 hex of a hash of the machine's id>, read fresh each run and not saved"),
       Flag.withSchema(MachineName),
       Flag.optional,
     ),
@@ -176,6 +179,7 @@ export const runner = Command.make(
     const token = () => settings.token
     const config: RunnerConfig = {
       machine: settings.machine,
+      formerMachine: hostSlug(),
       roles: served,
       ...(projects.length > 0 ? { projects } : {}),
       maxSessions,
@@ -233,4 +237,19 @@ export const runner = Command.make(
   }),
 ).pipe(Command.withDescription("Claim tasks for this machine's roles and start a session for each; runs until interrupted"))
 
-export const machineCommands = [init, runner] as const
+export const machine = Command.make(
+  "machine",
+  { json },
+  Effect.fn(function*(o) {
+    const path = yield* settingsPath()
+    const raw = yield* readRawConfig(path)
+    const named = typeof raw.machine === "string" ? raw.machine : undefined
+    const id = machineId()
+    const name = named ?? defaultMachine()
+    const source = named !== undefined ? `machine in ${path}` : `host name ${hostSlug()} + hash of ${id.source}`
+    if (o.json) return yield* printJson({ machine: name, source, ...(named === undefined ? { idSource: id.source } : {}) })
+    yield* Console.log(`${name}\n  from ${source}`)
+  }),
+).pipe(Command.withDescription("This machine's name and where it comes from: the config file's machine, else <host>-<6 hex of a hash of the machine's id>"))
+
+export const machineCommands = [init, runner, machine] as const
