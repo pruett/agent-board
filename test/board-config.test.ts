@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Exit, Option, Redacted } from "effect"
-import { decodeBoardAuth, decodeBoardConfig } from "../packages/cli/src/settings.ts"
+import { decodeBoardAuth, decodeBoardConfig, defaultDatabaseUrl } from "../packages/cli/src/settings.ts"
 import { configJsonSchema } from "../packages/cli/src/agentsConfig.ts"
 import { backupName, pgDumpTarget, toPrune } from "../packages/cli/src/backup.ts"
 import { databaseFailure, defaultHostname, describeDatabase, messageOf, serve } from "@agent-board/board-server"
@@ -25,6 +25,18 @@ describe("[board] in config.toml", () => {
     expect(Redacted.value(config.databaseUrl)).toBe("postgres://localhost/board")
   })
 
+  test("no databaseUrl: the local brew Postgres's agent_board as the current user; an explicit one wins", () => {
+    expect(defaultDatabaseUrl("kevin")).toBe("postgres://kevin@localhost:5432/agent_board")
+    const empty = decode({ url: "http://localhost:8788/api/board", board: {} })
+    const derived = Option.getOrThrow(Exit.isSuccess(empty) ? empty.value : Option.none())
+    expect(Redacted.value(derived.databaseUrl)).toBe(defaultDatabaseUrl())
+    expect(derived.databaseDerived).toBe(true)
+    const exit = decode({ url: "http://localhost:8788/api/board", board: { databaseUrl: "postgres://elsewhere:6543/b" } })
+    const explicit = Option.getOrThrow(Exit.isSuccess(exit) ? exit.value : Option.none())
+    expect(Redacted.value(explicit.databaseUrl)).toBe("postgres://elsewhere:6543/b")
+    expect(explicit.databaseDerived).toBe(false)
+  })
+
   test("$NAME reads the database url from the environment; port and files override", () => {
     const exit = decode(
       { url: "https://board.example/api/board", board: { databaseUrl: "$BOARD_DB", port: 9000, files: "/data/files" } },
@@ -47,7 +59,7 @@ describe("[board] in config.toml", () => {
 
   test("config.schema.json describes [board] for editors", () => {
     const board = (configJsonSchema() as { properties: Record<string, any> }).properties.board
-    expect(board.required).toEqual(["databaseUrl"])
+    expect(board.required ?? []).toEqual([])
     expect(board.properties.port).toMatchObject({ minimum: 1, maximum: 65535 })
     for (const key of ["databaseUrl", "port", "files", "ownerId", "ownerHandle", "tokens"]) expect(board.properties[key].description).toBeString()
     expect(board.properties.ownerId.description).toContain("token:user:pruett")
@@ -128,7 +140,7 @@ describe("board serve's token settings, from config.toml", () => {
       auth: { token: Redacted.make(TOKEN), ownerId: "token:user:pruett", ownerHandle: "pruett" },
     }))).then(() => "started", (e: unknown) => messageOf(e))
     expect(message).toBe(
-      "could not reach Postgres at postgres://kevin@localhost:1/agent_board (connection refused): is it running? brew services start postgresql@17",
+      "could not reach Postgres at postgres://kevin@localhost:1/agent_board (connection refused): is it running? agent-board up starts it (brew services start postgresql@17)",
     )
   })
 
@@ -142,6 +154,14 @@ describe("board serve's token settings, from config.toml", () => {
     expect(remote.message).toBe("could not reach Postgres at postgres://db.example/board (connection refused): is it running?")
     const other = databaseFailure("could not migrate", Redacted.make("postgres://db/board"), (t) => t)(new Error("database \"board\" does not exist"))
     expect(other.message).toBe("could not migrate: database \"board\" does not exist")
+  })
+
+  test("a missing database (SQLSTATE 3D000) says how to make it", () => {
+    const missing = Object.assign(new Error("database \"agent_board\" does not exist"), { code: "3D000" })
+    const local = databaseFailure("could not migrate", Redacted.make("postgres://kevin@localhost:5432/agent_board"), (t) => t)(missing)
+    expect(local.message).toBe(
+      "Postgres at postgres://kevin@localhost:5432/agent_board has no such database: agent-board up creates it, or createdb it",
+    )
   })
 })
 

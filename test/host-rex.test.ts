@@ -245,6 +245,21 @@ describe("hq map", () => {
     expect(reports[2]).toStartWith("\x1b]7501;state=blocked:app=agent-board:")
   })
 
+  test("HQ's own panes (map, board serve, the Postgres log) are not agents on the map", async () => {
+    const fake = fakeRex([
+      { id: "session:hq", label: hqLabel, blocks: [
+        { id: "block:o", label: "ab-orchestrator", window: "🧭 HQ", exit: null, status: "idle" },
+        { id: "block:m", label: "ab-map", window: "🧭 HQ", exit: null },
+        { id: "block:r", label: "ab-runner", window: "logs", exit: null },
+        { id: "block:b", label: "ab-board", window: "logs", exit: null },
+        { id: "block:p", label: "ab-postgres", window: "logs", exit: null },
+      ] },
+    ])
+    const snap = await Effect.runPromise(snapshot.pipe(Effect.provide(fake.layer)))
+    expect(snap.runner?.blockId).toBe("block:r")
+    expect(snap.hqContributors).toEqual([])
+  })
+
   test("questions waiting on the owner come first, flag their project, and each reports its own blocked record", () => {
     const snap = {
       hqContributors: [],

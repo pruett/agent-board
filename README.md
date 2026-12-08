@@ -22,12 +22,10 @@ process: a restart drops what was pending, and a claim past its `until` is claim
 
 ## Start the board
 
-The board's database is Postgres 17 from Homebrew, on the machine that serves it:
+The board's database is Postgres 17 from Homebrew, on the machine that serves it. Install it once:
 
 ```sh
 brew install postgresql@17
-brew services start postgresql@17
-createdb agent_board
 ```
 
 Every setting is in `~/.config/agent-board/config.toml`, none in the shell's environment. Add a
@@ -38,7 +36,7 @@ url = "http://localhost:8788/api/board"
 token = "…"                                 # the board's one token, for the owner and every role
 
 [board]
-databaseUrl = "postgres://localhost:5432/agent_board"
+# databaseUrl = "postgres://you@localhost:5432/agent_board" # default: agent_board on the brew service, as you
 # port = 8788                               # default: the url's port
 # files = "~/.local/state/agent-board/files" # attachments
 # ownerId = "token:user:pruett"             # who the token signs in as (the default)
@@ -46,14 +44,22 @@ databaseUrl = "postgres://localhost:5432/agent_board"
 # tokens = "op://vault/item/field"          # optional per-agent tokens: JSON, "$NAME" or op://
 ```
 
-Then run `agent-board board serve`, or `agent-board up`, which opens it in Rex HQ's logs tab (the
-`ab-board` pane beside the runner) when `[board]` is set.
+Then `agent-board up` does the rest: it checks Postgres with `pg_isready`, starts the brew service
+when it is down (`brew services start postgresql@17`; launchd keeps it up across reboots after
+that), creates the `agent_board` database when it is missing, and reports `postgres: running`,
+`started` or `failed: <reason>`. Then it opens `board serve` in Rex HQ's logs tab (the `ab-board`
+pane beside the runner) and the brew Postgres log under it (`ab-postgres`, tailing
+`$(brew --prefix)/var/log/postgresql@17.log`). When Postgres fails, `up` says why and does not
+start `board serve`. An explicit `databaseUrl` wins over the default; `up` starts the brew service
+only for a database on this machine.
 
-It applies Board's schema on start (`autoMigrate`), listens on 127.0.0.1 when the url is
-loopback, and prints the backend, schema version, files folder and URL (the database URL without
-its password). When Postgres is not running it says so: `could not reach Postgres at
-postgres://localhost:5432/agent_board (connection refused): is it running? brew services start
-postgresql@17`.
+`agent-board board serve` runs the server alone. It applies Board's schema on start
+(`autoMigrate`; Board needs no Postgres extension), listens on 127.0.0.1 when the url is loopback,
+and prints the backend, schema version, files folder and URL (the database URL without its
+password). When Postgres is not running it says so: `could not reach Postgres at
+postgres://you@localhost:5432/agent_board (connection refused): is it running? agent-board up starts
+it (brew services start postgresql@17)`; when the database is missing, that `agent-board up`
+creates it.
 
 Backups: `agent-board board backup` writes `pg_dump -Fc` dumps to
 `~/.local/state/agent-board/backups/` and keeps the newest 14. Install the nightly run (03:30) from

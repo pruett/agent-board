@@ -116,18 +116,33 @@ const unreachable: Record<string, string> = {
 /**
  * Why the database could not be used: for a connection that could not be made, where and what
  * to do (`could not reach Postgres at postgres://…@localhost:5432/agent_board (connection
- * refused): is it running? brew services start postgresql@17`); else `failure`'s message.
+ * refused): is it running? agent-board up starts it ...`); for a missing database, how to make
+ * it; else `failure`'s message.
  */
 export const databaseFailure = (what: string, databaseUrl: Redacted.Redacted<string>, scrub: (text: string) => string) =>
 (cause: unknown): ServeError => {
+  const at = describeDatabase(Redacted.value(databaseUrl))
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(safeHost(Redacted.value(databaseUrl)))
+  // Postgres answered, but the board's database is not there (SQLSTATE 3D000).
+  if (pgCodeOf(cause) === "3D000") {
+    return new ServeError({
+      message: scrub(`Postgres at ${at} has no such database: ${local ? "agent-board up creates it, or createdb it" : "create it"}`),
+    })
+  }
   const code = connectionCodeOf(cause)
   const reason = code === undefined ? undefined : unreachable[code]
   if (reason === undefined) return failure(what, scrub)(cause)
-  const at = describeDatabase(Redacted.value(databaseUrl))
-  const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(safeHost(Redacted.value(databaseUrl)))
   return new ServeError({
-    message: scrub(`could not reach Postgres at ${at} (${reason}): is it running?${local ? " brew services start postgresql@17" : ""}`),
+    message: scrub(
+      `could not reach Postgres at ${at} (${reason}): is it running?${local ? " agent-board up starts it (brew services start postgresql@17)" : ""}`,
+    ),
   })
+}
+
+/** Postgres's SQLSTATE on a pg error, if any. */
+const pgCodeOf = (cause: unknown): string | undefined => {
+  const code = typeof cause === "object" && cause !== null ? (cause as { code?: unknown }).code : undefined
+  return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? code : undefined
 }
 
 const safeHost = (url: string): string => {

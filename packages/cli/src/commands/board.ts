@@ -2,11 +2,11 @@
  * `board serve` and `board backup`: this machine serves the board on Postgres, from the config
  * file's `[board]` table, at its `url`; and dumps that database nightly.
  */
-import { existsSync } from "node:fs"
 import { Console, Effect, FileSystem, Option, Path, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
 import { backupName, pgDumpTarget, toPrune } from "../backup.ts"
 import { Refused } from "../errors.ts"
+import { findPgTool } from "../postgres.ts"
 import { type BoardConfig, expandHome, readBoardAuth, readBoardConfig, settingsPath, stateDir } from "../settings.ts"
 
 /** The `[board]` table, or a refusal saying how to add one. */
@@ -15,7 +15,7 @@ const boardConfig = Effect.gen(function*() {
   if (Option.isSome(config)) return config.value
   const path = yield* settingsPath()
   return yield* new Refused({
-    message: `${path} has no [board] table; add one to serve the board here:\n[board]\ndatabaseUrl = "postgres://localhost:5432/agent_board"`,
+    message: `${path} has no [board] table; add one to serve the board here (its database defaults to agent_board on the local brew Postgres):\n[board]`,
   })
 })
 
@@ -42,9 +42,6 @@ export const serve = Command.make(
   "Serve the board on this machine, on Postgres, at the config file's url, until stopped, logging a line per request (--quiet for errors only); all settings in config.toml: the top-level token and [board] (databaseUrl, port, files, ownerId, ownerHandle, tokens)",
 ))
 
-/** pg_dump: on the PATH, else where Homebrew puts it (launchd's PATH is short). */
-const findPgDump = (): string | undefined =>
-  Bun.which("pg_dump") ?? ["/opt/homebrew/bin/pg_dump", "/usr/local/bin/pg_dump"].find((p) => existsSync(p))
 
 export const backup = Command.make(
   "backup",
@@ -58,7 +55,7 @@ export const backup = Command.make(
     const fs = yield* FileSystem.FileSystem
     const paths = yield* Path.Path
     const dir = paths.resolve(expandHome(Option.getOrElse(o.dir, () => `${stateDir()}/backups`)))
-    const pgDump = findPgDump()
+    const pgDump = findPgTool("pg_dump")
     if (pgDump === undefined) return yield* new Refused({ message: "pg_dump is not on the PATH; install it (brew install postgresql@17)" })
     const cannot = (what: string) => (e: { readonly message: string }) => new Refused({ message: `could not ${what}: ${e.message}` })
     yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(Effect.mapError(cannot(`make ${dir}`)))

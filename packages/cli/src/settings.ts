@@ -12,7 +12,7 @@
  * opRef.ts), so the file itself holds no secret; either is written back as written. A config file that
  * is a symlink is written through to its target.
  */
-import { homedir, hostname } from "node:os"
+import { homedir, hostname, userInfo } from "node:os"
 import { BunServices } from "@effect/platform-bun"
 import { Console, Effect, FileSystem, Layer, Option, Path, Redacted, Result, Schema } from "effect"
 import { Role } from "@agent-board/protocol"
@@ -401,10 +401,12 @@ export const defaultOwnerHandle = "pruett"
  * Postgres, at the `url` above. Not part of `Settings`, so writing the settings keeps it as written.
  */
 export const BoardTable = Schema.Struct({
-  databaseUrl: Schema.String.check(Schema.isMinLength(1, { message: "must be a connection string, $NAME or op://" })).annotate({
-    description:
-      "The Postgres connection string, \"$NAME\" to read it from the environment, or \"op://vault/item/field\" to read it from 1Password. Never printed.",
-  }),
+  databaseUrl: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1, { message: "must be a connection string, $NAME or op://" })).annotate({
+      description:
+        "The Postgres connection string, \"$NAME\" to read it from the environment, or \"op://vault/item/field\" to read it from 1Password. Never printed. Default: the local brew Postgres, postgres://<you>@localhost:5432/agent_board, which agent-board up starts and creates.",
+    }),
+  ),
   port: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }, { message: "must be 1 to 65535" })).annotate({
       description: "The port to listen on; default the url's port.",
@@ -427,6 +429,13 @@ export const BoardTable = Schema.Struct({
   description: "This machine serves the board: `agent-board board serve` on Postgres, at the top-level url. One database is one board.",
 })
 
+/**
+ * The board's database when `[board]` names none: \`agent_board\` on this machine's Homebrew
+ * postgresql@17 service, as the current user (brew's initdb makes that user the superuser, no password).
+ */
+export const defaultDatabaseUrl = (user: string = userInfo().username): string =>
+  `postgres://${encodeURIComponent(user)}@localhost:5432/agent_board`
+
 /** Where `board serve` keeps files and `board backup` its dumps, by default. */
 export const stateDir = (env: Readonly<Record<string, string | undefined>> = process.env): string =>
   `${env.XDG_STATE_HOME || `${homedir()}/.local/state`}/agent-board`
@@ -438,6 +447,8 @@ export type BoardConfig = {
   readonly port: number
   readonly files: string
   readonly databaseUrl: Redacted.Redacted<string>
+  /** Whether `databaseUrl` is \`defaultDatabaseUrl\` because \`[board]\` names none. */
+  readonly databaseDerived: boolean
 }
 
 /** Whether the config file has a `[board]` table. */
@@ -446,6 +457,7 @@ export const hasBoardTable = (raw: Record<string, unknown>): boolean => raw.boar
 /**
  * The `[board]` table and the top-level `url`, or none when the file has no `[board]`. A
  * `databaseUrl` of `"$NAME"` is read from this environment; an unset one is a refusal naming it.
+ * Without `databaseUrl`, the database is `defaultDatabaseUrl()`; an explicit one wins.
  */
 export const decodeBoardConfig = (
   raw: Record<string, unknown>,
@@ -461,7 +473,8 @@ export const decodeBoardConfig = (
   if (Result.isFailure(url)) {
     return Effect.fail(new Refused({ message: `config file ${path}: [board] serves the top-level url, which ${describeIssue(url.failure)}` }))
   }
-  const written = table.success.databaseUrl
+  const written = table.success.databaseUrl ?? defaultDatabaseUrl()
+  const databaseDerived = table.success.databaseUrl === undefined
   if (isOpReference(written)) {
     const read = readOpRef(written, env, opAccountOf(raw))
     if (Result.isFailure(read)) return Effect.fail(new Refused({ message: `config file ${path}: [board] databaseUrl: ${read.failure}` }))
@@ -478,6 +491,7 @@ export const decodeBoardConfig = (
     port,
     files: expandHome(table.success.files ?? `${stateDir(env)}/files`),
     databaseUrl: Redacted.make(databaseUrl),
+    databaseDerived,
   }))
 }
 

@@ -15,6 +15,8 @@ export const mapName = "ab-map"
 export const runnerName = "ab-runner"
 /** The local board server's pane (`agent-board board serve`), in HQ's logs tab beside the runner; `up` opens it when config.toml has `[board]`. */
 export const boardName = "ab-board"
+/** The pane tailing the brew Postgres log, beside `ab-board`; `up` opens it with the board. */
+export const postgresName = "ab-postgres"
 
 /** The blocks that mark a session as HQ, whatever it is called now. */
 export const hqMarkers: ReadonlySet<string> = new Set([standingName("orchestrator"), mapName, runnerName])

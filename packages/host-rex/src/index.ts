@@ -32,6 +32,7 @@ export {
   hqLabel,
   boardName,
   mapName,
+  postgresName,
   projectLabel,
   projectPrefix,
   runnerName,

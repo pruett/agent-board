@@ -7,12 +7,14 @@
  *
  * Rex: one Rex session, `🧭 agent-board`, whose HQ tab holds the orchestrator on the left and, on
  * the right, the HQ map (every project session and its agents, live); the runner in the logs tab,
- * with `board serve` beside it when config.toml has a `[board]` table. The runner opens each
+ * with `board serve` beside it when config.toml has a `[board]` table, after `up` has the board's
+ * Postgres running (brew services start postgresql@17) with its database (createdb), and the brew
+ * Postgres log tailed under it (`ab-postgres`). The runner opens each
  * project as its own Rex session after HQ.
  */
 import { mkdirSync } from "node:fs"
 import { homedir } from "node:os"
-import { Console, Effect, Option } from "effect"
+import { Console, Effect, Option, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
 import { Entries } from "@agent-board/protocol"
 import { buildPrompt, Host, SessionSpec } from "@agent-board/runner"
@@ -21,7 +23,8 @@ import * as Rex from "@agent-board/host-rex"
 import { manual } from "../assets.ts"
 import { Refused, refused } from "../errors.ts"
 import { agentTexts, loadMachineAgents, rolePrompt, sessionAgent, sessionSecretEnv } from "../agentsConfig.ts"
-import { detectHost, hasBoardTable, readRawConfig, readSettings, type Settings } from "../settings.ts"
+import { brewLogPath, describeCheck, ensurePostgres } from "../postgres.ts"
+import { detectHost, readBoardConfig, readSettings, type Settings } from "../settings.ts"
 import { asCaller } from "../who.ts"
 
 /** The runner's terminal in HQ. */
@@ -132,19 +135,44 @@ const upRex = Effect.fn(function*(settings: Settings) {
     yield* Console.log(`runner: started in the logs tab (${runner})`)
   }
 
-  // With a [board] table, this machine serves the board: `board serve` beside the runner.
-  if (hasBoardTable(yield* readRawConfig())) {
+  // With a [board] table, this machine serves the board: its Postgres first, then `board serve`
+  // beside the runner and the Postgres log under it. A Postgres that will not come up stops serve.
+  let postgresFailed: string | undefined
+  const board = yield* readBoardConfig()
+  if (Option.isSome(board)) {
     const serving = yield* run(hq.live(Rex.boardName)).pipe(Effect.mapError(toRefused))
-    if (Option.isSome(serving)) yield* Console.log(`board: running (${serving.value})`)
-    else {
-      const block = yield* run(hq.split(runner, "right", 50, Rex.boardName, homedir(), [...self(), "board", "serve"]))
+    const check = yield* ensurePostgres(Redacted.value(board.value.databaseUrl))
+    yield* Console.log(describeCheck(check))
+    let boardBlock: string | undefined
+    if (Option.isSome(serving)) {
+      boardBlock = serving.value
+      yield* Console.log(`board: running (${serving.value})`)
+    } else if (check.state === "failed") {
+      postgresFailed = check.reason
+      yield* Console.log("board: not started (Postgres is not ready)")
+    } else {
+      boardBlock = yield* run(hq.split(runner, "right", 50, Rex.boardName, homedir(), [...self(), "board", "serve"]))
         .pipe(Effect.mapError(toRefused))
-      yield* Console.log(`board: started beside the runner (${block})`)
+      yield* Console.log(`board: started beside the runner (${boardBlock})`)
+    }
+    const log = brewLogPath()
+    if (log !== undefined) {
+      const tailing = yield* run(hq.live(Rex.postgresName)).pipe(Effect.mapError(toRefused))
+      if (Option.isSome(tailing)) yield* Console.log(`postgres log: running (${tailing.value})`)
+      else {
+        const block = yield* run(
+          hq.split(boardBlock ?? runner, boardBlock === undefined ? "right" : "below", 35, Rex.postgresName, homedir(), [
+            "tail", "-n", "50", "-F", log,
+          ]),
+        ).pipe(Effect.mapError(toRefused))
+        yield* Console.log(`postgres log: started (${block}, ${log})`)
+      }
     }
   }
 
   yield* run(hq.select).pipe(Effect.ignore)
   yield* Console.log(`HQ: Rex session "${Rex.hqLabel}"`)
+  if (postgresFailed !== undefined) return yield* new Refused({ message: `postgres: ${postgresFailed}; board serve not started` })
 })
 
 export const up = Command.make(
@@ -188,9 +216,15 @@ export const up = Command.make(
       yield* Console.log(`runner: started (${runnerName})`)
     }
 
-    // 3. Show HQ.
+    // 3. With a [board] table, the board's Postgres (Herdr's HQ does not run board serve).
+    const board = yield* readBoardConfig()
+    const check = Option.isSome(board) ? yield* ensurePostgres(Redacted.value(board.value.databaseUrl)) : undefined
+    if (check !== undefined) yield* Console.log(describeCheck(check))
+
+    // 4. Show HQ.
     yield* sh(["herdr-app", "do", "space.rename", "--id", Herdr.hqSpace, "--name", Herdr.hqName])
     yield* sh(["herdr-app", "do", "space.select", "--id", Herdr.hqSpace])
     yield* Console.log(`HQ: ${Herdr.hqName}`)
+    if (check?.state === "failed") return yield* new Refused({ message: `postgres: ${check.reason}` })
   }),
-).pipe(Command.withDescription("Open HQ in Herdr or Rex: the orchestrator, idle, and this machine's runner (and in Rex, the HQ map, and board serve when config.toml has [board]); safe to rerun"))
+).pipe(Command.withDescription("Open HQ in Herdr or Rex: the orchestrator, idle, and this machine's runner (and in Rex, the HQ map); with [board] in config.toml, the board's Postgres (started with brew services, its database created) and in Rex board serve and the Postgres log; safe to rerun"))
