@@ -30,6 +30,7 @@
     "@agent-board/worker": "workspace:*",
     "@board/blob-r2": "workspace:*",
     "@board/blob-fs": "workspace:*",
+    "@agent-board/board-server": "workspace:*",
     "@board/scheduler-alarm": "workspace:*",
     "@agent-board/protocol": "workspace:*",
     "@agent-board/runner": "workspace:*",

@@ -12,6 +12,7 @@ import { contextCommands } from "./commands/context.ts"
 import { machineCommands } from "./commands/machine.ts"
 import { configCommands } from "./commands/config.ts"
 import { promptCommands } from "./commands/prompt.ts"
+import { boardCommand } from "./commands/board.ts"
 import { up } from "./commands/up.ts"
 import { map, needsYou } from "./commands/map.ts"
 import { readCommands } from "./commands/read.ts"
@@ -26,7 +27,7 @@ const Skill = GlobalFlag.Action({
 export const agentBoard = Command.make("agent-board").pipe(
   Command.withDescription("Agent Board: talk to the board as your role, read it, change context, run this machine's runner"),
   Command.withGlobalFlags([Skill]),
-  Command.withSubcommands([...talkCommands, ...readCommands, ...contextCommands, ...configCommands, ...promptCommands, ...machineCommands, up, map, needsYou]),
+  Command.withSubcommands([...talkCommands, ...readCommands, ...contextCommands, ...configCommands, ...promptCommands, ...machineCommands, boardCommand, up, map, needsYou]),
 )
 
 /** Whether these arguments ask for JSON: `--json` before any `--`. */

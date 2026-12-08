@@ -24,7 +24,7 @@ import {
 } from "@agent-board/runner"
 import builtInFile from "../config.defaults.toml" with { type: "toml" }
 import { Refused } from "./errors.ts"
-import { expandHome, readRawConfig, readSettingsIfAny, Settings, settingsPath } from "./settings.ts"
+import { BoardTable, expandHome, readRawConfig, readSettingsIfAny, Settings, settingsPath } from "./settings.ts"
 
 type Env = Record<string, string | undefined>
 
@@ -57,7 +57,7 @@ export const agentPart = (raw: Record<string, unknown>): Record<string, unknown>
 
 /** The whole config file's JSON Schema (draft 2020-12), for editors. */
 export const configJsonSchema = (): unknown => {
-  const doc = Schema.toJsonSchemaDocument(Schema.Struct({ ...Settings.fields, ...AgentsFile.fields }))
+  const doc = Schema.toJsonSchemaDocument(Schema.Struct({ ...Settings.fields, board: Schema.optionalKey(BoardTable), ...AgentsFile.fields }))
   return {
     $schema: "https://json-schema.org/draft/2020-12/schema",
     title: "agent-board config.toml",

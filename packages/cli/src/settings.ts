@@ -13,7 +13,7 @@
  */
 import { homedir, hostname } from "node:os"
 import { BunServices } from "@effect/platform-bun"
-import { Console, Effect, FileSystem, Layer, Option, Path, Result, Schema } from "effect"
+import { Console, Effect, FileSystem, Layer, Option, Path, Redacted, Result, Schema } from "effect"
 import { Role } from "@agent-board/protocol"
 import { Refused } from "./errors.ts"
 import { type MachineId, machineId } from "./machineId.ts"
@@ -359,6 +359,77 @@ export const readSettings = (at?: string): Effect.Effect<Settings, Refused, File
     const raw = yield* readRawConfig(path)
     if (!hasSettings(raw)) return yield* new Refused({ message: `${path} has no board settings yet; run agent-board init` })
     return yield* decodeSettings(raw, path)
+  })
+
+/**
+ * The optional `[board]` table: this machine serves the board (`agent-board board serve`) on
+ * Postgres, at the `url` above. Not part of `Settings`, so writing the settings keeps it as written.
+ */
+export const BoardTable = Schema.Struct({
+  /** The Postgres connection string, or `"$NAME"` to read it from the environment. Never printed. */
+  databaseUrl: Schema.String.check(Schema.isMinLength(1, { message: "must be a connection string or $NAME" })),
+  /** The port to listen on; default the url's port. */
+  port: Schema.optionalKey(Schema.Int.check(Schema.makeFilter((n: number) => (n >= 1 && n <= 65535) || "must be 1 to 65535"))),
+  /** Where attachments are kept; default `~/.local/state/agent-board/files`. */
+  files: Schema.optionalKey(Schema.String),
+})
+
+/** Where `board serve` keeps files and `board backup` its dumps, by default. */
+export const stateDir = (env: Readonly<Record<string, string | undefined>> = process.env): string =>
+  `${env.XDG_STATE_HOME || `${homedir()}/.local/state`}/agent-board`
+
+/** The `[board]` table, decoded: what `board serve` and `board backup` need. */
+export type BoardConfig = {
+  /** The board's URL, from the top-level `url`. */
+  readonly url: string
+  readonly port: number
+  readonly files: string
+  readonly databaseUrl: Redacted.Redacted<string>
+}
+
+/** Whether the config file has a `[board]` table. */
+export const hasBoardTable = (raw: Record<string, unknown>): boolean => raw.board !== undefined
+
+/**
+ * The `[board]` table and the top-level `url`, or none when the file has no `[board]`. A
+ * `databaseUrl` of `"$NAME"` is read from this environment; an unset one is a refusal naming it.
+ */
+export const decodeBoardConfig = (
+  raw: Record<string, unknown>,
+  path: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Effect.Effect<Option.Option<BoardConfig>, Refused> => {
+  if (!hasBoardTable(raw)) return Effect.succeed(Option.none())
+  const table = Schema.decodeUnknownResult(BoardTable)(raw.board)
+  if (Result.isFailure(table)) {
+    return Effect.fail(new Refused({ message: `config file ${path}: [board] ${describeIssue(table.failure)}` }))
+  }
+  const url = Schema.decodeUnknownResult(BoardUrl)(raw.url)
+  if (Result.isFailure(url)) {
+    return Effect.fail(new Refused({ message: `config file ${path}: [board] serves the top-level url, which ${describeIssue(url.failure)}` }))
+  }
+  const name = referenced(table.success.databaseUrl)
+  const databaseUrl = name === undefined ? table.success.databaseUrl : env[name]
+  if (databaseUrl === undefined || databaseUrl === "") {
+    return Effect.fail(new Refused({ message: `config file ${path}: [board] databaseUrl is $${name}, which is not set in this environment` }))
+  }
+  const parsed = new URL(url.success)
+  const port = table.success.port ?? (parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80)
+  return Effect.succeed(Option.some({
+    url: url.success,
+    port,
+    files: expandHome(table.success.files ?? `${stateDir(env)}/files`),
+    databaseUrl: Redacted.make(databaseUrl),
+  }))
+}
+
+/** The config file's `[board]` table (see `decodeBoardConfig`). */
+export const readBoardConfig = (
+  at?: string,
+): Effect.Effect<Option.Option<BoardConfig>, Refused, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function*() {
+    const path = yield* pathOr(at)
+    return yield* decodeBoardConfig(yield* readRawConfig(path), path)
   })
 
 /** The settings, if the config file has them. */
