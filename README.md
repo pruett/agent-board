@@ -267,9 +267,9 @@ Every command takes `--json` and `--help`; a refused command exits non-zero with
 
 ## Develop
 
-Bun workspaces and Effect v4. `bun install` applies `patches/@vercel%2Fboard@0.57.0.patch`,
-which exports Board's backend parts as `@vercel/board/internals`; only
-`packages/board-internals` imports them.
+Bun workspaces and Effect v4. `bun install` applies `patches/@vercel%2Fboard@0.68.0.patch`,
+which makes a claim's proof work only for the principal that claimed it (`claim_not_held`);
+`test/claim-principal.test.ts` guards it. Tests run Board in memory with `local({ memory: true })`.
 
 ```bash
 bun install

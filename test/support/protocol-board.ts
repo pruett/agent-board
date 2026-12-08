@@ -1,14 +1,12 @@
 /**
- * A real VB 0.57.0 board in this process, with the one token every role shares, and the protocol's
+ * A real VB 0.68.0 board in this process, kept in memory (`local({ memory: true })`), with the one token every role shares, and the protocol's
  * layers for any caller on it (each write signed with the caller's role as `ab.from`). Calls go
  * through the board's own `fetch`, so every request is authenticated and answered by VB itself.
  */
 import { ConfigProvider, Duration, Effect, Layer, Option } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { board } from "@vercel/board"
-import { a2, a2SqliteStore, memoryBlob, sqlTables } from "@board/internals"
-import { nodeSqlDriver } from "@board/sql-node"
-import { boardDb, registerDriver } from "@board/sql"
+import { local } from "@vercel/board/backend-local"
 import { makeTokenAuth } from "@board/auth-token"
 import {
   Board,
@@ -63,11 +61,8 @@ export async function startBoard(
   const authenticate = Effect.runSync(makeTokenAuth.pipe(
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(env)),
   ))
-  const name = "protocol-" + crypto.randomUUID()
-  const driver = nodeSqlDriver(":memory:")
-  const unregister = registerDriver(name, driver)
-  const store = { log: a2SqliteStore({ path: name }), tables: sqlTables(boardDb(driver)), close: async () => {} }
-  const team = board({ url: URL, backend: a2({ store, blob: memoryBlob() }), authenticate })
+  const backend = local({ memory: true })
+  const team = board({ url: URL, backend, authenticate })
   const fetchLayer = FetchHttpClient.layer.pipe(
     Layer.provide(Layer.succeed(FetchHttpClient.Fetch, ((input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init)
@@ -103,8 +98,7 @@ export async function startBoard(
     intake,
     run: (effect) => Effect.runPromise(effect),
     close: () => {
-      unregister()
-      driver.close()
+      void backend.close()
     },
   }
 }

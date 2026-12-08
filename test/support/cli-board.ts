@@ -1,5 +1,5 @@
 /**
- * For the CLI tests: a real VB 0.57.0 board served over HTTP on a free local port, with the one
+ * For the CLI tests: a real VB 0.68.0 board, kept in memory, served over HTTP on a free local port, with the one
  * token every role shares, and a way to run `agent-board` as a separate process with a clean environment. Nothing here reads the
  * repo's `.env` or the real `~/.config`.
  */
@@ -8,9 +8,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { ConfigProvider, Effect } from "effect"
 import { board } from "@vercel/board"
-import { a2, a2SqliteStore, memoryBlob, sqlTables } from "@board/internals"
-import { nodeSqlDriver } from "@board/sql-node"
-import { boardDb, registerDriver } from "@board/sql"
+import { local } from "@vercel/board/backend-local"
 import { type Authenticate, makeTokenAuth } from "@board/auth-token"
 
 /** The CLI's entry point. */
@@ -29,10 +27,7 @@ export interface ServedBoard {
 
 /** A fresh board on a free port. */
 export const serveBoard = (): ServedBoard => {
-  const name = "cli-" + crypto.randomUUID()
-  const driver = nodeSqlDriver(":memory:")
-  const unregister = registerDriver(name, driver)
-  const store = { log: a2SqliteStore({ path: name }), tables: sqlTables(boardDb(driver)), close: async () => {} }
+  const backend = local({ memory: true })
   const auth: Authenticate = Effect.runSync(makeTokenAuth.pipe(
     Effect.provideService(
       ConfigProvider.ConfigProvider,
@@ -46,14 +41,13 @@ export const serveBoard = (): ServedBoard => {
   let team: ReturnType<typeof board> | undefined
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => team!.fetch(req) })
   const url = `http://127.0.0.1:${server.port}/api/board`
-  team = board({ url, backend: a2({ store, blob: memoryBlob() }), authenticate: (req) => auth(req) })
+  team = board({ url, backend, authenticate: (req) => auth(req) })
   return {
     url,
     token: TOKEN,
     close: () => {
       server.stop(true)
-      unregister()
-      driver.close()
+      void backend.close()
     },
   }
 }

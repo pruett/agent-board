@@ -5,9 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { board } from "@vercel/board"
-import { a2, a2SqliteStore, memoryBlob, sqlTables } from "@board/internals"
-import { nodeSqlDriver } from "@board/sql-node"
-import { boardDb, registerDriver } from "@board/sql"
+import { local } from "@vercel/board/backend-local"
 
 // Load the real module's definitions without launching a socket listener.
 const path = new URL("../apps/web/serve.ts", import.meta.url).pathname
@@ -43,11 +41,8 @@ test("proxy preserves a JSON POST's content type and body", async () => {
 })
 
 test("proxy preserves an uploaded file's media type in the real Board", async () => {
-  const name = "web-proxy-" + crypto.randomUUID()
-  const driver = nodeSqlDriver(":memory:")
-  const unregister = registerDriver(name, driver)
-  const store = { log: a2SqliteStore({ path: name }), tables: sqlTables(boardDb(driver)), close: async () => {} }
-  const team = board({ url: "https://board.example/api/board", backend: a2({ store, blob: memoryBlob() }),
+  const backend = local({ memory: true })
+  const team = board({ url: "https://board.example/api/board", backend,
     authenticate: async () => ({ id: "token:user:checker", kind: "person", handle: "checker" }) })
   const client = HttpClient.make((request, url) => Effect.promise(async () => {
     const body = request.body._tag === "Stream" ? Stream.toReadableStream(request.body.stream) : null
@@ -66,7 +61,7 @@ test("proxy preserves an uploaded file's media type in the real Board", async ()
     console.log("upload status:", response.status, "media type:", uploaded.attachment.type)
     expect(response.status).toBe(201)
     expect(uploaded.attachment.type).toBe("image/png")
-  } finally { await app.dispose(); unregister(); driver.close() }
+  } finally { await app.dispose(); await backend.close() }
 })
 
 test("config file, environment and flag precedence stays unchanged", async () => {

@@ -1,15 +1,13 @@
 /**
  * BOARD PATCH GUARD: a claim's proof settles a task only for the principal that claimed it.
- * Board 0.57.0 checks the proof alone, so another token that read it (a shared CLI claim store)
- * could complete someone else's claim. patches/@vercel%2Fboard@0.57.0.patch adds the check in
- * `fenced` (dist/local-*.mjs); if a Board upgrade drops it, this test fails.
+ * Board 0.68.0 checks the proof alone, so another token that read it (a shared CLI claim store)
+ * could complete someone else's claim. patches/@vercel%2Fboard@0.68.0.patch adds the check in
+ * `fenced` (dist/local-Dgn7vVY_.mjs); if a Board upgrade drops it, this test fails.
  */
 import { expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { board } from "@vercel/board"
-import { a2, a2SqliteStore, memoryBlob, sqlTables } from "@board/internals"
-import { nodeSqlDriver } from "@board/sql-node"
-import { boardDb, registerDriver } from "@board/sql"
+import { local } from "@vercel/board/backend-local"
 import { makeTokenAuth, sha256Hex } from "@board/auth-token"
 
 const PERSON = "t".repeat(32)
@@ -27,12 +25,9 @@ test("BOARD PATCH GUARD: only the principal that claimed a task settles it, even
   const authenticate = Effect.runSync(makeTokenAuth.pipe(
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(env)),
   ))
-  const name = "claim-principal-" + crypto.randomUUID()
-  const driver = nodeSqlDriver(":memory:")
-  const unregister = registerDriver(name, driver)
+  const backend = local({ memory: true })
   try {
-    const store = { log: a2SqliteStore({ path: name }), tables: sqlTables(boardDb(driver)), close: async () => {} }
-    const team = board({ url: URL, backend: a2({ store, blob: memoryBlob() }), authenticate })
+    const team = board({ url: URL, backend, authenticate })
     const call = async (token: string, path: string, body: object, profile?: string) => {
       const response = await team.fetch(new Request(URL + path, {
         method: "POST",
@@ -68,7 +63,6 @@ test("BOARD PATCH GUARD: only the principal that claimed a task settles it, even
     expect(done.status).toBeLessThan(300)
     expect(done.body.task.task.state).toBe("completed")
   } finally {
-    unregister()
-    driver.close()
+    await backend.close()
   }
 })

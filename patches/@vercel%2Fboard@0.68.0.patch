@@ -1,0 +1,45 @@
+diff --git a/dist/local-Dgn7vVY_.mjs b/dist/local-Dgn7vVY_.mjs
+index 015f1401d1886ef96edb1e10fc0161158289443a..912dc884af59cecef2cbebb22bf3a98bb31c0861 100644
+--- a/dist/local-Dgn7vVY_.mjs
++++ b/dist/local-Dgn7vVY_.mjs
+@@ -4038,9 +4038,12 @@ function createTasks(options) {
+ 		throw new HttpError(403, "task_not_owned", `#${root.id} is someone else's task: its owner as itself, the profile that made it, or manage in ${root.channel}, changes it`);
+ 	}
+ 	/** Refuses a write whose claim is over: released, settled, held, taken over, or past its lease. It never says who holds the task now. */
+-	function fenced(root, proof) {
++	function fenced(root, proof, identity) {
+ 		const { task } = root;
+ 		if (!(task.state === "claimed" && task.epoch === proof.epoch && Date.parse(task.claim.until) > Date.now() && hashes(proof.token, task.claim.token))) throw conflict("claim_lost", `this claim on #${root.id} is over: claim it again`);
++		// pruett/board patch: a claim's proof works only for the principal that claimed (its actor, less any `+profile`), not for another token that has the proof.
++		const { actor } = task.claim, { id } = identity.principal;
++		if (actor !== id && !actor.startsWith(`${id}+`)) throw conflict("claim_not_held", `this claim on #${root.id} isn't yours: claim it yourself`);
+ 	}
+ 	/**
+ 	* Whether `identity` is who a task is assigned to: its owner's principal, writing as that actor.
+@@ -4587,7 +4590,7 @@ function createTasks(options) {
+ 			await taskOf(identity.principal.access, id);
+ 			const made = { until: "" };
+ 			const root = await changeTask(identity, id, (found) => {
+-				fenced(found, proof);
++				fenced(found, proof, identity);
+ 				made.until = new Date(Date.now() + leaseOf(lease)).toISOString();
+ 				return [{
+ 					type: "task.renewed",
+@@ -4610,7 +4613,7 @@ function createTasks(options) {
+ 		async settle(identity, id, proof, how) {
+ 			await taskOf(identity.principal.access, id);
+ 			return { task: await shown(identity, await changeTask(identity, id, async (found, position) => {
+-				fenced(found, proof);
++				fenced(found, proof, identity);
+ 				const about = {
+ 					id,
+ 					thread: found.thread,
+@@ -4646,7 +4649,7 @@ function createTasks(options) {
+ 			if (!input.proof) owns(identity, task);
+ 			const { proof } = input;
+ 			return { task: await shown(identity, await changeTask(identity, id, (found) => {
+-				if (proof) fenced(found, proof);
++				if (proof) fenced(found, proof, identity);
+ 				else {
+ 					const state = stateNow(found.task, Date.now());
+ 					if (state === "claimed") throw conflict("task_claimed", `#${id} is claimed until ${found.task.claim.until}: only its claim holds it`);

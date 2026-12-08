@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect, Redacted, Result } from "effect"
 import { board, HttpError } from "@vercel/board"
-import { a2, a2SqliteStore, memoryBlob, sqlTables } from "@board/internals"
-import { nodeSqlDriver } from "@board/sql-node"
-import { boardDb, registerDriver } from "@board/sql"
+import { local } from "@vercel/board/backend-local"
 import { agentScope, DEFAULT_AGENT_CAN, makeTokenAuth, sha256Hex, TokenAuthConfig, type TokenRequest } from "@board/auth-token"
 
 const TOKEN = "t".repeat(32)
@@ -281,12 +279,9 @@ describe("BOARD UPGRADE GUARD: agent scope reaches Board through request.claims"
       }),
     }
     const authenticate = Effect.runSync(makeTokenAuth.pipe(withEnv(env)))
-    const name = "auth-token-guard-" + crypto.randomUUID()
-    const driver = nodeSqlDriver(":memory:")
-    const unregister = registerDriver(name, driver)
+    const backend = local({ memory: true })
     try {
-      const store = { log: a2SqliteStore({ path: name }), tables: sqlTables(boardDb(driver)), close: async () => {} }
-      const team = board({ url: "http://127.0.0.1:8799/api/board", backend: a2({ store, blob: memoryBlob() }), authenticate })
+      const team = board({ url: "http://127.0.0.1:8799/api/board", backend, authenticate })
       const call = async (token: string, path: string, body: object, headers: Record<string, string> = {}) => {
         const response = await team.fetch(new Request("http://127.0.0.1:8799/api/board" + path, {
           method: "POST",
@@ -309,8 +304,7 @@ describe("BOARD UPGRADE GUARD: agent scope reaches Board through request.claims"
       // The person, unscoped, still can.
       expect((await call(TOKEN, `/tasks/${id}/cancel`, { reason: "person cancels" })).status).toBeLessThan(300)
     } finally {
-      unregister()
-      driver.close()
+      await backend.close()
     }
   })
 })
