@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Exit, Option, Redacted } from "effect"
-import { decodeBoardConfig } from "../packages/cli/src/settings.ts"
+import { decodeBoardAuth, decodeBoardConfig } from "../packages/cli/src/settings.ts"
 import { configJsonSchema } from "../packages/cli/src/agentsConfig.ts"
 import { backupName, pgDumpTarget, toPrune } from "../packages/cli/src/backup.ts"
-import { defaultHostname, describeDatabase } from "@agent-board/board-server"
+import { databaseFailure, defaultHostname, describeDatabase, messageOf, serve } from "@agent-board/board-server"
+import { sha256Hex } from "@board/auth-token"
 
 const decode = (raw: Record<string, unknown>, env: Record<string, string> = {}) =>
   Effect.runSyncExit(decodeBoardConfig(raw, "config.toml", { XDG_STATE_HOME: "/state", ...env }))
@@ -26,8 +27,8 @@ describe("[board] in config.toml", () => {
 
   test("$NAME reads the database url from the environment; port and files override", () => {
     const exit = decode(
-      { url: "https://board.example/api/board", board: { databaseUrl: "$AGENT_BOARD_DATABASE_URL", port: 9000, files: "/data/files" } },
-      { AGENT_BOARD_DATABASE_URL: "postgres://u:p@db/board" },
+      { url: "https://board.example/api/board", board: { databaseUrl: "$BOARD_DB", port: 9000, files: "/data/files" } },
+      { BOARD_DB: "postgres://u:p@db/board" },
     )
     const config = Option.getOrThrow(Exit.isSuccess(exit) ? exit.value : Option.none())
     expect(Redacted.value(config.databaseUrl)).toBe("postgres://u:p@db/board")
@@ -48,8 +49,99 @@ describe("[board] in config.toml", () => {
     const board = (configJsonSchema() as { properties: Record<string, any> }).properties.board
     expect(board.required).toEqual(["databaseUrl"])
     expect(board.properties.port).toMatchObject({ minimum: 1, maximum: 65535 })
-    for (const key of ["databaseUrl", "port", "files"]) expect(board.properties[key].description).toBeString()
+    for (const key of ["databaseUrl", "port", "files", "ownerId", "ownerHandle", "tokens"]) expect(board.properties[key].description).toBeString()
+    expect(board.properties.ownerId.description).toContain("token:user:pruett")
     expect(board.description).toContain("board serve")
+  })
+})
+
+describe("board serve's token settings, from config.toml", () => {
+  const TOKEN = "t".repeat(40)
+  const auth = (raw: Record<string, unknown>, env: Record<string, string> = {}) =>
+    Effect.runSyncExit(decodeBoardAuth({ url: "http://localhost:8788/api/board", ...raw }, "config.toml", env))
+  const ok = (exit: ReturnType<typeof auth>) => {
+    if (Exit.isFailure(exit)) throw new Error(refusal(exit))
+    return exit.value
+  }
+
+  test("the top-level token, owner token:user:pruett by default, no agent tokens; nothing from BOARD_* env", () => {
+    const a = ok(auth({ token: TOKEN, board: { databaseUrl: "x" } }, {
+      BOARD_TOKEN: "e".repeat(40),
+      BOARD_OWNER_ID: "token:user:env",
+      BOARD_OWNER_HANDLE: "env",
+      BOARD_TOKENS: "{}",
+    }))
+    expect(Redacted.value(a.token)).toBe(TOKEN)
+    expect(a).toMatchObject({ ownerId: "token:user:pruett", ownerHandle: "pruett" })
+    expect(a.agents).toBeUndefined()
+  })
+
+  test("ownerId, ownerHandle and tokens from [board]; $NAME for the token and tokens", () => {
+    const a = ok(auth(
+      { token: "$TOK", board: { databaseUrl: "x", ownerId: "token:user:kevin", ownerHandle: "kevin", tokens: "$AGENTS" } },
+      { TOK: TOKEN, AGENTS: "{}" },
+    ))
+    expect(Redacted.value(a.token)).toBe(TOKEN)
+    expect(a).toMatchObject({ ownerId: "token:user:kevin", ownerHandle: "kevin" })
+    expect(Redacted.value(a.agents!)).toBe("{}")
+    expect(ok(auth({ token: TOKEN, board: { databaseUrl: "x", tokens: "{\"a\":1}" } })).agents).toBeDefined()
+  })
+
+  test("refuses a missing token and an unset $NAME, naming the setting", () => {
+    expect(refusal(auth({ board: { databaseUrl: "x" } }))).toContain("top-level token")
+    expect(refusal(auth({ token: "$NOPE", board: { databaseUrl: "x" } }))).toContain("token: $NOPE")
+    expect(refusal(auth({ token: TOKEN, board: { databaseUrl: "x", tokens: "$NOPE" } }))).toContain("[board] tokens: $NOPE")
+  })
+
+  test("serve refuses bad settings naming the config key, never the token", async () => {
+    const tried = (settings: { token?: string; ownerId?: string; agents?: string }) =>
+      Effect.runPromise(Effect.scoped(serve({
+        url: "http://127.0.0.1:1/api/board",
+        port: 1,
+        databaseUrl: Redacted.make("postgres://localhost:1/none"),
+        files: "/nonexistent",
+        write: () => {},
+        auth: {
+          token: Redacted.make(settings.token ?? TOKEN),
+          ownerId: settings.ownerId ?? "token:user:pruett",
+          ownerHandle: "pruett",
+          ...(settings.agents === undefined ? {} : { agents: Redacted.make(settings.agents) }),
+        },
+      }))).then(() => "started", (e: unknown) => messageOf(e))
+    const short = await tried({ token: "short-secret" })
+    expect(short).toContain("token:")
+    expect(short).toContain("at least 32")
+    expect(short).not.toContain("short-secret")
+    expect(await tried({ ownerId: "kevin" })).toContain("[board] ownerId")
+    expect(await tried({ agents: "[]" })).toContain("[board] tokens must be a JSON object")
+    const clash = await tried({ agents: JSON.stringify({ [await sha256Hex("a".repeat(40))]: { id: "token:agent:pruett", handle: "x" } }) })
+    expect(clash).toContain("[board] ownerId")
+  })
+
+  test("a closed port says where and what to do", async () => {
+    const message = await Effect.runPromise(Effect.scoped(serve({
+      url: "http://127.0.0.1:1/api/board",
+      port: 1,
+      databaseUrl: Redacted.make("postgres://kevin:s3cretpw@localhost:1/agent_board"),
+      files: "/nonexistent",
+      write: () => {},
+      auth: { token: Redacted.make(TOKEN), ownerId: "token:user:pruett", ownerHandle: "pruett" },
+    }))).then(() => "started", (e: unknown) => messageOf(e))
+    expect(message).toBe(
+      "could not reach Postgres at postgres://kevin@localhost:1/agent_board (connection refused): is it running? brew services start postgresql@17",
+    )
+  })
+
+  test("an AggregateError with no message of its own is named by its inner errors", () => {
+    const refused = Object.assign(new AggregateError([
+      Object.assign(new Error("connect ECONNREFUSED ::1:5432"), { code: "ECONNREFUSED" }),
+      Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" }),
+    ], ""), { code: "ECONNREFUSED" })
+    expect(messageOf(refused)).toBe("connect ECONNREFUSED ::1:5432; connect ECONNREFUSED 127.0.0.1:5432")
+    const remote = databaseFailure("could not migrate", Redacted.make("postgres://db.example/board"), (t) => t)(refused)
+    expect(remote.message).toBe("could not reach Postgres at postgres://db.example/board (connection refused): is it running?")
+    const other = databaseFailure("could not migrate", Redacted.make("postgres://db/board"), (t) => t)(new Error("database \"board\" does not exist"))
+    expect(other.message).toBe("could not migrate: database \"board\" does not exist")
   })
 })
 

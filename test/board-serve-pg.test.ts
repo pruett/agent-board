@@ -1,14 +1,18 @@
 /**
  * `agent-board board serve` on a real Postgres, end to end: the CLI from source, on port 8799, with
- * the owner's and an agent's tokens. It round-trips a task, an attachment and a claim, then restarts
- * the server and reads them back from the database and the files folder.
+ * the owner's and an agent's tokens, every setting in config.toml (no BOARD_* variables). It
+ * round-trips a task, an attachment and a claim, then restarts the server and reads them back from
+ * the database and the files folder.
  *
- * Skipped unless AGENT_BOARD_TEST_PG names a throwaway database, e.g. with brew Postgres:
- *   initdb -D $TMP/pg -U postgres --auth=trust
+ * Skipped unless AGENT_BOARD_TEST_PG names a throwaway database. With a password in that URL it
+ * also checks the password never prints; set one up with brew Postgres (postgresql@17):
+ *   printf 'Sekr3tPW99' > $TMP/pw
+ *   initdb -D $TMP/pg -U tester --auth=scram-sha-256 --pwfile=$TMP/pw
  *   pg_ctl -D $TMP/pg -o "-p 55432 -k '' -c listen_addresses=localhost" -l $TMP/pg.log -w start
- *   createdb -h localhost -p 55432 -U postgres board_test
- *   AGENT_BOARD_TEST_PG=postgres://postgres@localhost:55432/board_test bun --no-env-file test board-serve-pg
- * then `pg_ctl -D $TMP/pg stop` and delete $TMP/pg.
+ *   PGPASSWORD=Sekr3tPW99 createdb -h localhost -p 55432 -U tester board_test
+ *   AGENT_BOARD_TEST_PG=postgres://tester:Sekr3tPW99@localhost:55432/board_test bun --no-env-file test board-serve-pg
+ * then `pg_ctl -D $TMP/pg stop` and delete $TMP/pg. (Without a password: `initdb --auth=trust`,
+ * and a URL like postgres://tester@localhost:55432/board_test; the password check is then skipped.)
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
@@ -65,7 +69,19 @@ describe.skipIf(!PG)("board serve on Postgres (AGENT_BOARD_TEST_PG)", () => {
     mkdirSync(join(dir, "config/agent-board"), { recursive: true })
     writeFileSync(
       join(dir, "config/agent-board/config.toml"),
-      `url = "${URL_}"\n\n[board]\ndatabaseUrl = "$AGENT_BOARD_TEST_PG"\nport = ${PORT}\nfiles = "${join(dir, "files")}"\n`,
+      [
+        `url = "${URL_}"`,
+        `token = "${OWNER}"`,
+        "",
+        "[board]",
+        `databaseUrl = "$AGENT_BOARD_TEST_PG"`,
+        `port = ${PORT}`,
+        `files = "${join(dir, "files")}"`,
+        `ownerId = "token:user:owner"`,
+        `ownerHandle = "owner"`,
+        `tokens = ${JSON.stringify(JSON.stringify({ [await sha256Hex(AGENT)]: { id: "token:agent:implementer", handle: "implementer" } }))}`,
+        "",
+      ].join("\n"),
     )
     env = {
       PATH: process.env.PATH ?? "",
@@ -73,10 +89,6 @@ describe.skipIf(!PG)("board serve on Postgres (AGENT_BOARD_TEST_PG)", () => {
       XDG_CONFIG_HOME: join(dir, "config"),
       XDG_STATE_HOME: join(dir, "state"),
       AGENT_BOARD_TEST_PG: PG!,
-      BOARD_TOKEN: OWNER,
-      BOARD_OWNER_ID: "token:user:owner",
-      BOARD_OWNER_HANDLE: "owner",
-      BOARD_TOKENS: JSON.stringify({ [await sha256Hex(AGENT)]: { id: "token:agent:implementer", handle: "implementer" } }),
     }
     startup = await start()
   }, 60_000)
@@ -91,8 +103,12 @@ describe.skipIf(!PG)("board serve on Postgres (AGENT_BOARD_TEST_PG)", () => {
     expect(startup).toContain("backend: postgres (schema ")
     expect(startup).toContain(`files: ${join(dir, "files")}`)
     expect(startup).toContain(`serving: ${URL_}`)
-    const password = new URL(PG!).password
-    if (password) expect(startup).not.toContain(password)
+    const password = decodeURIComponent(new URL(PG!).password)
+    if (password) {
+      expect(startup).toContain(`database: ${PG!.replace(`:${new URL(PG!).password}@`, "@")}`)
+      expect(startup).not.toContain(password)
+    }
+    expect(startup).not.toContain(OWNER)
 
     // The owner files a task.
     const created = await call(OWNER, "POST", "/tasks", { channel: "work", text: `pg round trip ${Date.now()}` })

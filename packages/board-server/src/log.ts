@@ -49,13 +49,39 @@ export const makeLog = (options: LogOptions): Log => {
 
 /** An error's message, or what was thrown. */
 export const messageOf = (cause: unknown): string =>
-  cause instanceof Error ? cause.message : typeof cause === "string" ? cause : (() => {
+  cause instanceof Error ? errorMessage(cause) : typeof cause === "string" ? cause : (() => {
     try {
       return JSON.stringify(cause) ?? String(cause)
     } catch {
       return String(cause)
     }
   })()
+
+/**
+ * An error's message, or, when it has none (a refused connection is an AggregateError with an empty
+ * message, one inner error per address tried), its inner errors' messages, else its code.
+ */
+const errorMessage = (error: Error): string => {
+  if (error.message !== "") return error.message
+  const inner = error instanceof AggregateError
+    ? [...new Set(error.errors.map((e) => (e instanceof Error ? errorMessage(e) : String(e))).filter((m) => m !== ""))]
+    : []
+  if (inner.length > 0) return inner.join("; ")
+  const code = (error as { code?: unknown }).code
+  return typeof code === "string" ? code : error.name
+}
+
+/** The errno code of a failed connection, from the error or any inner one: `ECONNREFUSED`. */
+export const connectionCodeOf = (cause: unknown): string | undefined => {
+  if (typeof cause !== "object" || cause === null) return undefined
+  const code = (cause as { code?: unknown }).code
+  if (typeof code === "string" && /^E[A-Z]+$/.test(code)) return code
+  if (cause instanceof AggregateError) for (const e of cause.errors) {
+    const inner = connectionCodeOf(e)
+    if (inner !== undefined) return inner
+  }
+  return undefined
+}
 
 const SECRET_PARAM = /token|secret|pass|key|auth|sig|code|credential|session/i
 

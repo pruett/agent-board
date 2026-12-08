@@ -48,7 +48,7 @@ export const init = Command.make(
   "init",
   {
     url: Flag.String("url").pipe(Flag.withDescription("The board's URL, https://…/api/board"), Flag.withSchema(BoardUrl)),
-    token: Flag.String("token").pipe(Flag.withDescription("The board's token (BOARD_TOKEN), shared by every role")),
+    token: Flag.String("token").pipe(Flag.withDescription("The board's token, shared by every role")),
     machine: Flag.String("machine").pipe(
       Flag.withDescription("This machine's name, saved in the file; default <host>-<6 hex of a hash of the machine's id>, read fresh each run and not saved"),
       Flag.withSchema(MachineName),

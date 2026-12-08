@@ -3,7 +3,7 @@ import { compileAccess, parseCan, PERMISSIONS } from "@vercel/board/access"
 import { Config, ConfigProvider, Context, Effect, Option, Redacted, Result, Schema, Tracer } from "effect"
 import * as Crypto from "effect/crypto/Digest"
 
-/** Who holds a token: the person, from `BOARD_OWNER_*`, or one agent, from `BOARD_TOKENS`. */
+/** Who holds a token: the person (the owner), or one agent, from the agent tokens. */
 export type TokenOwner = { id: string; handle: string }
 
 /** One agent: who it is, and its scope as `x-board-can` text (`*=read,post,react,label`). */
@@ -111,38 +111,53 @@ export const hashToken = (token: string): Effect.Effect<string> =>
 /** sha256 of a token, as 64 lowercase hex characters: the only form a token is stored in. */
 export const sha256Hex = (token: string): Promise<string> => Effect.runPromise(hashToken(token))
 
+/** What messages call each setting: the environment's names, or a config file's keys. */
+export type TokenAuthNames = { readonly token: string; readonly ownerId: string; readonly ownerHandle: string; readonly agents: string }
+
+/** The environment's names: `BOARD_TOKEN`, `BOARD_OWNER_ID`, `BOARD_OWNER_HANDLE`, `BOARD_TOKENS`. */
+export const envNames: TokenAuthNames = {
+  token: "BOARD_TOKEN",
+  ownerId: "BOARD_OWNER_ID",
+  ownerHandle: "BOARD_OWNER_HANDLE",
+  agents: "BOARD_TOKENS",
+}
+
 const HASH = /^[0-9a-f]{64}$/
 const ENTRY = `{"<sha256 hex of the token>": {"id": "token:agent:<name>", "handle": "<name>", "can": {"*": ["read","post","react","label"]}}}`
 
 /**
- * `BOARD_TOKENS` as hash -> owner, or why not. Messages name entries by position and never quote
+ * The agent tokens (`BOARD_TOKENS`, or `[board] tokens`) as hash -> owner, or why not. Messages name entries by position and never quote
  * the text: a token pasted where its hash belongs must not end up in a log.
  */
-function parseAgentTokens(json: string, person: TokenOwner): Result.Result<ReadonlyMap<string, AgentOwner>, string> {
+function parseAgentTokens(
+  json: string,
+  person: TokenOwner,
+  names: TokenAuthNames = envNames,
+): Result.Result<ReadonlyMap<string, AgentOwner>, string> {
   let raw: unknown
   try {
     raw = JSON.parse(json)
   } catch {
-    return Result.fail(`BOARD_TOKENS is not JSON; it must be an object like ${ENTRY}`)
+    return Result.fail(`${names.agents} is not JSON; it must be an object like ${ENTRY}`)
   }
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return Result.fail(`BOARD_TOKENS must be a JSON object like ${ENTRY}`)
+    return Result.fail(`${names.agents} must be a JSON object like ${ENTRY}`)
   }
   const owners = new Map<string, AgentOwner>()
   const ids = new Set([person.id]), handles = new Set([person.handle]), users = new Set([userPart(person.id)])
   for (const [i, [hash, value]] of Object.entries(raw).entries()) {
-    const at = `BOARD_TOKENS entry ${i + 1}`
+    const at = `${names.agents} entry ${i + 1}`
     if (!HASH.test(hash)) return Result.fail(`${at}: key must be a token's sha256 as 64 lowercase hex characters (make one with mint.ts)`)
     const entry = Schema.decodeUnknownResult(AgentEntry)(value)
     if (Result.isFailure(entry)) {
       return Result.fail(`${at}: ${oneLine(entry.failure)}; value must be {"id": "token:agent:<name>", "handle": "<name>"} with an optional "can": {"<channel pattern>": ["read", ...]}`)
     }
     const { id, handle, can } = entry.success
-    if (ids.has(id)) return Result.fail(`${at}: id is already taken by BOARD_OWNER_ID or another entry`)
+    if (ids.has(id)) return Result.fail(`${at}: id is already taken by ${names.ownerId} or another entry`)
     if (users.has(userPart(id))) {
-      return Result.fail(`${at}: id ends in the same user as BOARD_OWNER_ID or another entry (the part after the second colon); Board's grants would treat them as one user`)
+      return Result.fail(`${at}: id ends in the same user as ${names.ownerId} or another entry (the part after the second colon); Board's grants would treat them as one user`)
     }
-    if (handles.has(handle)) return Result.fail(`${at}: handle is already taken by BOARD_OWNER_HANDLE or another entry`)
+    if (handles.has(handle)) return Result.fail(`${at}: handle is already taken by ${names.ownerHandle} or another entry`)
     const checked = agentScope(can ?? DEFAULT_AGENT_CAN, `${at} can`)
     if (Result.isFailure(checked)) return Result.fail(checked.failure)
     const scope = checked.success
@@ -154,17 +169,46 @@ function parseAgentTokens(json: string, person: TokenOwner): Result.Result<Reado
   return Result.succeed(owners)
 }
 
+/** The checked settings: the person's token and who it is, and each agent token's owner by hash. */
+export type TokenAuth = {
+  token: Redacted.Redacted<string>
+  owner: TokenOwner
+  agents: ReadonlyMap<string, AgentOwner>
+}
+
+/** The settings as given, before they are checked: from the environment or a config file. */
+export type TokenAuthSettings = {
+  readonly token: Redacted.Redacted<string>
+  readonly ownerId: string
+  readonly ownerHandle: string
+  /** The agents: a JSON object of sha256 hex -> `{ id, handle, can? }`. */
+  readonly agents?: Redacted.Redacted<string>
+}
+
+/**
+ * Check the settings, or say why not, naming the setting as `names` calls it and never quoting a
+ * token. The same checks `TokenAuthConfig` runs on the environment.
+ */
+export function checkTokenAuth(settings: TokenAuthSettings, names: TokenAuthNames = envNames): Result.Result<TokenAuth, string> {
+  const fieldError = (name: string, error: Schema.SchemaError) => `${name}: ${oneLine(error)}`
+  const token = Schema.decodeUnknownResult(Token)(Redacted.value(settings.token))
+  if (Result.isFailure(token)) return Result.fail(fieldError(names.token, token.failure))
+  const id = Schema.decodeUnknownResult(OwnerId)(settings.ownerId)
+  if (Result.isFailure(id)) return Result.fail(fieldError(names.ownerId, id.failure))
+  const handle = Schema.decodeUnknownResult(OwnerHandle)(settings.ownerHandle)
+  if (Result.isFailure(handle)) return Result.fail(fieldError(names.ownerHandle, handle.failure))
+  const owner = { id: id.success, handle: handle.success }
+  if (settings.agents === undefined) return Result.succeed({ token: settings.token, owner, agents: new Map() })
+  return Result.map(parseAgentTokens(Redacted.value(settings.agents), owner, names), (agents) => ({ token: settings.token, owner, agents }))
+}
+
 /**
  * The person's token and owner, from `BOARD_TOKEN`, `BOARD_OWNER_ID` and `BOARD_OWNER_HANDLE`, and the
  * agents' tokens, from the optional `BOARD_TOKENS`: a JSON object of sha256 hex -> `{ id, handle, can? }`,
  * where `can` defaults to `DEFAULT_AGENT_CAN`.
  * A bad value fails with a ConfigError naming the variable; no token is ever in the message.
  */
-export const TokenAuthConfig: Config.Config<{
-  token: Redacted.Redacted<string>
-  owner: TokenOwner
-  agents: ReadonlyMap<string, AgentOwner>
-}> = Config.all({
+export const TokenAuthConfig: Config.Config<TokenAuth> = Config.all({
   token: Config.schema(Schema.Redacted(Token), "BOARD_TOKEN"),
   owner: Config.all({
     id: Config.schema(OwnerId, "BOARD_OWNER_ID"),
@@ -209,24 +253,43 @@ const authenticate = Effect.fn("authToken.authenticate")(function* (
   return { id: agent.id, kind: "person", handle: agent.handle }
 })
 
+/** Board's `authenticate` for checked settings, run on `ctx` (the host runtime's logger and tracer). */
+const authenticateWith = (auth: TokenAuth, ctx: Context.Context<never>, agentsName: string): Authenticate => (request) =>
+  Effect.runPromiseWith(ctx)(
+    authenticate(auth.token, auth.owner, auth.agents, request).pipe(
+      Effect.catchTags({
+        WrongToken: () => Effect.fail(new HttpError(401, "unauthorized", "that token is not this board's")),
+        AgentScopeRefused: () => Effect.fail(new HttpError(403, "forbidden",
+          `an agent token can't send x-board-can: an agent's scope is the can in its ${agentsName} entry, and an agent can't widen or narrow its own scope`)),
+      }),
+    ),
+  )
+
 /**
  * Reads `TokenAuthConfig` and yields Board's `authenticate`. Each call runs on the context
  * captured here, so it shares the host runtime's logger and tracer.
  */
 export const makeTokenAuth: Effect.Effect<Authenticate, Config.ConfigError> = Effect.gen(function* () {
-  const { token, owner, agents } = yield* TokenAuthConfig
-  const ctx = Context.omit(Tracer.ParentSpan)(yield* Effect.context<never>())
-  return (request) =>
-    Effect.runPromiseWith(ctx)(
-      authenticate(token, owner, agents, request).pipe(
-        Effect.catchTags({
-          WrongToken: () => Effect.fail(new HttpError(401, "unauthorized", "that token is not this board's")),
-          AgentScopeRefused: () => Effect.fail(new HttpError(403, "forbidden",
-            "an agent token can't send x-board-can: an agent's scope is the can in its BOARD_TOKENS entry, and an agent can't widen or narrow its own scope")),
-        }),
-      ),
-    )
+  const auth = yield* TokenAuthConfig
+  return authenticateWith(auth, Context.omit(Tracer.ParentSpan)(yield* Effect.context<never>()), envNames.agents)
 })
+
+/** The settings could not be used; `message` names the setting and never quotes a token. */
+export class TokenAuthError extends Schema.TaggedError<TokenAuthError>()("TokenAuthError", { message: Schema.String }) {}
+
+/**
+ * Board's `authenticate` from settings given directly (a config file's), not the environment:
+ * `checkTokenAuth`, then as `makeTokenAuth`.
+ */
+export const makeTokenAuthFrom = (
+  settings: TokenAuthSettings,
+  names: TokenAuthNames = envNames,
+): Effect.Effect<Authenticate, TokenAuthError> =>
+  Effect.gen(function* () {
+    const checked = checkTokenAuth(settings, names)
+    if (Result.isFailure(checked)) return yield* new TokenAuthError({ message: checked.failure })
+    return authenticateWith(checked.success, Context.omit(Tracer.ParentSpan)(yield* Effect.context<never>()), names.agents)
+  })
 
 function timingSafeEqual(a: string, b: string): boolean {
   const x = new TextEncoder().encode(a), y = new TextEncoder().encode(b)

@@ -7,7 +7,7 @@ import { Console, Effect, FileSystem, Option, Path, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
 import { backupName, pgDumpTarget, toPrune } from "../backup.ts"
 import { Refused } from "../errors.ts"
-import { type BoardConfig, expandHome, readBoardConfig, settingsPath, stateDir } from "../settings.ts"
+import { type BoardConfig, expandHome, readBoardAuth, readBoardConfig, settingsPath, stateDir } from "../settings.ts"
 
 /** The `[board]` table, or a refusal saying how to add one. */
 const boardConfig = Effect.gen(function*() {
@@ -29,16 +29,17 @@ export const serve = Command.make(
   },
   Effect.fn(function*(o) {
     const config: BoardConfig = yield* boardConfig
+    const auth = yield* readBoardAuth()
     // Loaded here, not at the top: Board and pg are big, and only this command needs them.
     const server = yield* Effect.promise(() => import("@agent-board/board-server"))
     yield* Effect.scoped(Effect.gen(function*() {
-      const serving = yield* server.serve({ ...config, quiet: o.quiet }).pipe(Effect.mapError((e) => new Refused({ message: e.message })))
+      const serving = yield* server.serve({ ...config, auth, quiet: o.quiet }).pipe(Effect.mapError((e) => new Refused({ message: e.message })))
       for (const line of server.describeServing(serving)) yield* Console.log(line)
       yield* Effect.never
     }))
   }),
 ).pipe(Command.withDescription(
-  "Serve the board on this machine, on Postgres, at the config file's url, until stopped, logging a line per request (--quiet for errors only); settings in [board] (databaseUrl, port, files), tokens from BOARD_TOKEN, BOARD_OWNER_ID, BOARD_OWNER_HANDLE, BOARD_TOKENS",
+  "Serve the board on this machine, on Postgres, at the config file's url, until stopped, logging a line per request (--quiet for errors only); all settings in config.toml: the top-level token and [board] (databaseUrl, port, files, ownerId, ownerHandle, tokens)",
 ))
 
 /** pg_dump: on the PATH, else where Homebrew puts it (launchd's PATH is short). */

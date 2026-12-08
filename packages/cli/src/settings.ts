@@ -392,6 +392,10 @@ export const readSettings = (at?: string): Effect.Effect<Settings, Refused, File
     return yield* decodeSettings(raw, path)
   })
 
+/** Who the board's token signs in as when `[board]` says nothing: the principal the board's history was written under. */
+export const defaultOwnerId = "token:user:pruett"
+export const defaultOwnerHandle = "pruett"
+
 /**
  * The optional `[board]` table: this machine serves the board (`agent-board board serve`) on
  * Postgres, at the `url` above. Not part of `Settings`, so writing the settings keeps it as written.
@@ -408,6 +412,16 @@ export const BoardTable = Schema.Struct({
   ),
   files: Schema.optionalKey(Schema.String.annotate({
     description: "Where attachments are kept; default ~/.local/state/agent-board/files.",
+  })),
+  ownerId: Schema.optionalKey(Schema.String.annotate({
+    description: `Who the top-level token signs in as, like "token:user:<name>"; default "${defaultOwnerId}".`,
+  })),
+  ownerHandle: Schema.optionalKey(Schema.String.annotate({
+    description: `The owner's handle; default "${defaultOwnerHandle}".`,
+  })),
+  tokens: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1, { message: "must be a JSON object, $NAME or op://" })).annotate({
+    description:
+      "Optional extra tokens, one per agent: a JSON object of a token's sha256 hex -> {\"id\": \"token:agent:<name>\", \"handle\": \"<name>\", \"can\"?: {...}}, \"$NAME\" to read it from the environment, or \"op://vault/item/field\". Without it every role uses the top-level token.",
   })),
 }).annotate({
   description: "This machine serves the board: `agent-board board serve` on Postgres, at the top-level url. One database is one board.",
@@ -466,6 +480,70 @@ export const decodeBoardConfig = (
     databaseUrl: Redacted.make(databaseUrl),
   }))
 }
+
+/** Who may call the board `board serve` serves: its token, its owner, and any agent tokens. */
+export type BoardAuth = {
+  /** The top-level `token`, resolved. */
+  readonly token: Redacted.Redacted<string>
+  readonly ownerId: string
+  readonly ownerHandle: string
+  /** `[board] tokens`, resolved: a JSON object of sha256 hex -> owner. */
+  readonly agents?: Redacted.Redacted<string>
+}
+
+/** A secret written in the file: as written, `$NAME` from the environment, or `op://` read with op. */
+const resolveWritten = (
+  written: string,
+  env: Readonly<Record<string, string | undefined>>,
+  raw: Record<string, unknown>,
+  fromEnv?: string,
+): Result.Result<string, string> => {
+  if (isOpReference(written)) return readSecret(written, env, opAccountOf(raw), fromEnv)
+  const name = referenced(written)
+  if (name === undefined) return Result.succeed(written)
+  const value = env[name]
+  return value === undefined || value === "" ? Result.fail(`$${name}, which is not set in this environment`) : Result.succeed(value)
+}
+
+/**
+ * What `board serve` signs callers in with, all from the config file: the top-level `token` (one for
+ * every role; `$NAME` or `op://` as for the runner), `[board] ownerId` and `ownerHandle` (defaults
+ * `defaultOwnerId`, `defaultOwnerHandle`), and the optional `[board] tokens`. Only `serve` reads it,
+ * so `board backup` never needs the token. The values are checked when the server starts.
+ */
+export const decodeBoardAuth = (
+  raw: Record<string, unknown>,
+  path: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Effect.Effect<BoardAuth, Refused> => {
+  const table = Schema.decodeUnknownResult(BoardTable)(raw.board ?? {})
+  if (Result.isFailure(table)) {
+    return Effect.fail(new Refused({ message: `config file ${path}: [board] ${describeIssue(table.failure)}` }))
+  }
+  if (typeof raw.token !== "string" || raw.token === "") {
+    return Effect.fail(new Refused({ message: `config file ${path}: the board's token is the top-level token, which is missing; run agent-board init --token <token>` }))
+  }
+  const token = resolveWritten(raw.token, env, raw, tokenEnvName)
+  if (Result.isFailure(token)) return Effect.fail(new Refused({ message: `config file ${path}: token: ${token.failure}` }))
+  const written = table.success.tokens
+  const agents = written === undefined ? undefined : resolveWritten(written, env, raw)
+  if (agents !== undefined && Result.isFailure(agents)) {
+    return Effect.fail(new Refused({ message: `config file ${path}: [board] tokens: ${agents.failure}` }))
+  }
+  return Effect.succeed({
+    token: Redacted.make(token.success),
+    ownerId: table.success.ownerId ?? defaultOwnerId,
+    ownerHandle: table.success.ownerHandle ?? defaultOwnerHandle,
+    ...(agents === undefined ? {} : { agents: Redacted.make(agents.success) }),
+  })
+}
+
+/** The config file's `decodeBoardAuth`. */
+export const readBoardAuth = (at?: string): Effect.Effect<BoardAuth, Refused, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function*() {
+    const path = yield* pathOr(at)
+    return yield* decodeBoardAuth(yield* readRawConfig(path), path)
+  })
 
 /** The config file's `[board]` table (see `decodeBoardConfig`). */
 export const readBoardConfig = (

@@ -10,6 +10,10 @@ Bearer-token sign-in for a self-hosted Board: one token for the person, and one 
 
 With only `BOARD_TOKEN`, the board has one caller, the person, unscoped.
 
+`agent-board board serve` does not read these variables: it passes the same settings from
+config.toml (`makeTokenAuthFrom`): the top-level `token`, `[board] ownerId` and `ownerHandle`
+(default `token:user:pruett` and `pruett`), and `[board] tokens` for `BOARD_TOKENS`.
+
 ## Agent tokens
 
 `agent-board tokens mint` makes one token per role for a machine, with each role's `can` from the

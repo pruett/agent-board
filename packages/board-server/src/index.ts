@@ -4,18 +4,18 @@
  * One database is one board. Timers (scheduled posts, lease expiry) run in this process, so a
  * restart drops what is pending; a claim past its `until` is still claimable.
  *
- * `agent-board board serve` runs it. The token settings come from the environment:
- * `BOARD_TOKEN`, `BOARD_OWNER_ID`, `BOARD_OWNER_HANDLE`, and `BOARD_TOKENS` for agents.
+ * `agent-board board serve` runs it, with every setting from the config file: the token, its
+ * owner, and any agent tokens come in `auth`, never from the environment.
  */
 import { board } from "@vercel/board"
 import { postgres } from "@vercel/board/backend-postgres"
-import { makeTokenAuth } from "@board/auth-token"
+import { makeTokenAuthFrom, type TokenAuthNames, type TokenAuthSettings } from "@board/auth-token"
 import { fsBlob } from "@board/blob-fs"
 import { Effect, Redacted, Schema, Scope } from "effect"
 import pg from "pg"
-import { type Log, logRequests, makeLog, messageOf, noteCaller, watchPool } from "./log.ts"
+import { connectionCodeOf, type Log, logRequests, makeLog, messageOf, noteCaller, watchPool } from "./log.ts"
 
-export { isConnectionError, logRequests, makeLog, messageOf, noteCaller, safePath, stamp, watchPool } from "./log.ts"
+export { connectionCodeOf, isConnectionError, logRequests, makeLog, messageOf, noteCaller, safePath, stamp, watchPool } from "./log.ts"
 export type { Log, LogOptions, WatchedPool } from "./log.ts"
 
 export type ServeOptions = {
@@ -33,7 +33,11 @@ export type ServeOptions = {
   readonly quiet?: boolean
   /** Where log lines go. Default: stdout. */
   readonly write?: (line: string) => void
-  /** Tokens to keep out of every line, besides the database password. Default: `BOARD_TOKEN`. */
+  /** Who may call: the board's token, its owner, and any agent tokens. */
+  readonly auth: TokenAuthSettings
+  /** What messages call each `auth` setting. Default: the config file's keys. */
+  readonly authNames?: TokenAuthNames
+  /** Tokens to keep out of every line, besides the database password and `auth.token`. */
   readonly secrets?: ReadonlyArray<string>
 }
 
@@ -89,8 +93,50 @@ export const makeScrub = (databaseUrl: Redacted.Redacted<string>, secrets: Reado
   }
 }
 
+/** The config file's keys, for messages about the token settings. */
+const configNames: TokenAuthNames = {
+  token: "token",
+  ownerId: "[board] ownerId",
+  ownerHandle: "[board] ownerHandle",
+  agents: "[board] tokens",
+}
+
 const failure = (what: string, scrub: (text: string) => string) => (cause: unknown) =>
   new ServeError({ message: scrub(`${what}: ${messageOf(cause)}`) })
+
+const unreachable: Record<string, string> = {
+  ECONNREFUSED: "connection refused",
+  ETIMEDOUT: "timed out",
+  EHOSTUNREACH: "host unreachable",
+  ENOTFOUND: "no such host",
+  EAI_AGAIN: "no such host",
+  ECONNRESET: "connection reset",
+}
+
+/**
+ * Why the database could not be used: for a connection that could not be made, where and what
+ * to do (`could not reach Postgres at postgres://…@localhost:5432/agent_board (connection
+ * refused): is it running? brew services start postgresql@17`); else `failure`'s message.
+ */
+export const databaseFailure = (what: string, databaseUrl: Redacted.Redacted<string>, scrub: (text: string) => string) =>
+(cause: unknown): ServeError => {
+  const code = connectionCodeOf(cause)
+  const reason = code === undefined ? undefined : unreachable[code]
+  if (reason === undefined) return failure(what, scrub)(cause)
+  const at = describeDatabase(Redacted.value(databaseUrl))
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(safeHost(Redacted.value(databaseUrl)))
+  return new ServeError({
+    message: scrub(`could not reach Postgres at ${at} (${reason}): is it running?${local ? " brew services start postgresql@17" : ""}`),
+  })
+}
+
+const safeHost = (url: string): string => {
+  try {
+    return new URL(url).hostname
+  } catch {
+    return ""
+  }
+}
 
 /**
  * Serve the board until the scope closes: migrate the database (`autoMigrate`, and once up front so
@@ -99,15 +145,10 @@ const failure = (what: string, scrub: (text: string) => string) => (cause: unkno
  */
 export const serve = (options: ServeOptions): Effect.Effect<Serving, ServeError, Scope.Scope> =>
   Effect.gen(function*() {
-    const authenticate = yield* makeTokenAuth.pipe(
-      Effect.mapError((e) =>
-        new ServeError({
-          message: `the board's token settings: ${e.message}. Set BOARD_TOKEN, BOARD_OWNER_ID and BOARD_OWNER_HANDLE ` +
-            `(and BOARD_TOKENS for agents) in this environment`,
-        })
-      ),
+    const authenticate = yield* makeTokenAuthFrom(options.auth, options.authNames ?? configNames).pipe(
+      Effect.mapError((e) => new ServeError({ message: `the board's token settings: ${e.message}` })),
     )
-    const secrets = options.secrets ?? [process.env.BOARD_TOKEN ?? ""]
+    const secrets = [Redacted.value(options.auth.token), ...(options.secrets ?? [])]
     const scrub = makeScrub(options.databaseUrl, secrets)
     const log: Log = makeLog({
       write: options.write ?? ((line) => console.log(line)),
@@ -125,8 +166,8 @@ export const serve = (options: ServeOptions): Effect.Effect<Serving, ServeError,
       Effect.sync(() => postgres({ pool: watchPool(pool, log), blob, autoMigrate: true })),
       (b) => Effect.promise(() => b.close()).pipe(Effect.ignore),
     )
-    yield* Effect.tryPromise({ try: () => backend.migrate(), catch: failure("could not migrate the database", scrub) })
-    const schema = yield* Effect.tryPromise({ try: () => backend.tables(), catch: failure("could not read the schema version", scrub) })
+    yield* Effect.tryPromise({ try: () => backend.migrate(), catch: databaseFailure("could not migrate the database", options.databaseUrl, scrub) })
+    const schema = yield* Effect.tryPromise({ try: () => backend.tables(), catch: databaseFailure("could not read the schema version", options.databaseUrl, scrub) })
 
     const basePath = new URL(options.url).pathname.replace(/\/+$/, "")
     const team = board({
