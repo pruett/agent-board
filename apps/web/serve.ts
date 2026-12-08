@@ -11,7 +11,8 @@
  *   - BOARD_URL and BOARD_TOKEN in the environment, when both are set;
  *   - with --token-from-env, BOARD_TOKEN from the environment and --board-url (or BOARD_URL);
  *   - otherwise $XDG_CONFIG_HOME/agent-board/config.toml (default ~/.config): url, machine,
- *     token (a literal, or "$NAME" read from the environment), projects; an older config.json there when the CLI has not moved it to config.toml yet.
+ *     token (a literal, "$NAME" read from the environment, or "op://vault/item/field": AGENT_BOARD_TOKEN
+ *     when set, else `op read`), projects; an older config.json there when the CLI has not moved it to config.toml yet.
  * --board-url overrides the URL either way. BOARD_PROJECTS (comma-separated) overrides projects,
  * BOARD_MACHINE the machine name. Only the listen URL and the board URL are ever logged.
  */
@@ -64,11 +65,31 @@ const fromFile = Effect.gen(function*() {
   // A token written as "$NAME" or "${NAME}" is read from this process's environment.
   const ref = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/.exec(s.token)
   const name = ref === null ? undefined : (ref[1] ?? ref[2])!
+  // One written "op://vault/item/field" is AGENT_BOARD_TOKEN when set, else read with `op read`.
+  if (/^op:\/\/[^/]+\/[^/]+\/[^/]/.test(s.token)) {
+    const fromOp = env.AGENT_BOARD_TOKEN || (yield* opRead(s.token))
+    return { boardUrl: s.url, token: fromOp, machine, projects: projectsOf(s.projects) } satisfies Resolved
+  }
   const token = name === undefined ? s.token : env[name]
   if (!token) return yield* refuse(`${path}: token is $${name}, which is not set in this environment`)
-  const projects = Array.isArray(s.projects) ? s.projects.filter((p): p is string => typeof p === "string") : []
-  return { boardUrl: s.url, token, machine, projects } satisfies Resolved
+  return { boardUrl: s.url, token, machine, projects: projectsOf(s.projects) } satisfies Resolved
 })
+
+const projectsOf = (projects: unknown): ReadonlyArray<string> =>
+  Array.isArray(projects) ? projects.filter((p): p is string => typeof p === "string") : []
+
+/** A 1Password reference read with `op read`; the refusal names the reference, never a value. */
+const opRead = (ref: string) =>
+  Effect.gen(function*() {
+    const op = Bun.which("op")
+    if (op === null) return yield* refuse(`token is ${ref}, and op (the 1Password CLI) is not on the PATH`)
+    const proc = Bun.spawnSync([op, "read", "--no-newline", ref], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000 })
+    const value = proc.stdout.toString()
+    if (proc.exitCode !== 0 || value === "") {
+      return yield* refuse(`token is ${ref}, which op could not read (signed out, locked, or no such item or field)`)
+    }
+    return value
+  })
 
 /** The board, token, machine and projects, by the precedence in the header comment. */
 const resolve = (flags: { readonly boardUrl: Option.Option<string>; readonly tokenFromEnv: boolean }) =>

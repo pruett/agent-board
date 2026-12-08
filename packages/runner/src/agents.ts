@@ -14,7 +14,9 @@
  *
  * An env value `"$NAME"` (or `"${NAME}"`) is read from the runner's own environment when a session
  * starts, so keys need not sit in the file; such values reach the session but are hidden in its
- * prompt and cut out of what the runner logs and posts.
+ * prompt and cut out of what the runner logs and posts. A value `"op://vault/item/field"` is a
+ * 1Password reference: the runner reads it (once per process, see the CLI's opRef.ts) and the session
+ * gets the value; one the runner cannot read fails the task with the reason.
  *
  * This module is pure: the CLI reads and layers the settings (built-in, then the machine's), and
  * `resolveAgent` turns the result into one session's command and environment.
@@ -184,19 +186,51 @@ export interface SessionAgent {
   readonly secrets: ReadonlyArray<string>
   /** Variables named by `$NAME` that the runner's environment does not have; left out. */
   readonly unset: ReadonlyArray<string>
+  /** Why each `op://` value that could not be read was not, naming the variable and reference; left out. */
+  readonly unresolved: ReadonlyArray<string>
   readonly prompt?: string
   readonly template?: string
 }
 
 const reference = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/
 
-/** `$NAME` and `${NAME}` read from `from`; any other value is literal. */
-const expand = (env: Readonly<Record<string, string>>, from: Readonly<Record<string, string | undefined>>) => {
+/** Whether a value is a 1Password reference, `op://vault/item/field` (names may contain spaces). */
+export const isOpReference = (value: unknown): value is string =>
+  typeof value === "string" && /^op:\/\/[^/]+\/[^/]+\/[^/].*$/.test(value)
+
+/** Reads an `op://` reference; the error is a reason naming it, never a value. */
+export type ResolveRef = (ref: string) => Result.Result<string, string>
+
+/**
+ * `$NAME` and `${NAME}` read from `from`; `op://` references read with `resolveRef` (without one,
+ * left out and shown as written: nothing here reads them); any other value is literal.
+ */
+const expand = (
+  env: Readonly<Record<string, string>>,
+  from: Readonly<Record<string, string | undefined>>,
+  resolveRef?: ResolveRef,
+) => {
   const out: Record<string, string> = {}
   const shown: Record<string, string> = {}
   const secrets: Array<string> = []
   const unset: Array<string> = []
+  const unresolved: Array<string> = []
   for (const [key, value] of Object.entries(env)) {
+    if (isOpReference(value)) {
+      if (resolveRef === undefined) {
+        shown[key] = value
+        continue
+      }
+      const read = resolveRef(value)
+      if (Result.isFailure(read)) {
+        unresolved.push(`env ${key}: ${read.failure}`)
+        continue
+      }
+      out[key] = read.success
+      shown[key] = "[hidden]"
+      secrets.push(read.success)
+      continue
+    }
     const ref = reference.exec(value)
     if (ref === null) {
       out[key] = value
@@ -213,19 +247,21 @@ const expand = (env: Readonly<Record<string, string>>, from: Readonly<Record<str
     shown[key] = "[hidden]"
     secrets.push(found)
   }
-  return { env: out, promptEnv: shown, secrets, unset }
+  return { env: out, promptEnv: shown, secrets, unset, unresolved }
 }
 
 /**
  * One role's session from the agents config. The model is the role's own, else the board's
  * `<role>.model`; a model named in `models` brings its harness and id, any other value is passed as
- * the id to the role's harness. `from` is the runner's environment, for `$NAME` values.
+ * the id to the role's harness. `from` is the runner's environment, for `$NAME` values;
+ * `resolveRef` reads `op://` values (see `expand`).
  */
 export const resolveAgent = (
   config: AgentsConfig,
   role: Role,
   boardSettings: Readonly<Record<string, string | undefined>> = {},
   from: Readonly<Record<string, string | undefined>> = {},
+  resolveRef?: ResolveRef,
 ): Result.Result<SessionAgent, AgentsError> => {
   const file = config.file
   const own: RoleAgent = role === "owner" ? {} : file.roles?.[role] ?? {}
@@ -250,7 +286,7 @@ export const resolveAgent = (
     ...(id === undefined || flag === "" ? [] : [flag, id]),
     ...(own.args ?? []),
   ]
-  const env = expand({ ...file.env, ...harness.env, ...own.env }, from)
+  const env = expand({ ...file.env, ...harness.env, ...own.env }, from, resolveRef)
   const prompt = config.prompts[role] ?? (own.prompt === undefined ? undefined : joinText(own.prompt))
   return Result.succeed({
     harness: harnessName,

@@ -20,7 +20,7 @@ import * as Herdr from "@agent-board/host-herdr"
 import * as Rex from "@agent-board/host-rex"
 import { manual } from "../assets.ts"
 import { Refused, refused } from "../errors.ts"
-import { agentTexts, loadMachineAgents, rolePrompt, sessionAgent } from "../agentsConfig.ts"
+import { agentTexts, loadMachineAgents, rolePrompt, sessionAgent, sessionSecretEnv } from "../agentsConfig.ts"
 import { detectHost, hasBoardTable, readRawConfig, readSettings, type Settings } from "../settings.ts"
 import { asCaller } from "../who.ts"
 
@@ -54,14 +54,16 @@ const live = (name: string) =>
   )
 
 /** The idle orchestrator's spec, as `up` starts it in either host. */
-const orchestratorSpec = Effect.fn(function*(machine: string, defaultRoot: string) {
+const orchestratorSpec = Effect.fn(function*(settings: Settings) {
+  const { machine, defaultRoot } = settings
   const resolved = yield* asCaller(() =>
     Entries.use((e) => e.resolve({ project: Option.none(), role: "orchestrator", machine })).pipe(
       Effect.mapError(refused),
     )
   )
   const agents = yield* loadMachineAgents()
-  const agent = yield* sessionAgent(agents, "orchestrator", resolved.settings)
+  const agent = yield* sessionAgent(agents, "orchestrator", resolved.settings, { resolveRefs: true })
+  if (agent.unresolved.length > 0) return yield* new Refused({ message: `the orchestrator's env: ${agent.unresolved.join("; ")}` })
   const texts = yield* agentTexts(agents)
   const cwd = `${defaultRoot.replace(/\/+$/, "")}/orchestrator`
   mkdirSync(cwd, { recursive: true })
@@ -81,7 +83,7 @@ const orchestratorSpec = Effect.fn(function*(machine: string, defaultRoot: strin
       taskText: texts.idle,
       env: { ...base, ...agent.promptEnv },
     }),
-    env: { ...base, ...agent.env },
+    env: { ...base, ...sessionSecretEnv(settings), ...agent.env },
   })
 })
 
@@ -102,7 +104,7 @@ const upRex = Effect.fn(function*(settings: Settings) {
   if (Option.isSome(orchestrator)) {
     yield* Console.log(`orchestrator: running (${orchestrator.value})`)
   } else {
-    const spec = yield* orchestratorSpec(settings.machine, settings.defaultRoot)
+    const spec = yield* orchestratorSpec(settings)
     const handle = yield* Host.use((h) => h.start(spec)).pipe(
       Effect.provide(Rex.layer()),
       Effect.mapError((e) => new Refused({ message: `could not start the orchestrator: ${e.reason}` })),
@@ -164,7 +166,7 @@ export const up = Command.make(
     if (yield* live(orchestrator)) {
       yield* Console.log(`orchestrator: running (${orchestrator})`)
     } else {
-      const spec = yield* orchestratorSpec(settings.machine, settings.defaultRoot)
+      const spec = yield* orchestratorSpec(settings)
       const handle = yield* Host.use((h) => h.start(spec)).pipe(
         Effect.provide(Herdr.layer()),
         Effect.mapError((e) => new Refused({ message: `could not start the orchestrator: ${e.reason}` })),

@@ -32,8 +32,8 @@ import {
   type Role,
   type TaskId,
 } from "@agent-board/protocol"
-import { type AgentsConfig, type AgentsError, resolveAgent } from "./agents.ts"
-import { Host, type HostError, SessionHandle, SessionSpec } from "./Host.ts"
+import { type AgentsConfig, type AgentsError, resolveAgent, type ResolveRef } from "./agents.ts"
+import { Host, HostError, SessionHandle, SessionSpec } from "./Host.ts"
 import { buildPrompt, promptTexts, taskMessage } from "./prompt.ts"
 import { sessionEnv, sessionName, sessionPath, workingDirectory } from "./session.ts"
 
@@ -72,6 +72,17 @@ export interface RunnerConfig {
   readonly agents: () => Effect.Effect<AgentsConfig, AgentsError>
   /** Where `$NAME` values in the agents config are read from; default this process's environment. */
   readonly hostEnv?: Readonly<Record<string, string | undefined>>
+  /**
+   * Reads an `op://` value in the agents config (the CLI's: `op read`, once per process). Without
+   * one, such values are left out. A value it cannot read fails the task with the reason.
+   */
+  readonly resolveRef?: ResolveRef
+  /**
+   * Variables every session gets that are secrets the runner resolved for it (the token as
+   * AGENT_BOARD_TOKEN when the config file's is an `op://` reference), so the session's
+   * agent-board never runs `op`. Hidden in the prompt and cut out of logs.
+   */
+  readonly secretEnv?: Readonly<Record<string, string>>
   /**
    * The directory of the runner's own `agent-board`, put first on every session's PATH so the
    * session runs the runner's build. PATH is left alone when absent.
@@ -303,14 +314,18 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     yield* hintFormerMachine(config, task.project, resolved)
     const dir = workingDirectory(task, resolved, config.defaultRoot)
     const agents = yield* config.agents()
-    const agent = yield* Effect.fromResult(resolveAgent(agents, task.for, resolved.settings, config.hostEnv ?? process.env))
+    const agent = yield* Effect.fromResult(
+      resolveAgent(agents, task.for, resolved.settings, config.hostEnv ?? process.env, config.resolveRef),
+    )
     const texts = yield* Effect.fromResult(promptTexts(agents.file))
-    const redactAll = agent.secrets.length === 0 ? redact : (text: string) => redactor(agent.secrets)(redact(text))
+    const secretValues = [...agent.secrets, ...Object.values(config.secretEnv ?? {})].filter((s) => s.length > 0)
+    const redactAll = secretValues.length === 0 ? redact : (text: string) => redactor(secretValues)(redact(text))
     if (agent.unset.length > 0) yield* Effect.logWarning("agents file names unset variables", { unset: agent.unset.join(",") })
     const base = sessionEnv({ task, machine: config.machine })
     const hostEnv = config.hostEnv ?? process.env
     const env = {
       ...base,
+      ...config.secretEnv,
       ...agent.env,
       ...(config.binDir === undefined ? {} : { PATH: sessionPath(config.binDir, agent.env.PATH ?? hostEnv.PATH) }),
     }
@@ -337,7 +352,10 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       followUp: taskMessage(thread, texts),
       env,
     })
-    const started = yield* Host.use((h) => h.start(spec)).pipe(Effect.result)
+    // An op:// value the runner could not read fails the task with why, like a host that cannot start.
+    const started = agent.unresolved.length > 0
+      ? Result.fail(new HostError({ host: "runner", operation: "start", reason: agent.unresolved.join("; ") }))
+      : yield* Host.use((h) => h.start(spec)).pipe(Effect.result)
     if (Result.isFailure(started)) {
       const reason = redactAll(`could not start a session: ${started.failure.reason}`)
       yield* Claims.use((claims) => claims.fail(claim, reason))

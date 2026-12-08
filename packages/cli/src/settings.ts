@@ -8,14 +8,16 @@
  * first read and kept as `config.json.migrated`. Decoded with Schema, not ConfigProvider: the file is
  * one nested value that also feeds the agents layers. A missing or malformed value is an error naming
  * the field; the token decodes as Redacted, so no message or log ever carries it. The token may be
- * `"$NAME"`, read from the environment, so the file itself holds no secret; a config file that is a
- * symlink is written through to its target.
+ * `"$NAME"`, read from the environment, or `"op://vault/item/field"`, read from 1Password (see
+ * opRef.ts), so the file itself holds no secret; either is written back as written. A config file that
+ * is a symlink is written through to its target.
  */
 import { homedir, hostname } from "node:os"
 import { BunServices } from "@effect/platform-bun"
 import { Console, Effect, FileSystem, Layer, Option, Path, Redacted, Result, Schema } from "effect"
 import { Role } from "@agent-board/protocol"
 import { Refused } from "./errors.ts"
+import { cachedOpValue, isOpReference, readOpRef, tokenEnvName } from "./opRef.ts"
 import { type MachineId, machineId } from "./machineId.ts"
 import { encodeToml, parseToml, replaceTopLevel } from "./toml.ts"
 
@@ -66,8 +68,27 @@ const referenced = (value: unknown): string | undefined => {
   return m === null ? undefined : (m[1] ?? m[2])
 }
 
-/** The `$NAME` each decoded settings value's token came from, so writing it back keeps the reference. */
+/** The `$NAME` or `op://` each decoded settings value's token came from, so writing it back keeps it. */
 const tokenRefs = new WeakMap<object, string>()
+
+/** The `op://` reference a settings value's token was read from, if it was. */
+export const tokenOpReference = (settings: Settings): string | undefined => {
+  const ref = tokenRefs.get(settings)
+  return isOpReference(ref) ? ref : undefined
+}
+
+/**
+ * An `op://` value from the config file: `fromEnv` when the environment has it (a session's, set by
+ * the runner), else `op read` (never inside a session). The error names the reference.
+ */
+const readSecret = (
+  ref: string,
+  env: Readonly<Record<string, string | undefined>>,
+  fromEnv?: string,
+): Result.Result<string, string> => {
+  const given = fromEnv === undefined ? undefined : env[fromEnv]
+  return given !== undefined && given !== "" ? Result.succeed(given) : readOpRef(ref, env)
+}
 
 /** Which host the runner starts sessions in. Never stored: see `detectHost`. */
 export const HostName = Schema.Literals(["herdr", "rex", "headless"])
@@ -325,19 +346,26 @@ export const decodeSettings = (
   // No machine in the file: this machine's default name.
   const fromHost = typeof given === "object" && given !== null && !("machine" in given)
   const raw = fromHost ? { ...(given as object), machine: defaultMachine() } : given
+  const written = typeof raw === "object" && raw !== null ? (raw as { token?: unknown }).token : undefined
   // A token written as "$NAME" is read from this process's environment, so the file can be shared.
-  const name = typeof raw === "object" && raw !== null ? referenced((raw as { token?: unknown }).token) : undefined
+  const name = referenced(written)
   if (name !== undefined && !env[name]) {
     return Effect.fail(new Refused({ message: `settings file ${path}: token is $${name}, which is not set in this environment` }))
   }
-  const decoded = Schema.decodeUnknownResult(Settings)(name === undefined ? raw : { ...(raw as object), token: env[name] })
+  // One written "op://…" is AGENT_BOARD_TOKEN when the runner set it for a session, else op read.
+  const op = isOpReference(written) ? readSecret(written, env, tokenEnvName) : undefined
+  if (op !== undefined && Result.isFailure(op)) {
+    return Effect.fail(new Refused({ message: `settings file ${path}: token: ${op.failure}` }))
+  }
+  const token = name !== undefined ? env[name] : op !== undefined ? op.success : written
+  const decoded = Schema.decodeUnknownResult(Settings)(token === written ? raw : { ...(raw as object), token })
   if (Result.isFailure(decoded)) {
     const issue = describeIssue(decoded.failure)
-    // Name the variable only when the token itself is wrong.
-    const about = name !== undefined && issue.includes(`["token"]`) ? `$${name}: ` : ""
+    // Name the reference only when the token itself is wrong.
+    const about = issue.includes(`["token"]`) ? (name !== undefined ? `$${name}: ` : op !== undefined ? `${written}: ` : "") : ""
     return Effect.fail(new Refused({ message: `settings file ${path}: ${about}${issue}` }))
   }
-  if (name !== undefined) tokenRefs.set(decoded.success, (raw as { token: string }).token)
+  if (name !== undefined || op !== undefined) tokenRefs.set(decoded.success, written as string)
   if (fromHost) hostNamed.add(decoded.success)
   return Effect.succeed(decoded.success)
 }
@@ -366,8 +394,9 @@ export const readSettings = (at?: string): Effect.Effect<Settings, Refused, File
  * Postgres, at the `url` above. Not part of `Settings`, so writing the settings keeps it as written.
  */
 export const BoardTable = Schema.Struct({
-  databaseUrl: Schema.String.check(Schema.isMinLength(1, { message: "must be a connection string or $NAME" })).annotate({
-    description: "The Postgres connection string, or \"$NAME\" to read it from the environment. Never printed.",
+  databaseUrl: Schema.String.check(Schema.isMinLength(1, { message: "must be a connection string, $NAME or op://" })).annotate({
+    description:
+      "The Postgres connection string, \"$NAME\" to read it from the environment, or \"op://vault/item/field\" to read it from 1Password. Never printed.",
   }),
   port: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }, { message: "must be 1 to 65535" })).annotate({
@@ -415,8 +444,13 @@ export const decodeBoardConfig = (
   if (Result.isFailure(url)) {
     return Effect.fail(new Refused({ message: `config file ${path}: [board] serves the top-level url, which ${describeIssue(url.failure)}` }))
   }
-  const name = referenced(table.success.databaseUrl)
-  const databaseUrl = name === undefined ? table.success.databaseUrl : env[name]
+  const written = table.success.databaseUrl
+  if (isOpReference(written)) {
+    const read = readOpRef(written, env)
+    if (Result.isFailure(read)) return Effect.fail(new Refused({ message: `config file ${path}: [board] databaseUrl: ${read.failure}` }))
+  }
+  const name = referenced(written)
+  const databaseUrl = isOpReference(written) ? cachedOpValue(written) : name === undefined ? written : env[name]
   if (databaseUrl === undefined || databaseUrl === "") {
     return Effect.fail(new Refused({ message: `config file ${path}: [board] databaseUrl is $${name}, which is not set in this environment` }))
   }
@@ -467,11 +501,15 @@ export const writeSettings = (
     const plain = yield* Schema.encodeEffect(Settings)(settings).pipe(
       Effect.mapError((cause) => new Refused({ message: `could not write ${path}: ${describeIssue(cause)}` })),
     )
-    // A token that came from "$NAME" is written back as "$NAME": the one it was decoded from, else the
-    // file's own when that names the same value.
-    const fileRef = referenced(parsed.token) === undefined ? undefined : parsed.token as string
-    const ref = tokenRefs.get(settings) ??
-      (fileRef !== undefined && process.env[referenced(fileRef)!] === plain.token ? fileRef : undefined)
+    // A token that came from "$NAME" or "op://…" is written back as written: the one it was decoded
+    // from, else the file's own when that names the same value (an op:// one only if already read).
+    const fileRef = referenced(parsed.token) !== undefined || isOpReference(parsed.token) ? parsed.token as string : undefined
+    const fileValue = fileRef === undefined
+      ? undefined
+      : isOpReference(fileRef)
+      ? cachedOpValue(fileRef) ?? process.env[tokenEnvName]
+      : process.env[referenced(fileRef)!]
+    const ref = tokenRefs.get(settings) ?? (fileRef !== undefined && fileValue === plain.token ? fileRef : undefined)
     // A machine with the default name stays out of the file, so the file still fits any machine.
     const hostName = hostNamed.has(settings) || (!("machine" in parsed) && text !== undefined && plain.machine === defaultMachine())
     const { machine: _machine, ...rest } = plain

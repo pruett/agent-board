@@ -7,9 +7,10 @@
  * The session's variables are read through a ConfigProvider over the environment, which counts an
  * empty variable as missing.
  *
- * The token never travels in the environment: a shell profile that sets Board's own BOARD_URL and
- * BOARD_TOKEN (for `vb`) would replace it inside an agent's shell, and a session's command line,
- * which hosts and `ps` print, would carry it.
+ * The token comes from the settings file, not Board's own BOARD_URL and BOARD_TOKEN: a shell
+ * profile that sets those (for `vb`) would replace it inside an agent's shell. The one exception is a
+ * token the file gives as `op://…`: the runner reads it and hands the session the value as
+ * AGENT_BOARD_TOKEN, so a session never runs `op` (see opRef.ts).
  */
 import { Config, ConfigProvider, Effect, FileSystem, Layer, Option, Path, Redacted, Schema } from "effect"
 import {
@@ -24,7 +25,9 @@ import {
   TaskId,
 } from "@agent-board/protocol"
 import { Refused } from "./errors.ts"
+import { inSession } from "./opRef.ts"
 import { describeIssue, MachineName, readSettings, type Settings, settingsPath } from "./settings.ts"
+
 
 /** The session's environment, as the runner sets it. */
 const SessionEnv = Schema.Struct({
@@ -41,14 +44,6 @@ export interface Who {
   /** The settings file, when the caller is the owner outside a session. */
   readonly settings: Option.Option<Settings>
 }
-
-/**
- * Whether this process runs inside a session: any of AGENT_BOARD_ROLE, AGENT_BOARD_TASK or
- * AGENT_BOARD_PROJECT is set, even empty. A session then needs a valid AGENT_BOARD_ROLE; it never
- * falls back to the owner.
- */
-export const inSession = (env: Record<string, string | undefined> = process.env): boolean =>
-  env.AGENT_BOARD_ROLE !== undefined || env.AGENT_BOARD_TASK !== undefined || env.AGENT_BOARD_PROJECT !== undefined
 
 /** Read who is calling from the environment, else the settings file. */
 export const whoIsCalling = (
@@ -70,6 +65,7 @@ export const whoIsCalling = (
           })
         ),
       )
+      // A session (see inSession) needs a valid AGENT_BOARD_ROLE; it never falls back to the owner.
       const settings = yield* readSettings(yield* settingsPath(env))
       return {
         board: { url: settings.url, token: Redacted.value(settings.token) },

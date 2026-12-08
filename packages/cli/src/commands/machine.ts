@@ -8,7 +8,8 @@ import * as Herdr from "@agent-board/host-herdr"
 import * as Rex from "@agent-board/host-rex"
 import { manual } from "../assets.ts"
 import { jevClassifier } from "../jev.ts"
-import { loadAgents, sessionAgent } from "../agentsConfig.ts"
+import { loadAgents, opReferences, sessionAgent, sessionSecretEnv } from "../agentsConfig.ts"
+import { readOpRef } from "../opRef.ts"
 import { Refused, Usage } from "../errors.ts"
 import { json, printJson } from "../io.ts"
 import { machineId } from "../machineId.ts"
@@ -198,6 +199,9 @@ export const runner = Command.make(
       // Sessions run this runner's agent-board: its directory, or a shim, first on their PATH.
       binDir: sessionBinDir(),
       token,
+      // op:// values: read here, once per process; sessions get the values and never run op.
+      resolveRef: (ref) => readOpRef(ref),
+      secretEnv: sessionSecretEnv(settings),
     }
     const hostName = Option.getOrElse(o.host, () => detectHost())
     yield* Effect.logInfo("sessions run in " + hostName)
@@ -210,11 +214,13 @@ export const runner = Command.make(
     const caller = (role: Role) => ({ role, machine: settings.machine, project: Option.none(), task: Option.none() })
     // Jev proposes each owner request's intent, when this machine has a TypeSafe key.
     // The key: TYPESAFE_API_KEY in the config's env (a literal, or "$NAME" read from this process), else this process's.
-    const orchestratorEnv = yield* loadAgents({ settings }).pipe(
-      Effect.mapError((e) => new Refused({ message: e.reason })),
-      Effect.flatMap((agents) => sessionAgent(agents, "orchestrator")),
-      Effect.map((agent) => agent.env),
-    )
+    const agents = yield* loadAgents({ settings }).pipe(Effect.mapError((e) => new Refused({ message: e.reason })))
+    // Read every op:// value now, while someone may be here to unlock 1Password; sessions reuse them.
+    for (const ref of opReferences(agents)) {
+      const read = readOpRef(ref)
+      if (read._tag === "Failure") yield* Effect.logWarning("an agents env value could not be read; its sessions will fail", { reason: read.failure })
+    }
+    const orchestratorEnv = (yield* sessionAgent(agents, "orchestrator", {}, { resolveRefs: true })).env
     const fallbackKey = orchestratorEnv.TYPESAFE_API_KEY ?? process.env.TYPESAFE_API_KEY
     const typesafeKey = fallbackKey === undefined || fallbackKey === "" ? undefined : Redacted.make(fallbackKey)
     const classifier = typesafeKey === undefined ? undefined : jevClassifier({

@@ -10,7 +10,7 @@
  * The older `commands` (a command per role) still apply, under the file's own agent settings.
  * Read for every session, so an edit applies to the next one without restarting the runner.
  */
-import { Effect, FileSystem, Option, Path, Result, Schema } from "effect"
+import { Effect, FileSystem, Option, Path, Redacted, Result, Schema } from "effect"
 import { type Role, roles } from "@agent-board/protocol"
 import {
   type AgentsConfig,
@@ -24,7 +24,8 @@ import {
 } from "@agent-board/runner"
 import builtInFile from "../config.defaults.toml" with { type: "toml" }
 import { Refused } from "./errors.ts"
-import { BoardTable, expandHome, readRawConfig, readSettingsIfAny, Settings, settingsPath } from "./settings.ts"
+import { isOpReference, readOpRef, tokenEnvName } from "./opRef.ts"
+import { BoardTable, expandHome, readRawConfig, readSettingsIfAny, Settings, settingsPath, tokenOpReference } from "./settings.ts"
 
 type Env = Record<string, string | undefined>
 
@@ -115,15 +116,40 @@ export const loadMachineAgents = (env: Env = process.env): Effect.Effect<AgentsC
     Effect.mapError((e) => (e._tag === "Refused" ? e : new Refused({ message: e.reason }))),
   )
 
-/** One role's session from the agents config and the board settings, as a refusal on failure. */
+/**
+ * One role's session from the agents config and the board settings, as a refusal on failure. With
+ * `resolveRefs`, `op://` values are read with `op` (once per process; see opRef.ts) and any that
+ * cannot be are in `unresolved`; without, they are left out.
+ */
 export const sessionAgent = (
   agents: AgentsConfig,
   role: Role,
   boardSettings: Readonly<Record<string, string | undefined>> = {},
+  options: { readonly resolveRefs?: boolean } = {},
 ): Effect.Effect<SessionAgent, Refused> =>
-  Effect.fromResult(resolveAgent(agents, role, boardSettings, process.env)).pipe(
+  Effect.fromResult(
+    resolveAgent(agents, role, boardSettings, process.env, options.resolveRefs ? (ref) => readOpRef(ref) : undefined),
+  ).pipe(
     Effect.mapError((e) => new Refused({ message: `agents file: ${e.reason}` })),
   )
+
+/** Every `op://` value in the agents config's env tables (the file's, each harness's, each role's). */
+export const opReferences = (agents: AgentsConfig): ReadonlyArray<string> => {
+  const file = agents.file
+  const tables = [
+    file.env,
+    ...Object.values(file.harnesses ?? {}).map((h) => h.env),
+    ...Object.values(file.roles ?? {}).map((r) => r?.env),
+  ]
+  return [...new Set(tables.flatMap((t) => Object.values(t ?? {})).filter(isOpReference))]
+}
+
+/**
+ * The secrets a session gets in its environment from whoever starts it, so its agent-board never
+ * runs `op`: the token as AGENT_BOARD_TOKEN when the config file's is an `op://` reference.
+ */
+export const sessionSecretEnv = (settings: Settings): Record<string, string> =>
+  tokenOpReference(settings) === undefined ? {} : { [tokenEnvName]: Redacted.value(settings.token) }
 
 /** The prompt's texts from the agents config, as a refusal when one is missing. */
 export const agentTexts = (agents: AgentsConfig): Effect.Effect<PromptTexts, Refused> =>
