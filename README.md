@@ -121,7 +121,7 @@ task for one of its roles and starts a fresh agent session for it; everything a 
 **Build it** (from this repo): `bun run build:cli` writes `dist/agent-board`. Copy it onto the
 machine's PATH. While developing, `bun run agent-board <args>` runs it from source.
 
-**1. Set up the machine.** Writes the board settings into `~/.config/agent-board/config.json`
+**1. Set up the machine.** Writes the board settings into `~/.config/agent-board/config.toml`
 (`$XDG_CONFIG_HOME` if set; mode 600; refuses to replace them without `--force`):
 
 ```sh
@@ -176,39 +176,59 @@ waited on them, and drops it from `project list`. Within a minute each machine's
 what its host keeps open for it (Herdr: the standing lead and the project's space). `project new
 <name>` brings it back with its context.
 
-**Everything a machine customizes: one file.** `~/.config/agent-board/config.json` holds the board
+**Everything a machine customizes: one file.** `~/.config/agent-board/config.toml` holds the board
 settings `init` writes and, beside them, every dynamic part of a session: harnesses, models, each
 role's model and prompt, every text the prompt is made of, and keys. Each session reads it fresh, so an edit applies to the next
 session without restarting the runner. `agent-board config init` adds the agent settings (the
-built-in defaults, your old `commands` moved in), writes `config.schema.json` for editor completion
-and the prompt files they point at; `agent-board config show` prints what each role would run.
-`init --force` replaces only the board settings and keeps the rest. The host is never stored: the
-runner and `up` start sessions where agent-board itself runs (Rex inside Rex, Herdr inside Herdr,
-else Rex); `--host` or `AGENT_BOARD_HOST` picks another (`headless` for background `claude -p`).
-The file may hold `//` and `/* */` comments, but `init` and `config init` rewrite it as plain JSON and drop them.
+built-in defaults, your old `commands` moved in) as a commented file to edit in place, with the
+template and each role's prompt inline as multi-line strings, and writes `config.schema.json` beside
+it for editor completion (the file's first line, `#:schema ./config.schema.json`, points Taplo and
+Zed at it); `agent-board config show` prints what each role would run. `init --force` replaces only
+the board settings at the top and keeps the rest of the file as written, comments included (a file
+it cannot edit in place, such as one with older keys to move, is rewritten whole without its
+comments). An older `config.json` is moved to `config.toml` the first time the CLI reads it, and kept
+as `config.json.migrated`. The host is never stored: the runner and `up` start sessions where
+agent-board itself runs (Rex inside Rex, Herdr inside Herdr, else Rex); `--host` or
+`AGENT_BOARD_HOST` picks another (`headless` for background `claude -p`).
 
-```json
-{
-  "$schema": "./config.schema.json",
-  "url": "https://…/api/board",
-  "machine": "mac-1",
-  "serve": ["orchestrator", "lead", "implementer", "reviewer", "researcher"],
-  "templateFile": "prompts/template.md",
-  "harnesses": {
-    "claude": { "command": ["claude", "--permission-mode", "auto"], "modelFlag": "--model" },
-    "codex": { "command": ["codex"], "printArgs": ["exec"] }
-  },
-  "models": {
-    "fable": { "harness": "claude", "id": "claude-fable-5-2" },
-    "codex": { "harness": "codex" }
-  },
-  "roles": {
-    "orchestrator": { "model": "fable", "promptFile": "prompts/orchestrator.md" },
-    "reviewer": { "model": "codex", "args": ["--full-auto"], "prompt": ["Review the diff.", "Run the tests."] }
-  },
-  "prompt": { "commands": { "done": "`agent-board done \"<result>\"`: what changed, where, how you checked it" } },
-  "env": { "TYPESAFE_API_KEY": "$TYPESAFE_API_KEY" }
-}
+```toml
+#:schema ./config.schema.json
+url = "https://…/api/board"
+machine = "mac-1"
+serve = ["orchestrator", "lead", "implementer", "reviewer", "researcher"]
+
+[harnesses.claude]
+command = ["claude", "--permission-mode", "auto"]
+modelFlag = "--model"
+
+[harnesses.codex]
+command = ["codex"]
+printArgs = ["exec"]
+
+[models.fable]
+harness = "claude"
+id = "claude-fable-5-2"
+
+[models.codex]
+harness = "codex"
+
+[roles.orchestrator]
+model = "fable"
+promptFile = "prompts/orchestrator.md"   # or the prompt inline, as for the reviewer
+
+[roles.reviewer]
+model = "codex"
+args = ["--full-auto"]
+prompt = '''
+Review the diff.
+Run the tests.
+'''
+
+[env]
+TYPESAFE_API_KEY = "$TYPESAFE_API_KEY"
+
+[prompt.commands]
+done = '`agent-board done "<result>"`: what changed, where, how you checked it'
 ```
 
 | Key | What it sets |
@@ -218,11 +238,11 @@ The file may hold `//` and `/* */` comments, but `init` and `config init` rewrit
 | `roles.<role>` | `model` (a `models` name or a raw id; wins over the board's `<role>.model`), `harness`, `command` (replaces the harness's), `args`, `env`, `promptFile` or inline `prompt` (wins over the board's role description) |
 | `env` | Variables every session gets. A value `"$NAME"` is read from the runner's environment: it reaches the session, shows as `[hidden]` in the prompt and is cut out of logs |
 | `templateFile`, `defaultHarness` | The prompt template, a file (wins over `prompt.template`); the harness a role uses when nothing names one (`claude`) |
-| `prompt` | Every text a prompt is made of, built in from the defaults; override any one: `template` (`{{role}}`, `{{env}}`, `{{commands}}`, `{{role_prompt}}`, `{{notes}}`, `{{task}}`, `{{manual}}`), `idle` (the idle orchestrator's text), `commands.<verb>` (one line per verb), `reading`, `finishing` (`{{finishing_verbs}}`), `standing`, `notes`, `task.*` (the task section's headings and lines), `roles.<role>` (the built-in role prompts, below the board's description). A text is a string or an array of lines |
+| `prompt` | Every text a prompt is made of, built in from the defaults; override any one: `template` (`{{role}}`, `{{env}}`, `{{commands}}`, `{{role_prompt}}`, `{{notes}}`, `{{task}}`, `{{manual}}`), `idle` (the idle orchestrator's text), `commands.<verb>` (one line per verb), `reading`, `finishing` (`{{finishing_verbs}}`), `standing`, `notes`, `task.*` (the task section's headings and lines), `roles.<role>` (the built-in role prompts, below the board's description). A text is a string (a `'''` multi-line string for several lines) or an array of lines |
 
 `serve` lists the roles this machine's runner serves (older files call it `roles`, as a list, and
-still work). The agent settings layer over the built-in defaults (`packages/cli/config.defaults.json`): objects merge key by key,
-arrays and values are replaced, `null` removes a key. Roles themselves are fixed by the protocol
+still work). The agent settings layer over the built-in defaults (`packages/cli/config.defaults.toml`): tables merge key by key,
+arrays and values are replaced; a key can be replaced but not removed (TOML has no null). Roles themselves are fixed by the protocol
 (who may assign, ask and answer whom); everything about how each one runs is here.
 `agent-board prompt show <role> [--task <id>]` prints the command and prompt a session would get.
 

@@ -258,7 +258,8 @@ export const resolveAgent = (
 
 /**
  * Layer agents files: objects merge key by key, anything else (arrays included) is replaced, and
- * `null` removes a key. Later layers win.
+ * `null` removes a key (the config file is TOML, which has no null; only layers built in code use
+ * it). Later layers win.
  */
 export const mergeLayers = (...layers: ReadonlyArray<unknown>): unknown => layers.reduce(mergeTwo, {})
 

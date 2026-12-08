@@ -1,7 +1,7 @@
 /**
  * The prompt a session starts with, rendered from a template. Every sentence in it is data: the
  * template, the role prompts, one line per verb and the other fixed texts are the agents file's
- * `prompt` (built in from `packages/cli/config.defaults.json`; a machine may override any of them),
+ * `prompt` (built in from `packages/cli/config.defaults.toml`; a machine may override any of them),
  * passed in here as `PromptTexts`. A pure function of what the CLI read.
  *
  * Placeholders: `{{role}}`, `{{env}}` (the session's variables, one `KEY=value` a line), `{{commands}}`
