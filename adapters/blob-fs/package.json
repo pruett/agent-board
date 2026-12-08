@@ -1,0 +1,2 @@
+{ "name": "@board/blob-fs", "private": true, "type": "module",
+  "exports": { ".": "./src/index.ts" }, "dependencies": { "@vercel/board": "0.68.0" } }

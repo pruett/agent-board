@@ -19,6 +19,7 @@
         "@agent-board/ui-runtime": "workspace:*",
         "@agent-board/worker": "workspace:*",
         "@board/auth-token": "workspace:*",
+        "@board/blob-fs": "workspace:*",
         "@board/blob-r2": "workspace:*",
         "@board/internals": "workspace:*",
         "@board/scheduler-alarm": "workspace:*",
@@ -37,6 +38,12 @@
       "name": "@board/auth-token",
       "dependencies": {
         "@effect/platform-bun": "4.1.5",
+        "@vercel/board": "0.68.0",
+      },
+    },
+    "adapters/blob-fs": {
+      "name": "@board/blob-fs",
+      "dependencies": {
         "@vercel/board": "0.68.0",
       },
     },
@@ -207,6 +214,8 @@
     "@agent-board/worker": ["@agent-board/worker@workspace:worker"],
 
     "@board/auth-token": ["@board/auth-token@workspace:adapters/auth-token"],
+
+    "@board/blob-fs": ["@board/blob-fs@workspace:adapters/blob-fs"],
 
     "@board/blob-r2": ["@board/blob-r2@workspace:adapters/blob-r2"],
 
