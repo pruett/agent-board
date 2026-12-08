@@ -2,7 +2,7 @@
 import { Console, Duration, Effect, FileSystem, Layer, Logger, Option, Path, Redacted, Schema, Semaphore } from "effect"
 import { Command, Flag } from "effect/cli"
 import { Entries, protocolLayer, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
-import { Host, run as runRunner, Runner, type RunnerConfig, SessionSpec } from "@agent-board/runner"
+import { Host, run as runRunner, Runner, type RunnerConfig, SessionSpec, withPreflight } from "@agent-board/runner"
 import * as Headless from "@agent-board/host-headless"
 import * as Herdr from "@agent-board/host-herdr"
 import * as Rex from "@agent-board/host-rex"
@@ -12,6 +12,7 @@ import { loadAgents, sessionAgent } from "../agentsConfig.ts"
 import { Refused, Usage } from "../errors.ts"
 import { json, printJson } from "../io.ts"
 import { machineId } from "../machineId.ts"
+import { sessionBinDir } from "../sessionBin.ts"
 import {
   BoardUrl,
   decodeSettings,
@@ -143,7 +144,11 @@ const hostLayer = (name: HostName, settings: Settings): Layer.Layer<Host, never,
     : Headless.layer({
       ...(settings.headless?.printFlag !== undefined ? { printFlag: settings.headless.printFlag } : {}),
       ...(settings.headless?.logDir !== undefined ? { logDir: settings.headless.logDir } : {}),
-    })).pipe((inner) => makingDefaultDirs(settings.defaultRoot).pipe(Layer.provide(inner)))
+    })).pipe(
+      // Each start: the working directory made first, then the preflight in it, then the host.
+      (inner) => withPreflight().pipe(Layer.provide(inner)),
+      (inner) => makingDefaultDirs(settings.defaultRoot).pipe(Layer.provide(inner)),
+    )
 
 export const runner = Command.make(
   "runner",
@@ -190,6 +195,8 @@ export const runner = Command.make(
       manual,
       agents: () => loadAgents({ settings }).pipe(Effect.provideContext(platform)),
       boardUrl: settings.url,
+      // Sessions run this runner's agent-board: its directory, or a shim, first on their PATH.
+      binDir: sessionBinDir(),
       token,
     }
     const hostName = Option.getOrElse(o.host, () => detectHost())

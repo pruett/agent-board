@@ -35,7 +35,7 @@ import {
 import { type AgentsConfig, type AgentsError, resolveAgent } from "./agents.ts"
 import { Host, type HostError, SessionHandle, SessionSpec } from "./Host.ts"
 import { buildPrompt, promptTexts, taskMessage } from "./prompt.ts"
-import { sessionEnv, sessionName, workingDirectory } from "./session.ts"
+import { sessionEnv, sessionName, sessionPath, workingDirectory } from "./session.ts"
 
 /** What the runner needs to know, as plain data. The CLI fills it in. */
 export interface RunnerConfig {
@@ -72,6 +72,11 @@ export interface RunnerConfig {
   readonly agents: () => Effect.Effect<AgentsConfig, AgentsError>
   /** Where `$NAME` values in the agents config are read from; default this process's environment. */
   readonly hostEnv?: Readonly<Record<string, string | undefined>>
+  /**
+   * The directory of the runner's own `agent-board`, put first on every session's PATH so the
+   * session runs the runner's build. PATH is left alone when absent.
+   */
+  readonly binDir?: string
   /** The board's URL; kept out of what the runner logs and posts. */
   readonly boardUrl: string
   /** The token a session of this role uses (its CLI reads it from the settings file); kept out of what the runner logs and posts. */
@@ -303,7 +308,12 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     const redactAll = agent.secrets.length === 0 ? redact : (text: string) => redactor(agent.secrets)(redact(text))
     if (agent.unset.length > 0) yield* Effect.logWarning("agents file names unset variables", { unset: agent.unset.join(",") })
     const base = sessionEnv({ task, machine: config.machine })
-    const env = { ...base, ...agent.env }
+    const hostEnv = config.hostEnv ?? process.env
+    const env = {
+      ...base,
+      ...agent.env,
+      ...(config.binDir === undefined ? {} : { PATH: sessionPath(config.binDir, agent.env.PATH ?? hostEnv.PATH) }),
+    }
     const prompt = buildPrompt({
       texts,
       ...(agent.template === undefined ? {} : { template: agent.template }),

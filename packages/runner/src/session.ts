@@ -38,3 +38,11 @@ export const sessionEnv = (options: {
   AGENT_BOARD_TASK: options.task.id,
   AGENT_BOARD_MACHINE: options.machine,
 })
+
+/**
+ * A session's PATH: the runner's own `agent-board` directory first, then the given PATH (the agents
+ * config's, else the runner's) without that directory again. Set explicitly because Rex and Herdr
+ * start sessions with their own environment, which may lack it (no ~/.local/bin, say).
+ */
+export const sessionPath = (binDir: string, path: string | undefined): string =>
+  [binDir, ...(path ?? "").split(":").filter((d) => d !== "" && d !== binDir)].join(":")

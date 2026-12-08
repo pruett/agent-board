@@ -91,8 +91,24 @@ const retired: ReadonlyArray<string> = ["host"]
 
 const Command = Schema.Array(Schema.String).check(Schema.isMinLength(1, { message: "must name a program" }))
 
+/**
+ * The config file's schema version this agent-board understands. Bump it with any change an older
+ * agent-board would misread (a key that changes type, a new required key); writing the settings then
+ * stamps it as `configVersion`, and an older agent-board that reads the file stops with
+ * `olderThanConfig` instead of a parse error. A file without the key is version 1.
+ */
+export const configVersion: number = 1
+
+/** The refusal when the config file is newer than this agent-board. */
+export const olderThanConfig = (path: string, version: number): Refused =>
+  new Refused({
+    message: `agent-board is older than ${path} (schema ${version} > ${configVersion}): rebuild agent-board (bun run build:cli)`,
+  })
+
 /** The settings file. */
 export const Settings = Schema.Struct({
+  /** The config file's schema version; 1 when absent. See `configVersion`. */
+  configVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0, { message: "must be at least 1" }))),
   /** The board's mount, `https://…/api/board`. */
   url: BoardUrl,
   /** This machine's name; `<host>-<6 hex>` when the file names none (see `defaultMachine`). */
@@ -231,8 +247,10 @@ export const readConfigText = (
 /** The config file's text as data; the error names the file and never quotes it. */
 const parseConfig = (text: string, path: string): Effect.Effect<Record<string, unknown>, Refused> => {
   const parsed = parseToml(text)
-  return Result.isFailure(parsed)
-    ? Effect.fail(new Refused({ message: `config file ${path} is not TOML` }))
+  if (Result.isFailure(parsed)) return Effect.fail(new Refused({ message: `config file ${path} is not TOML` }))
+  const version = parsed.success.configVersion
+  return typeof version === "number" && version > configVersion
+    ? Effect.fail(olderThanConfig(path, version))
     : Effect.succeed(parsed.success)
 }
 
@@ -380,7 +398,8 @@ export const writeSettings = (
     const hostName = hostNamed.has(settings) || (!("machine" in parsed) && text !== undefined && plain.machine === defaultMachine())
     const { machine: _machine, ...rest } = plain
     const named = hostName ? rest : plain
-    const encoded = ref === undefined ? named : { ...named, token: ref }
+    const stamped = configVersion > 1 ? { ...named, configVersion: Math.max(configVersion, named.configVersion ?? 1) } : named
+    const encoded = ref === undefined ? stamped : { ...stamped, token: ref }
     // Edit in place unless the upgrade moved a key (typesafeApiKey into env, a roles list to serve).
     const inPlace = text !== undefined && !("typesafeApiKey" in parsed) && !Array.isArray(parsed.roles)
       ? replaceTopLevel(text, owned, encoded)
