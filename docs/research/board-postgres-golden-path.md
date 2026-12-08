@@ -123,6 +123,29 @@ postgres({
 
 Not settled: attachments (none exist, so the blob copy was not exercised), and whether Board's file keys from R2 carry over unchanged.
 
+## 6. Upstream
+
+Draft issue for vercel/board, **not filed**. Our fix is `patches/@vercel%2Fboard@0.68.0.patch`; `test/claim-principal.test.ts` is the repro.
+
+> **Title:** A claim's proof settles a task for any caller that has it, not only the principal that claimed it
+>
+> **Version:** `@vercel/board@0.68.0` (also 0.57.0), any backend: `fenced()` in `createTasks` (`dist/local-Dgn7vVY_.mjs:4041`), which `backend-postgres` and `backend-local` both use.
+>
+> **What happens.** `fenced(root, proof)` checks that the task is claimed, the epoch matches, the lease hasn't run out, and the proof's token hashes to the claim's. It never checks who sends it. So any caller that can write in the channel and has learned the proof (`{ epoch, token }`) can `renew`, `block`, `release`, `fail` or `complete` a claim someone else holds. Proofs leak more easily than bearer tokens: a CLI that keeps claims in a file several agents read, logs, or a shared shell history.
+>
+> **Repro.** Two principals, A and B, both allowed to post in `work`. A: `POST /tasks { channel: "work", text, claim: true }` → note `claim.epoch` and `claim.token`. B: `POST /tasks/<id>/complete { epoch, token, result }` with A's proof → 200, the task completes as B. The same holds for `renew`, `block`, `release` and `fail`.
+>
+> **Expected.** 409 for B. A's own principal, under any of its profiles (`<principal>+<profile>`), still settles it.
+>
+> **Fix we run.** Pass the caller's identity to `fenced()` from `renew`, `settle` and `block`, and after the existing check:
+>
+> ```js
+> const { actor } = task.claim, { id } = identity.principal;
+> if (actor !== id && !actor.startsWith(`${id}+`)) throw conflict("claim_not_held", `this claim on #${root.id} isn't yours: claim it yourself`);
+> ```
+>
+> A new error code, `claim_not_held`, keeps `claim_lost` meaning "the claim is over". It still never says who holds the task. A conformance check (B with A's proof gets 409 on each of the five verbs) would keep it fixed.
+
 ## Owner decisions that remain
 
 1. **Where the server runs:** `board serve` on one machine (draft) or a Vercel function. The research supports either; Vercel adds Queues and a second route.
