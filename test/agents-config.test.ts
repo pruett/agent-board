@@ -1,4 +1,4 @@
-/** The agent settings in config.json: harnesses, models, roles and env, layered over the built-in defaults. */
+/** The agent settings in config.toml: harnesses, models, roles and env, layered over the built-in defaults. */
 import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -7,6 +7,7 @@ import { Effect, type FileSystem, Option, type Path, Redacted, Result } from "ef
 import { type AgentsConfig, buildPrompt, mergeLayers, promptTexts, resolveAgent } from "@agent-board/runner"
 import { loadAgents, rolePrompt } from "../packages/cli/src/agentsConfig.ts"
 import { detectHost, platformLayer, readSettings, writeSettings } from "../packages/cli/src/settings.ts"
+import { encodeToml, parseToml } from "../packages/cli/src/toml.ts"
 
 /** Run a config effect with the Bun file system. */
 const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) =>
@@ -86,7 +87,7 @@ describe("loadAgents", () => {
     const cfg = join(dir, "agent-board")
     writeFileSync(join(cfg, "prompts", "lead.md"), "Lead well.\n")
     writeFileSync(join(cfg, "prompts", "t.md"), "T {{task}}")
-    writeFileSync(join(cfg, "config.json"), JSON.stringify({
+    writeFileSync(join(cfg, "config.toml"), encodeToml({
       templateFile: "prompts/t.md",
       harnesses: { claude: { command: ["claude", "--verbose"] } },
       roles: { lead: { model: "opus", promptFile: "prompts/lead.md" } },
@@ -102,7 +103,7 @@ describe("loadAgents", () => {
   test("the old commands still apply, under the config's own agent settings", async () => {
     const settings = { commands: { reviewer: ["codex"], lead: ["claude", "-x"] } } as never
     const dir = home()
-    writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({ roles: { lead: { command: ["mine"] } } }))
+    writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({ roles: { lead: { command: ["mine"] } } }))
     const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir }, settings }))
     expect(Result.getOrThrow(resolveAgent(loaded, "reviewer")).command).toEqual(["codex"])
     expect(Result.getOrThrow(resolveAgent(loaded, "lead")).command).toEqual(["mine"])
@@ -110,7 +111,7 @@ describe("loadAgents", () => {
 
   test("board settings and an older roles list in the same file are not agent settings", async () => {
     const dir = home()
-    writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({
+    writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({
       url: "http://x/api/board", token: "t".repeat(40), roles: ["lead"], models: { mine: { harness: "claude", id: "m-1" } },
     }))
     const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
@@ -127,9 +128,9 @@ describe("loadAgents", () => {
     expect(texts.roles.lead).toContain("You are the lead")
   })
 
-  test("a machine overrides the template, a role prompt and a verb line inline in config.json", async () => {
+  test("a machine overrides the template, a role prompt and a verb line inline in config.toml", async () => {
     const dir = home()
-    writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({
+    writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({
       prompt: {
         template: ["MINE {{role}}", "{{commands}}", "{{role_prompt}}"],
         commands: { done: "`agent-board done \"<what>\"`: MY DONE LINE" },
@@ -151,49 +152,65 @@ describe("loadAgents", () => {
     expect(rolePrompt(impl, "implementer", texts, Option.some("BOARD"))).toBe("BOARD")
     // templateFile wins over prompt.template.
     writeFileSync(join(dir, "agent-board", "prompts", "t.md"), "FILE {{role}}")
-    writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({ templateFile: "prompts/t.md", prompt: { template: "INLINE" } }))
+    writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({ templateFile: "prompts/t.md", prompt: { template: "INLINE" } }))
     const withFile = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
     const agent = Result.getOrThrow(resolveAgent(withFile, "lead"))
     const texts2 = Result.getOrThrow(promptTexts(withFile.file))
     expect(buildPrompt({ texts: texts2, ...(agent.template === undefined ? {} : { template: agent.template }), role: "lead", roleDescription: "", notes: [] })).toBe("FILE lead\n")
   })
 
-  test("a text removed with null is an error naming it", async () => {
+  test("an older config.json's null is dropped when it moves to config.toml: the built-in text stays", async () => {
     const dir = home()
-    writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({ prompt: { idle: null, commands: { wait: null } } }))
+    writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({ prompt: { idle: null, commands: { wait: null, done: "MINE" } } }))
+    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+    const texts = Result.getOrThrow(promptTexts(loaded.file))
+    expect(texts.idle).toContain("## No task yet")
+    expect(texts.commands.wait).toContain("agent-board wait")
+    expect(texts.commands.done).toBe("MINE")
+  })
+
+  test("a text of the wrong type is an error naming it", async () => {
+    const dir = home()
+    writeFileSync(join(dir, "agent-board", "config.toml"), "[prompt]\nidle = 1\n")
     const failed = await run(Effect.flip(loadAgents({ env: { XDG_CONFIG_HOME: dir } })))
-    expect(failed.reason).toContain("prompt.idle")
-    expect(failed.reason).toContain("prompt.commands.wait")
+    expect(failed.reason).toContain("config.toml")
+    expect(failed.reason).toContain("idle")
   })
 
   test("a bad value is an error naming the file", async () => {
     const dir = home()
-    writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({ harnesses: { claude: { command: [] } } }))
+    writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({ harnesses: { claude: { command: [] } } }))
     const failed = await run(Effect.flip(loadAgents({ env: { XDG_CONFIG_HOME: dir } })))
-    expect(failed.reason).toContain("config.json")
+    expect(failed.reason).toContain("config.toml")
     expect(failed.reason).toContain("must name a program")
   })
 })
 
-describe("config.json", () => {
+describe("config.toml", () => {
   const token = "s3cr3t-".repeat(6)
   const file = (text: string) => {
     const dir = mkdtempSync(join(tmpdir(), "ab-config-"))
     mkdirSync(join(dir, "agent-board"), { recursive: true })
-    const path = join(dir, "agent-board", "config.json")
+    const path = join(dir, "agent-board", "config.toml")
     writeFileSync(path, text)
     return { dir, path }
   }
   const good = { url: "https://example.com/api/board", machine: "m1", token, serve: ["lead"], maxSessions: 2, defaultRoot: "/tmp/w" }
 
   test("comments are allowed; the token decodes as Redacted and never prints", async () => {
-    const { dir, path } = file(`{
-  // the board
-  "url": "https://example.com/api/board", /* this machine */ "machine": "m1",
-  "token": "${token}",
-  "serve": ["lead"], "host": "headless", "maxSessions": 2, "defaultRoot": "/tmp/w",
-  "models": { "mine": { "harness": "claude", "id": "m-1" } } // an agent setting
-}`)
+    const { dir, path } = file(`# the board
+url = "https://example.com/api/board"
+machine = "m1" # this machine
+token = "${token}"
+serve = ["lead"]
+host = "headless"
+maxSessions = 2
+defaultRoot = "/tmp/w"
+
+[models.mine] # an agent setting
+harness = "claude"
+id = "m-1"
+`)
     const settings = await run(readSettings(path))
     expect(Redacted.value(settings.token)).toBe(token)
     expect(`${settings.token} ${JSON.stringify(settings)}`).not.toContain(token)
@@ -210,14 +227,14 @@ describe("config.json", () => {
     ]
     const messages = []
     for (const value of cases) {
-      const { path } = file(JSON.stringify(value))
+      const { path } = file(encodeToml(value))
       messages.push((await run(Effect.flip(readSettings(path)))).message)
     }
-    const { path } = file(`{ "token": "${token}", "url": oops }`)
+    const { path } = file(`token = "${token}"\nurl = oops\n`)
     messages.push((await run(Effect.flip(readSettings(path)))).message)
     expect(messages[0]).toContain(`["url"]`)
     expect(messages[2]).toContain("must be a token of at least 32 characters")
-    expect(messages[4]).toContain("is not JSON")
+    expect(messages[4]).toContain("is not TOML")
     for (const message of messages) {
       expect(message).not.toContain(token)
       expect(message).not.toContain(token.slice(0, 20))
@@ -225,14 +242,81 @@ describe("config.json", () => {
   })
 
   test("writing the settings keeps the agent settings, writes the token as a string, mode 600", async () => {
-    const { dir, path } = file(`{ "models": { "mine": { "harness": "claude" } } // mine
-}`)
-    const settings = await run(readSettings(file(JSON.stringify(good)).path))
+    const { dir, path } = file(`# my models
+[models.mine] # mine
+harness = "claude"
+`)
+    const settings = await run(readSettings(file(encodeToml(good)).path))
     await run(writeSettings(settings, path))
-    const written = JSON.parse(await Bun.file(path).text())
+    const text = await Bun.file(path).text()
+    expect(text).toContain("# my models\n[models.mine] # mine\n")
+    const written = Result.getOrThrow(parseToml(text))
     expect(written).toMatchObject({ token, machine: "m1", models: { mine: { harness: "claude" } } })
     expect(statSync(path).mode & 0o777).toBe(0o600)
     expect((await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))).file.models?.mine).toEqual({ harness: "claude" })
+  })
+})
+
+describe("an older config.json", () => {
+  test("moves to config.toml once, mode 600, kept as config.json.migrated", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ab-migrate-"))
+    mkdirSync(join(dir, "agent-board"), { recursive: true })
+    const json = join(dir, "agent-board", "config.json")
+    const toml = join(dir, "agent-board", "config.toml")
+    const token = "m".repeat(40)
+    const old = `{
+  "$schema": "./config.schema.json", // comments were allowed
+  "url": "https://example.com/api/board", "machine": "m1", "token": "${token}",
+  "roles": ["lead"], "maxSessions": 2, "defaultRoot": "/tmp/w",
+  "typesafeApiKey": "ts-1",
+  "prompt": { "template": ["T {{role}}", "{{task}}", ""] },
+}`
+    writeFileSync(json, old, { mode: 0o644 })
+    const settings = await run(readSettings(toml))
+    expect(settings.serve).toEqual(["lead"])
+    expect(Redacted.value(settings.token)).toBe(token)
+    expect(statSync(toml).mode & 0o777).toBe(0o600)
+    expect(readFileSync(`${json}.migrated`, "utf8")).toBe(old)
+    expect(statSync(`${json}.migrated`).mode & 0o777).toBe(0o600)
+    expect(() => statSync(json)).toThrow()
+    const text = readFileSync(toml, "utf8")
+    expect(text.startsWith("#:schema ./config.schema.json\n")).toBe(true)
+    expect(text).toContain("template = '''\nT {{role}}\n{{task}}\n'''")
+    expect(Result.getOrThrow(parseToml(text))).toMatchObject({ serve: ["lead"], env: { TYPESAFE_API_KEY: "ts-1" } })
+    // Once moved, config.toml is the file: a config.json that shows up again is not read.
+    writeFileSync(json, "not json")
+    expect((await run(readSettings(toml))).machine).toBe("m1")
+    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+    expect(Result.getOrThrow(promptTexts(loaded.file)).template).toBe("T {{role}}\n{{task}}\n")
+  })
+
+  test("a bad config.json is an error naming it, without its text", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ab-migrate-bad-"))
+    mkdirSync(join(dir, "agent-board"), { recursive: true })
+    const token = "b".repeat(40)
+    writeFileSync(join(dir, "agent-board", "config.json"), `{ "token": "${token}", oops }`)
+    const failed = await run(Effect.flip(readSettings(join(dir, "agent-board", "config.toml"))))
+    expect(failed.message).toContain("config.json is not JSON")
+    expect(failed.message).not.toContain(token)
+  })
+})
+
+describe("TOML", () => {
+  test("texts with line breaks are multi-line strings that read back exactly; plain values stay inline", () => {
+    const doc = {
+      top: "one line",
+      quoted: 'say "hi" \\ there',
+      both: `it's "both" \\`,
+      list: ["a", "b"],
+      n: 2,
+      t: { literal: "a\\b\n'quoted'\nend\n", ends: "x\ny'", triple: "a\n'''\n", ctl: "a\u0001\nb", crlf: "a\r\nb" },
+      nested: { deeper: { k: true } },
+    }
+    const text = encodeToml(doc)
+    expect(text).toContain("literal = '''\na\\b\n'quoted'\nend\n'''")
+    expect(text).toContain(`list = ["a", "b"]`)
+    expect(text).toContain("[nested.deeper]")
+    expect(Result.getOrThrow(parseToml(text))).toEqual(doc)
   })
 })
 
@@ -250,13 +334,13 @@ describe("TypeSafe key", () => {
   test("lives in env; an older file's typesafeApiKey reads as env.TYPESAFE_API_KEY and moves there on the next write", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ab-tskey-"))
     mkdirSync(join(dir, "agent-board"), { recursive: true })
-    const path = join(dir, "agent-board", "config.json")
+    const path = join(dir, "agent-board", "config.toml")
     const token = "t".repeat(40)
-    writeFileSync(path, JSON.stringify({ url: "https://example.com/api/board", machine: "m1", token, serve: ["lead"], maxSessions: 1, defaultRoot: "/tmp/w", typesafeApiKey: "ts-key-123" }))
+    writeFileSync(path, encodeToml({ url: "https://example.com/api/board", machine: "m1", token, serve: ["lead"], maxSessions: 1, defaultRoot: "/tmp/w", typesafeApiKey: "ts-key-123" }))
     const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
     expect(loaded.file.env?.TYPESAFE_API_KEY).toBe("ts-key-123")
     await run(writeSettings(await run(readSettings(path)), path))
-    const written = JSON.parse(readFileSync(path, "utf8"))
+    const written = Result.getOrThrow(parseToml(readFileSync(path, "utf8")))
     expect(written.typesafeApiKey).toBeUndefined()
     expect(written.env).toEqual({ TYPESAFE_API_KEY: "ts-key-123" })
   })

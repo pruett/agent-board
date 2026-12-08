@@ -1,10 +1,11 @@
 /**
- * The agent settings in this machine's config file, `~/.config/agent-board/config.json`:
+ * The agent settings in this machine's config file, `~/.config/agent-board/config.toml`:
  * `harnesses`, `models`, `roles`, `env`, `templateFile`, `prompt`, `defaultHarness`, beside the board
  * settings. Every text a session's prompt is made of is in `prompt`; the built-in ones are there.
- * They layer over the built-in defaults (`packages/cli/config.defaults.json`, compiled into the
- * binary): objects merge key by key, arrays and values are replaced, `null` removes a key. See
- * `@agent-board/runner`'s agents.ts for what each key means.
+ * They layer over the built-in defaults (`packages/cli/config.defaults.toml`, compiled into the
+ * binary): tables merge key by key, arrays and values are replaced. TOML has no null, so a machine
+ * cannot remove a built-in key, only replace it. See `@agent-board/runner`'s agents.ts for what
+ * each key means.
  *
  * The older `commands` (a command per role) still apply, under the file's own agent settings.
  * Read for every session, so an edit applies to the next one without restarting the runner.
@@ -21,7 +22,7 @@ import {
   resolveAgent,
   type SessionAgent,
 } from "@agent-board/runner"
-import builtInFile from "../config.defaults.json" with { type: "json" }
+import builtInFile from "../config.defaults.toml" with { type: "toml" }
 import { Refused } from "./errors.ts"
 import { expandHome, readRawConfig, readSettingsIfAny, Settings, settingsPath } from "./settings.ts"
 
@@ -30,7 +31,7 @@ type Env = Record<string, string | undefined>
 /** The roles that run as agents. */
 export const agentRoles = roles.filter((r): r is Exclude<Role, "owner"> => r !== "owner")
 
-/** The folder that holds config.json, its schema and the prompt files. */
+/** The folder that holds config.toml, its schema and any prompt files it names. */
 export const configDir = (env: Env = process.env): Effect.Effect<string, never, Path.Path> =>
   Effect.gen(function*() {
     const path = yield* Path.Path
@@ -59,7 +60,7 @@ export const configJsonSchema = (): unknown => {
   const doc = Schema.toJsonSchemaDocument(Schema.Struct({ ...Settings.fields, ...AgentsFile.fields }))
   return {
     $schema: "https://json-schema.org/draft/2020-12/schema",
-    title: "agent-board config.json",
+    title: "agent-board config.toml",
     ...doc.schema,
     ...(Object.keys(doc.definitions).length === 0 ? {} : { $defs: doc.definitions }),
   }

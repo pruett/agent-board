@@ -1,16 +1,18 @@
 /**
- * `config init` adds the agent settings (harnesses, models, roles, env) to this machine's config
- * file, and writes its JSON Schema and the prompt files it points at; `config show` prints what
- * each role would run.
+ * `config init` adds the agent settings (harnesses, models, roles, env, prompt) to this machine's
+ * config file, laid out and commented for a person to edit, with the role prompts and the template
+ * inline as multi-line strings, and writes its JSON Schema beside it; `config show` prints what each
+ * role would run.
  */
 import { Console, Effect, FileSystem, Option, Path, Result } from "effect"
 import { Command, Flag } from "effect/cli"
 import { mergeLayers, resolveAgent } from "@agent-board/runner"
 import { builtInTexts } from "../assets.ts"
-import { agentPart, agentRoles, builtInAgents, configDir, configJsonSchema, configSchemaPath, loadMachineAgents } from "../agentsConfig.ts"
+import { agentPart, agentRoles, builtInAgents, configJsonSchema, configSchemaPath, loadMachineAgents } from "../agentsConfig.ts"
 import { Refused } from "../errors.ts"
 import { json, printJson } from "../io.ts"
-import { readRawConfig, readSettingsIfAny, settingsPath, writeRawConfig } from "../settings.ts"
+import { readRawConfig, readSettingsIfAny, schemaLine, settingsPath, writeConfigText } from "../settings.ts"
+import { encodeToml } from "../toml.ts"
 
 /** Write a file unless it exists (or `force`); whether it wrote. */
 const write = (path: string, text: string, force: boolean) =>
@@ -23,14 +25,46 @@ const write = (path: string, text: string, force: boolean) =>
     return true
   }).pipe(Effect.mapError((cause) => new Refused({ message: `could not write ${path}: ${cause.message}` })))
 
+/** The comments config init writes above each part of the file, by dotted path. */
+const comments: Record<string, string> = {
+  "": [
+    "This machine's agent-board config. `agent-board init` writes the board settings at the top;",
+    "`agent-board config init` wrote the agent settings below them. `agent-board config show` prints",
+    "what each role would run, `agent-board prompt show <role>` the prompt it would get.",
+    "",
+    "The agent settings layer over the built-in ones: tables merge key by key, arrays and values",
+    "are replaced. A key left out takes the built-in value.",
+  ].join("\n"),
+  defaultHarness: "The harness a role uses when nothing else names one.",
+  harnesses: [
+    "The agent programs and how to invoke them: command, the flag that picks a model (modelFlag),",
+    "what a headless run puts before the prompt (printArgs), and env for every session it runs.",
+  ].join("\n"),
+  models: "Short names for models, each tied to the harness that runs it; `id` is what modelFlag passes.",
+  roles: [
+    "Per role: model (a name from [models]) or harness, args, env, and its prompt. The prompt here",
+    "wins over the board's role description; `promptFile = \"prompts/lead.md\"` reads it from a file",
+    "beside this one instead.",
+  ].join("\n"),
+  env: [
+    "Variables every session gets. A value \"$NAME\" is read from the runner's environment when a",
+    "session starts, and hidden in its prompt: TYPESAFE_API_KEY = \"$TYPESAFE_API_KEY\".",
+  ].join("\n"),
+  prompt: [
+    "The texts a session's prompt is made of. The template's placeholders: {{role}}, {{env}},",
+    "{{commands}}, {{role_prompt}}, {{notes}}, {{task}}, {{manual}}. `templateFile` (a top-level key)",
+    "reads the template from a file instead. Any other built-in text can be replaced here too:",
+    "idle, reading, finishing, standing, notes, [prompt.commands] (one line per verb),",
+    "[prompt.task] and [prompt.roles] (the role prompts a role without its own gets).",
+  ].join("\n"),
+}
+
 export const init = Command.make(
   "init",
-  { force: Flag.Boolean("force").pipe(Flag.withDescription("Replace files that exist"), Flag.withDefault(false)) },
+  { force: Flag.Boolean("force").pipe(Flag.withDescription("Replace agent settings that exist"), Flag.withDefault(false)) },
   Effect.fn(function*({ force }) {
     const settings = yield* readSettingsIfAny()
     const path = yield* settingsPath()
-    const paths = yield* Path.Path
-    const dir = yield* configDir()
     const raw = yield* readRawConfig(path)
     const willWrite = force || Object.keys(agentPart(raw)).length === 0
     // The older `commands` move into the agent settings: one shared command becomes the claude
@@ -44,38 +78,31 @@ export const init = Command.make(
       ...(shared === undefined ? {} : { harnesses: { claude: { command: shared } } }),
       roles: Object.fromEntries(agentRoles.map((role) => {
         const own = shared === undefined ? commands[role] : undefined
-        return [role, { ...(own === undefined ? {} : { command: own }), promptFile: `prompts/${role}.md` }]
+        return [role, { ...(own === undefined ? {} : { command: own }), prompt: builtInTexts.roles[role].trim() + "\n" }]
       })),
+      prompt: { template: builtInTexts.template },
     }
     if (willWrite) {
       const { commands: _moved, $schema: _old, host: _retired, ...board } = Object.fromEntries(
         Object.entries(raw).filter(([key]) => !(key in agentPart(raw))),
       ) as Record<string, unknown>
-      // The built-in texts stay under the machine's file (it overrides them in `prompt`); the
-      // template and role prompts are written as files to edit instead.
+      // The other built-in texts stay under the machine's file (it overrides them in `prompt`); the
+      // template and role prompts are written out to edit in place.
       const { prompt: _texts, ...defaults } = builtInAgents as Record<string, unknown>
-      const agents = mergeLayers({ templateFile: "prompts/template.md" }, defaults, migrated) as Record<string, unknown>
-      yield* writeRawConfig({ $schema: "./config.schema.json", ...board, ...agents }, path)
+      const agents = mergeLayers(defaults, migrated) as Record<string, unknown>
+      const { defaultHarness, ...tables } = agents
+      const text = encodeToml({ ...board, defaultHarness, ...tables }, { first: schemaLine, comments })
+      yield* writeConfigText(text, path)
       yield* Console.log(`wrote agent settings into ${path}${settings?.commands === undefined ? "" : " (commands moved in)"}`)
     } else {
       yield* Console.log(`kept  agent settings in ${path}`)
     }
-    const files: Array<[string, string, boolean]> = [
-      [yield* configSchemaPath(), JSON.stringify(configJsonSchema(), null, 2) + "\n", true],
-      [paths.join(dir, "prompts", "template.md"), builtInTexts.template, force],
-      ...agentRoles.map((r): [string, string, boolean] => [
-        paths.join(dir, "prompts", `${r}.md`),
-        builtInTexts.roles[r].trim() + "\n",
-        force,
-      ]),
-    ]
-    for (const [p, text, replace] of files) {
-      const wrote = yield* write(p, text, replace)
-      yield* Console.log(`${wrote ? "wrote" : "kept "} ${p}`)
-    }
+    const schema = yield* configSchemaPath()
+    yield* write(schema, JSON.stringify(configJsonSchema(), null, 2) + "\n", true)
+    yield* Console.log(`wrote ${schema}`)
   }),
 ).pipe(Command.withDescription(
-  "Add the agent settings (harnesses, models, roles, env) to this machine's config.json, with its schema and prompt files to edit; keeps what exists unless --force",
+  "Add the agent settings (harnesses, models, roles, env, prompts) to this machine's config.toml, commented, with its schema; keeps what exists unless --force",
 ))
 
 export const show = Command.make(
@@ -124,7 +151,7 @@ export const show = Command.make(
 ).pipe(Command.withDescription("Print each role's harness, model, command, env and prompt from the agents file"))
 
 export const config = Command.make("config").pipe(
-  Command.withDescription("This machine's config file, ~/.config/agent-board/config.json: board settings, harnesses, models, roles, env, prompts"),
+  Command.withDescription("This machine's config file, ~/.config/agent-board/config.toml: board settings, harnesses, models, roles, env, prompts"),
   Command.withSubcommands([init, show]),
 )
 

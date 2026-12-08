@@ -124,7 +124,7 @@ export class World {
   }
 
   settings() {
-    return JSON.parse(readFileSync(join(this.dir, "cfg", "agent-board", "config.json"), "utf8")) as {
+    return Bun.TOML.parse(readFileSync(join(this.dir, "cfg", "agent-board", "config.toml"), "utf8")) as {
       token: string
       machine: string
       url: string
@@ -238,7 +238,7 @@ export class World {
         const p = join(d, f)
         const s = statSync(p)
         if (s.isDirectory()) walk(p)
-        else if (!p.endsWith(join("agent-board", "config.json")) && s.size < 5_000_000 && !p.endsWith("agent-board-bin")) {
+        else if (!p.endsWith(join("agent-board", "config.toml")) && s.size < 5_000_000 && !p.endsWith("agent-board-bin")) {
           files.push({ path: p, text: readFileSync(p, "utf8") })
         }
       }

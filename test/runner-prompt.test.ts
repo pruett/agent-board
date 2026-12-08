@@ -109,7 +109,7 @@ describe("buildPrompt", () => {
 
 describe("the built-in texts", () => {
   // test/fixtures/prompt-defaults.json holds what the code rendered before the texts moved into
-  // config.defaults.json: every role, with a task (with and without a project), a preview, no task,
+  // config.defaults.json (now config.defaults.toml): every role, with a task (with and without a project), a preview, no task,
   // the idle orchestrator's text, and the standing follow-up message.
   test("render byte-identical to the prompts the code built before they were data", () => {
     const roles = ["orchestrator", "lead", "implementer", "reviewer", "researcher"] as const

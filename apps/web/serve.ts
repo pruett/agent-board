@@ -10,8 +10,8 @@
  * Where the board and token come from:
  *   - BOARD_URL and BOARD_TOKEN in the environment, when both are set;
  *   - with --token-from-env, BOARD_TOKEN from the environment and --board-url (or BOARD_URL);
- *   - otherwise $XDG_CONFIG_HOME/agent-board/config.json (default ~/.config): url, machine,
- *     token, projects.
+ *   - otherwise $XDG_CONFIG_HOME/agent-board/config.toml (default ~/.config): url, machine,
+ *     token, projects; an older config.json there when the CLI has not moved it to config.toml yet.
  * --board-url overrides the URL either way. BOARD_PROJECTS (comma-separated) overrides projects,
  * BOARD_MACHINE the machine name. Only the listen URL and the board URL are ever logged.
  */
@@ -42,12 +42,18 @@ const isUrl = (u: string) => /^https?:\/\/\S+$/.test(u) && URL.canParse(u)
 /** Reads the settings file's four fields this server needs; never echoes a value. */
 const fromFile = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
-  const path = join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agent-board", "config.json")
-  if (!(yield* fs.exists(path).pipe(Effect.orElseSucceed(() => false)))) {
-    return yield* refuse(`no ${path}; set BOARD_URL and BOARD_TOKEN, or run agent-board setup`)
+  const dir = join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agent-board")
+  const exists = (p: string) => fs.exists(p).pipe(Effect.orElseSucceed(() => false))
+  const toml = join(dir, "config.toml")
+  const path = (yield* exists(toml)) ? toml : join(dir, "config.json")
+  if (!(yield* exists(path))) {
+    return yield* refuse(`no ${toml}; set BOARD_URL and BOARD_TOKEN, or run agent-board init`)
   }
   const text = yield* fs.readFileString(path).pipe(Effect.catch(() => refuse(`${path} could not be read`)))
-  const raw = yield* Effect.try({ try: () => JSON.parse(text) as unknown, catch: () => new Refused({ message: `${path} is not valid JSON` }) })
+  const raw = yield* Effect.try({
+    try: () => (path === toml ? Bun.TOML.parse(text) : Bun.JSONC.parse(text)) as unknown,
+    catch: () => new Refused({ message: `${path} is not valid ${path === toml ? "TOML" : "JSON"}` }),
+  })
   const s = (raw ?? {}) as { url?: unknown; machine?: unknown; token?: unknown; projects?: unknown }
   if (typeof s.url !== "string" || !isUrl(s.url)) return yield* refuse(`${path}: url must be an http or https URL`)
   if (typeof s.machine !== "string" || s.machine === "") return yield* refuse(`${path}: machine is missing`)

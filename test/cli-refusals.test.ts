@@ -6,6 +6,7 @@ import { beforeAll, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { cleanEnv, runCli, tempDir } from "./support/cli-board.ts"
+import { encodeToml } from "../packages/cli/src/toml.ts"
 
 const NOWHERE = "http://127.0.0.1:9/api/board"
 let dir: string
@@ -96,14 +97,14 @@ describe("agent-board refusals", () => {
   test("a malformed settings file names the field", async () => {
     const cfg = tempDir("ab-badcfg")
     const bad = cleanEnv({ XDG_CONFIG_HOME: cfg })
-    await Bun.write(join(cfg, "agent-board", "config.json"), JSON.stringify({ url: NOWHERE, machine: "M 1" }))
+    await Bun.write(join(cfg, "agent-board", "config.toml"), `url = "${NOWHERE}"\nmachine = "M 1"\n`)
     const r = await runCli(["inbox"], { env: bad, cwd: dir })
     expect(r.code).not.toBe(0)
     expect(r.stderr).toContain("machine")
   })
 
   test("the settings file is private to its owner", async () => {
-    const { mode } = await import("node:fs").then((fs) => fs.statSync(join(dir, "cfg", "agent-board", "config.json")))
+    const { mode } = await import("node:fs").then((fs) => fs.statSync(join(dir, "cfg", "agent-board", "config.toml")))
     expect(mode & 0o777).toBe(0o600)
   })
 
@@ -140,8 +141,8 @@ describe("who is calling, and errors as JSON", () => {
     expect(r.code).not.toBe(0)
     expect(r.stdout + r.stderr).toContain("--url")
     const cfg = tempDir("ab-badurl")
-    await Bun.write(join(cfg, "agent-board", "config.json"), JSON.stringify({
-      ...JSON.parse(readFileSync(join(dir, "cfg", "agent-board", "config.json"), "utf8")),
+    await Bun.write(join(cfg, "agent-board", "config.toml"), encodeToml({
+      ...Bun.TOML.parse(readFileSync(join(dir, "cfg", "agent-board", "config.toml"), "utf8")),
       url: "https://exa mple.com",
     }))
     const f = await runCli(["inbox"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
@@ -180,7 +181,7 @@ describe("who is calling, and errors as JSON", () => {
     const cfg = tempDir("ab-lease")
     const ok = await runCli(["init", "--url", NOWHERE, "--token", TOKEN, "--lease", "120", "--session-limit", "30"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
     expect(ok.code).toBe(0)
-    const saved = JSON.parse(readFileSync(join(cfg, "agent-board", "config.json"), "utf8"))
+    const saved = Bun.TOML.parse(readFileSync(join(cfg, "agent-board", "config.toml"), "utf8")) as Record<string, unknown>
     expect([saved.lease, saved.sessionLimit]).toEqual([120, 30])
     const bad = await runCli(["init", "--url", NOWHERE, "--token", TOKEN, "--lease", "5", "--force"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
     expect(bad.code).not.toBe(0)
@@ -188,7 +189,7 @@ describe("who is calling, and errors as JSON", () => {
   })
 
   test("a settings file someone made readable by others is made private again", async () => {
-    const path = join(dir, "cfg", "agent-board", "config.json")
+    const path = join(dir, "cfg", "agent-board", "config.toml")
     const { chmodSync, statSync } = await import("node:fs")
     chmodSync(path, 0o644)
     await runCli(["inbox"], { env, cwd: dir })
@@ -201,13 +202,13 @@ describe("tokens stay out of error messages", () => {
 
   test("a settings file with a bad token or a wrong field type names the field and prints no token", async () => {
     const cfg = tempDir("ab-badtoken")
-    const good = JSON.parse(readFileSync(join(dir, "cfg", "agent-board", "config.json"), "utf8"))
-    const path = join(cfg, "agent-board", "config.json")
-    await Bun.write(path, JSON.stringify({ ...good, token: escaped }))
+    const good = Bun.TOML.parse(readFileSync(join(dir, "cfg", "agent-board", "config.toml"), "utf8"))
+    const path = join(cfg, "agent-board", "config.toml")
+    await Bun.write(path, encodeToml({ ...good, token: escaped }))
     const r = await runCli(["inbox", "--json"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
     expect(r.code).not.toBe(0)
     expect(r.stdout + r.stderr).not.toContain(JSON.stringify(escaped).slice(1, -1))
-    await Bun.write(path, JSON.stringify({ ...good, machine: 123 }))
+    await Bun.write(path, encodeToml({ ...good, machine: 123 }))
     const m = await runCli(["inbox", "--json"], { env: cleanEnv({ XDG_CONFIG_HOME: cfg }), cwd: dir })
     expect(m.code).not.toBe(0)
     expect(m.stderr).toContain("machine")

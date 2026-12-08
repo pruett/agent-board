@@ -21,7 +21,7 @@ import {
   Thread,
   ThreadMessage,
 } from "@agent-board/protocol"
-import defaults from "../../../packages/cli/config.defaults.json" with { type: "json" }
+import defaults from "../../../packages/cli/config.defaults.toml" with { type: "toml" }
 import {
   type AgentsConfig,
   AgentsFile,

@@ -83,7 +83,7 @@ export const show = Command.make(
 ).pipe(Command.withDescription("Print the prompt and command a session of this role would start with"))
 
 export const prompt = Command.make("prompt").pipe(
-  Command.withDescription("The prompt a session gets; edit it with agent-board config init and config.json"),
+  Command.withDescription("The prompt a session gets; edit it with agent-board config init and config.toml"),
   Command.withSubcommands([show]),
 )
 

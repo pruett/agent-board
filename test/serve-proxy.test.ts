@@ -74,7 +74,7 @@ test("config file, environment and flag precedence stays unchanged", async () =>
   const saved = { ...process.env }
   try {
     mkdirSync(join(home, "agent-board"))
-    writeFileSync(join(home, "agent-board/config.json"), JSON.stringify({ url: "https://file.example/", token: "file-token", machine: "file-machine", projects: ["file-project"] }))
+    writeFileSync(join(home, "agent-board/config.toml"), 'url = "https://file.example/"\ntoken = "file-token"\nmachine = "file-machine"\nprojects = ["file-project"]\n')
     process.env.XDG_CONFIG_HOME = home
     for (const key of ["BOARD_URL", "BOARD_TOKEN", "BOARD_MACHINE", "BOARD_PROJECTS"]) delete process.env[key]
     const resolve = (boardUrl = Option.none(), tokenFromEnv = false) => Effect.runPromise(web.resolve({ boardUrl, tokenFromEnv }).pipe(Effect.provide(BunServices.layer)))
