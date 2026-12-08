@@ -48,7 +48,8 @@ const comments: Record<string, string> = {
   ].join("\n"),
   env: [
     "Variables every session gets. A value \"$NAME\" is read from the runner's environment when a",
-    "session starts, and hidden in its prompt: TYPESAFE_API_KEY = \"$TYPESAFE_API_KEY\".",
+    "session starts, and \"op://vault/item/field\" from 1Password by the runner (once per process);",
+    "either is hidden in the prompt: TYPESAFE_API_KEY = \"op://Personal/Agent Board/TYPESAFE_API_KEY\".",
   ].join("\n"),
   prompt: [
     "The texts a session's prompt is made of. The template's placeholders: {{role}}, {{env}},",

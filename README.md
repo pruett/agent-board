@@ -29,7 +29,7 @@ On the machine that serves it, add a `[board]` table to `~/.config/agent-board/c
 url = "http://localhost:8788/api/board"
 
 [board]
-databaseUrl = "$AGENT_BOARD_DATABASE_URL"   # a Postgres connection string, or "$NAME" read from the environment
+databaseUrl = "postgres://localhost:5432/agent_board"   # a connection string, "$NAME" or "op://vault/item/field"
 # port = 8788                               # default: the url's port
 # files = "~/.local/state/agent-board/files" # attachments
 ```
@@ -149,8 +149,12 @@ comments). An older `config.json` is moved to `config.toml` the first time the C
 as `config.json.migrated`. The host is never stored: the runner and `up` start sessions where
 agent-board itself runs (Rex inside Rex, Herdr inside Herdr, else Rex); `--host` or
 `AGENT_BOARD_HOST` picks another (`headless` for background `claude -p`). The `token` may be
-`"$NAME"` (or `"${NAME}"`), read from the environment, so the file can live in a dotfiles repo; a
-config file that is a symlink is written through to the file it points at.
+`"$NAME"` (or `"${NAME}"`), read from the environment, or a 1Password reference
+`"op://vault/item/field"`, read with `op read` once per process, so the file can live in a dotfiles
+repo; either is written back as written. Sessions never run `op` (an unlock prompt would hang them):
+the runner reads each reference once and hands sessions the values in their environment, the token
+as `AGENT_BOARD_TOKEN`, which a session's agent-board uses in place of the reference. A config file
+that is a symlink is written through to the file it points at.
 
 ```toml
 #:schema ./config.schema.json
@@ -197,7 +201,7 @@ done = '`agent-board done "<result>"`: what changed, where, how you checked it'
 | `harnesses.<name>` | An agent program: `command`, its default `model` id (when the role and the board name none), the `modelFlag` before a model id (default `--model`), `printArgs` a headless run puts before the prompt (default `-p`), `promptArgs` an interactive run puts right before it (Devin: `["--"]`), `env` |
 | `models.<name>` | A short model name: the `harness` that runs it and the `id` passed (none: the harness's default) |
 | `roles.<role>` | `model` (a `models` name or a raw id; wins over the board's `<role>.model`), `harness`, `command` (replaces the harness's), `args`, `env`, `promptFile` or inline `prompt` (wins over the board's role description) |
-| `env` | Variables every session gets. A value `"$NAME"` is read from the runner's environment: it reaches the session, shows as `[hidden]` in the prompt and is cut out of logs |
+| `env` | Variables every session gets. A value `"$NAME"` is read from the runner's environment, and `"op://vault/item/field"` from 1Password by the runner: it reaches the session, shows as `[hidden]` in the prompt and is cut out of logs; one the runner cannot read fails the task with why |
 | `templateFile`, `defaultHarness` | The prompt template, a file (wins over `prompt.template`); the harness a role uses when nothing names one (`claude`) |
 | `prompt` | Every text a prompt is made of, built in from the defaults; override any one: `template` (`{{role}}`, `{{env}}`, `{{commands}}`, `{{role_prompt}}`, `{{notes}}`, `{{task}}`, `{{manual}}`), `idle` (the idle orchestrator's text), `commands.<verb>` (one line per verb), `reading`, `finishing` (`{{finishing_verbs}}`), `standing`, `notes`, `task.*` (the task section's headings and lines), `roles.<role>` (the built-in role prompts, below the board's description). A text is a string (a `'''` multi-line string for several lines) or an array of lines |
 

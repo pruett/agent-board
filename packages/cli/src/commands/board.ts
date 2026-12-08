@@ -15,7 +15,7 @@ const boardConfig = Effect.gen(function*() {
   if (Option.isSome(config)) return config.value
   const path = yield* settingsPath()
   return yield* new Refused({
-    message: `${path} has no [board] table; add one to serve the board here:\n[board]\ndatabaseUrl = "$AGENT_BOARD_DATABASE_URL"`,
+    message: `${path} has no [board] table; add one to serve the board here:\n[board]\ndatabaseUrl = "postgres://localhost:5432/agent_board"`,
   })
 })
 
