@@ -245,20 +245,24 @@ describe("hq map", () => {
     expect(reports[2]).toStartWith("\x1b]7501;state=blocked:app=agent-board:")
   })
 
-  test("questions waiting on the owner come first, flag their project, and block HQ's tab", () => {
+  test("questions waiting on the owner come first, flag their project, and each reports its own blocked record", () => {
     const snap = {
       hqContributors: [],
       projects: [{ project: "demo", sessionId: "session:d", contributors: [] }],
       questions: [{ task: "412", project: "demo", question: "staging or prod?", at: new Date(0) }],
     }
     const text = render(snap, { width: 80, frame: 0, now: new Date(120_000) }).join("\n").replace(/\x1b\[[0-9;]*m/g, "")
-    expect(text.indexOf("❓ 1 waiting on you")).toBeLessThan(text.indexOf("orchestrator"))
-    expect(text).toContain("#412 📁 demo · 2m")
+    expect(text.indexOf("📥 needs you (1)")).toBeLessThan(text.indexOf("orchestrator"))
+    expect(text).toContain("[a] ❓ #412 📁 demo · 2m")
     expect(text).toContain("staging or prod?")
     expect(text).toMatch(/📁 demo .*❓ 1/)
-    const { reports } = statusReports(snap, new Set())
-    expect(reports[0]).toStartWith("\x1b]7501;id=demo:state=blocked:kind=question:")
-    expect(reports.at(-1)).toStartWith("\x1b]7501;state=blocked:kind=question:app=agent-board:")
+    const { reports, ids } = statusReports(snap, new Set())
+    expect(reports[0]).toStartWith("\x1b]7501;id=demo:state=idle:")
+    expect(reports[1]).toStartWith("\x1b]7501;id=ask-412:state=blocked:kind=question:app=agent-board:")
+    expect(reports.at(-1)).toStartWith("\x1b]7501;state=idle:app=agent-board:")
+    // Answered, the question's record is cleared.
+    const after = statusReports({ ...snap, questions: [] }, ids).reports
+    expect(after).toContain("\x1b]7501;id=ask-412:state=clear\x1b\\")
   })
 
   test("the map sends Rex the same reports once, and again only when they change", () => {

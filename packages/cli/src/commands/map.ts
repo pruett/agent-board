@@ -12,10 +12,11 @@
  */
 import { Console, DateTime, Effect, Option, Queue, Stdio, Terminal } from "effect"
 import { Read } from "@agent-board/protocol"
-import { Command } from "effect/cli"
+import { Command, Flag } from "effect/cli"
 import * as Rex from "@agent-board/host-rex"
-import { type Answering, changedReports, itemKeys, items, jump, nothingSent, type OwnerAsk, render, snapshot, type Snapshot } from "@agent-board/host-rex/map"
+import { type Answering, type AttentionItem, changedReports, itemKeys, items, jump, nothingSent, type OwnerAsk, render, snapshot, type Snapshot } from "@agent-board/host-rex/map"
 import { Refused } from "../errors.ts"
+import { printJson } from "../io.ts"
 import { asCaller } from "../who.ts"
 import { newResponseId } from "../answers.ts"
 import { self, sh } from "./up.ts"
@@ -204,3 +205,80 @@ export const map = Command.make(
     yield* Effect.scoped(cursorHidden.pipe(Effect.andThen(Effect.raceFirst(draw, keys))))
   }, Effect.provide(Rex.RexCommands.layer)),
 ).pipe(Command.withDescription("The HQ map in Rex: every project session and its agents, live; keys 1-9 jump to a project, a-z answer or show what needs you"))
+
+/** A row of Rex's palette picker (`rex.ui.pick`): what `needs-you` prints, one per item. */
+interface PickRow {
+  readonly id: string
+  readonly title: string
+  readonly subtitle?: string
+  readonly icon?: string
+}
+
+const ago = (now: Date, at: Date) => {
+  const s = Math.max(0, Math.round((now.getTime() - at.getTime()) / 1000))
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`
+}
+
+/** A "needs you" item as a palette row: `q:<task>` answers a question, `a:<block>` shows an agent. */
+export const pickRow = (item: AttentionItem, now: Date): PickRow =>
+  item._tag === "Question"
+    ? {
+      id: `q:${item.ask.task}`,
+      title: `❓ #${item.ask.task} ${item.ask.project === undefined ? "HQ" : `📁 ${item.ask.project}`} · ${ago(now, item.ask.at)}`,
+      subtitle: item.ask.question.replace(/\s+/g, " ").slice(0, 300),
+    }
+    : {
+      id: `a:${item.agent.blockId}`,
+      title: `${item.agent.status?.state === "error" ? "✗ failed" : `▲ ${item.agent.status?.kind ?? "blocked"}`} · ${item.agent.role}${
+        item.agent.task === undefined ? "" : ` ${item.agent.task}`
+      } · ${item.where}`,
+      ...(item.agent.status?.msg ? { subtitle: item.agent.status.msg } : {}),
+    }
+
+/**
+ * `needs-you`: what waits on the owner, for Rex's command palette (the Agent Board Rex plugin).
+ * Prints the items as picker rows (JSON), with a last row that opens the map; `--show <block>`
+ * shows an agent's terminal; `--map` focuses the HQ map, opening HQ first when the map is gone.
+ */
+export const needsYou = Command.make(
+  "needs-you",
+  {
+    show: Flag.String("show").pipe(Flag.withDescription("Show this agent's terminal (a block id from the rows)"), Flag.optional),
+    openMap: Flag.Boolean("map").pipe(Flag.withDescription("Focus the HQ map, opening HQ when the map is gone"), Flag.withDefault(false)),
+  },
+  Effect.fn(function*({ show, openMap }) {
+    if (!Bun.which("rex")) return yield* new Refused({ message: "rex is not on the PATH; agent-board needs-you needs Rex" })
+    if (Option.isSome(show)) {
+      const complaint = yield* jump(show.value)
+      if (complaint !== undefined) return yield* new Refused({ message: `could not show ${show.value}: ${complaint}` })
+      return
+    }
+    if (openMap) {
+      const hq = yield* Rex.hq
+      let block = yield* hq.live(Rex.mapName).pipe(Effect.orElseSucceed(() => Option.none<string>()))
+      if (Option.isNone(block)) {
+        const up = yield* sh([...self(), "up", "--host", "rex"])
+        if (up.exitCode !== 0) return yield* new Refused({ message: `could not open HQ: ${up.stderr.trim().split("\n")[0] ?? up.exitCode}` })
+        block = yield* hq.live(Rex.mapName).pipe(Effect.orElseSucceed(() => Option.none<string>()))
+      }
+      if (Option.isNone(block)) return yield* new Refused({ message: "the map did not open" })
+      const complaint = yield* jump(block.value)
+      if (complaint !== undefined) return yield* new Refused({ message: `could not show the map: ${complaint}` })
+      return
+    }
+    const asked = yield* ownerQuestions
+    const read = yield* Effect.option(snapshot)
+    const snap: Snapshot = Option.isSome(read) ? read.value : { hqContributors: [], projects: [] }
+    const now = new Date()
+    const rows = items({ ...snap, questions: Option.getOrElse(asked, () => []) }).map((i) => pickRow(i, now))
+    yield* printJson([
+      ...rows,
+      {
+        id: "map",
+        title: rows.length === 0 ? "Nothing needs you · open the HQ map" : "Open the HQ map",
+        ...(Option.isNone(asked) ? { subtitle: "the board could not be read" } : {}),
+        icon: "terminal",
+      },
+    ])
+  }, Effect.provide(Rex.RexCommands.layer)),
+).pipe(Command.withDescription("What needs you, as rows for Rex's command palette; --show <block> shows an agent, --map focuses the HQ map"))

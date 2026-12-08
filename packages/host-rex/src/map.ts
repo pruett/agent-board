@@ -313,7 +313,16 @@ export const changedReports = (snap: Snapshot, last: Sent): { send: string; sent
   return { send: text === last.text ? "" : out.reports.join(""), sent: { ids: out.ids, text } }
 }
 
-/** One report per project (`id=<project>`), a `clear` for projects gone since `before`, and the board's own root record. */
+
+/** The OSC 7501 record id for a question waiting on the owner: `ask-<task>`. */
+export const askRecordId = (task: string) => recordId(`ask-${task}`)
+
+/**
+ * One report per project (`id=<project>`), one blocked report per question waiting on the owner
+ * (`id=ask-<task>`, kind question, so each shows in Rex's Activity list and can badge the Dock and
+ * notify), a `clear` for records gone since `before`, and the board's own root record. Projects and
+ * the root report their agents only: each question already has its own record.
+ */
 export const statusReports = (snap: Snapshot, before: ReadonlySet<string>): { reports: ReadonlyArray<string>; ids: ReadonlySet<string> } => {
   const osc = (pairs: string) => `\x1b]7501;${pairs}\x1b\\`
   const reports: Array<string> = []
@@ -323,24 +332,25 @@ export const statusReports = (snap: Snapshot, before: ReadonlySet<string>): { re
   for (const p of snap.projects) {
     const agents = projectAgents(p)
     const asks = questions.filter((q) => q.project === p.project).length
-    const state = asks > 0 ? "blocked" : worst(agents.map(stateOf))
+    const state = worst(agents.map(stateOf))
     const reported = state === "running" ? "idle" : state
     const id = recordId(p.project)
     ids.add(id)
     const busy = agents.filter((a) => stateOf(a) === "working").length
-    const msg = asks > 0 ? `${asks} question${asks === 1 ? "" : "s"} for you` : `${agents.length} agents, ${busy} working`
-    reports.push(osc(`id=${id}:state=${reported}${asks > 0 ? ":kind=question" : ""}:app=agent-board:title=${b64(p.project)}:msg=${b64(msg)}`))
+    const asking = asks > 0 ? `, ${asks} question${asks === 1 ? "" : "s"} for you` : ""
+    reports.push(osc(`id=${id}:state=${reported}:app=agent-board:title=${b64(p.project)}:msg=${b64(`${agents.length} agents, ${busy} working${asking}`)}`))
     for (const a of agents) counts.set(stateOf(a), (counts.get(stateOf(a)) ?? 0) + 1)
   }
-  for (const id of before) if (!ids.has(id)) reports.push(osc(`id=${id}:state=clear`))
-  if (questions.length > 0) {
-    const first = questions[0]!
-    reports.push(osc(`state=blocked:kind=question:app=agent-board:msg=${b64(`${questions.length} waiting on you: ${first.question}`)}`))
-    return { reports, ids }
+  for (const q of questions) {
+    const id = askRecordId(q.task)
+    ids.add(id)
+    const title = `#${q.task} ${q.project === undefined ? "HQ" : q.project}`
+    reports.push(osc(`id=${id}:state=blocked:kind=question:app=agent-board:title=${b64(title)}:msg=${b64(q.question)}`))
   }
-  const states = [...counts.keys()]
-  const root = worst(states)
+  for (const id of before) if (!ids.has(id)) reports.push(osc(`id=${id}:state=clear`))
+  const root = worst([...counts.keys()])
   const summary = ["working", "blocked", "done", "idle"].flatMap((s) => counts.get(s) ? [`${counts.get(s)} ${s}`] : []).join(", ")
-  reports.push(osc(`state=${root === "running" ? "idle" : root}:app=agent-board:msg=${b64(`${snap.projects.length} projects: ${summary || "quiet"}`)}`))
+  const asking = questions.length > 0 ? ` · ${questions.length} waiting on you` : ""
+  reports.push(osc(`state=${root === "running" ? "idle" : root}:app=agent-board:msg=${b64(`${snap.projects.length} projects: ${summary || "quiet"}${asking}`)}`))
   return { reports, ids }
 }
