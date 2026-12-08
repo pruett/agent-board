@@ -289,6 +289,7 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       cwd: dir.path,
       command: agent.command,
       ...(agent.printArgs === undefined ? {} : { printArgs: agent.printArgs }),
+      ...(agent.promptArgs === undefined ? {} : { promptArgs: agent.promptArgs }),
       prompt,
       followUp: taskMessage(thread, texts),
       env,

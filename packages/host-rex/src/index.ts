@@ -204,7 +204,7 @@ export const make = (config: RexConfig = {}) =>
         // A standing session works on many tasks, so its environment names none; each task's message does.
         const { AGENT_BOARD_TASK: _, ...env } = spec.env
         const envArgs = Object.entries(env).map(([k, v]) => `${k}=${v}`)
-        const opened = yield* open(spec, sessionLabel, windowLabel, name, ["env", ...envArgs, ...spec.command, spec.prompt])
+        const opened = yield* open(spec, sessionLabel, windowLabel, name, ["env", ...envArgs, ...spec.command, ...(spec.promptArgs ?? []), spec.prompt])
         yield* settle(opened.blockId)
         return new SessionHandle({ host, id: name, where: `Rex: standing ${spec.role} in "${sessionLabel}" (${opened.blockId})` })
       }))
@@ -214,7 +214,7 @@ export const make = (config: RexConfig = {}) =>
       if (Option.isSome(standing)) return yield* startStanding(spec, standing.value)
       const envArgs = Object.entries(spec.env).map(([k, v]) => `${k}=${v}`)
       const sessionLabel = spec.project === undefined ? hqLabel : projectLabel(spec.project)
-      const opened = yield* open(spec, sessionLabel, tabLabel(spec), spec.name, ["env", ...envArgs, ...spec.command, spec.prompt])
+      const opened = yield* open(spec, sessionLabel, tabLabel(spec), spec.name, ["env", ...envArgs, ...spec.command, ...(spec.promptArgs ?? []), spec.prompt])
       yield* settle(opened.blockId)
       return new SessionHandle({ host, id: opened.blockId, where: `Rex: tab "${tabLabel(spec)}" in "${sessionLabel}" (${opened.blockId})` })
     })

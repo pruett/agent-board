@@ -16,6 +16,8 @@ export class SessionSpec extends Schema.Class<SessionSpec>("@agent-board/runner/
   prompt: Schema.String,
   /** What a headless run puts before the prompt, from the harness (claude: ["-p"]); the host's default when absent. */
   printArgs: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** What an interactive run puts right before the prompt, from the harness (devin: ["--"]); nothing when absent. */
+  promptArgs: Schema.optionalKey(Schema.Array(Schema.String)),
   /** AGENT_BOARD_ROLE, AGENT_BOARD_PROJECT, AGENT_BOARD_TASK, AGENT_BOARD_MACHINE. Never a token. */
   env: Schema.Record(Schema.String, Schema.String),
   /** The role the session works as; a host may lay sessions out by it (Herdr nests contributors). */

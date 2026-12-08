@@ -55,6 +55,15 @@ describe("resolveAgent", () => {
     expect(a.unset).toEqual(["MISSING"])
   })
 
+  test("a harness's promptArgs go to the session, apart from its command (devin: -- before the prompt)", () => {
+    const c = config({ ...base.file, harnesses: { devin: { command: ["devin"], promptArgs: ["--"], printArgs: ["-p"] } }, roles: { lead: { harness: "devin", model: "swe-2-1" } } })
+    const a = Result.getOrThrow(resolveAgent(c, "lead"))
+    expect(a.command).toEqual(["devin", "--model", "swe-2-1"])
+    expect(a.promptArgs).toEqual(["--"])
+    expect(a.printArgs).toEqual(["-p"])
+    expect(Result.getOrThrow(resolveAgent(base, "lead")).promptArgs).toBeUndefined()
+  })
+
   test("a harness the file does not define is an error naming who asked for it", () => {
     const bad = config({ ...base.file, models: { m: { harness: "gemini" } }, roles: { lead: { model: "m" } } })
     const r = resolveAgent(bad, "lead")

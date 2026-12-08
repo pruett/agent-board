@@ -44,6 +44,8 @@ export const Harness = Schema.Struct({
   modelFlag: Schema.optionalKey(Schema.String.annotate({ description: "The flag before a model id; default `--model`. Empty: this harness takes no model." })),
   /** The arguments a headless run puts before the prompt (claude: ["-p"], codex: ["exec"]); the host's default when absent. */
   printArgs: Schema.optionalKey(Schema.Array(Schema.String).annotate({ description: "The arguments a headless run puts before the prompt (claude: [\"-p\"], codex: [\"exec\"]); the host's default when absent." })),
+  /** The arguments an interactive run puts right before the prompt (devin: ["--"]); none when absent. */
+  promptArgs: Schema.optionalKey(Schema.Array(Schema.String).annotate({ description: "The arguments an interactive run puts right before the prompt (devin: [\"--\"]); none when absent." })),
   /** Variables every session of this harness gets. */
   env: Schema.optionalKey(Env.annotate({ description: "Variables every session of this harness gets." })),
 })
@@ -170,6 +172,8 @@ export interface SessionAgent {
   readonly command: ReadonlyArray<string>
   /** What a headless run puts before the prompt, when the harness says. */
   readonly printArgs?: ReadonlyArray<string>
+  /** What an interactive run puts right before the prompt, when the harness says. */
+  readonly promptArgs?: ReadonlyArray<string>
   /** Every variable the session gets from the agents file. */
   readonly env: Readonly<Record<string, string>>
   /** The same, with values read from the runner's environment shown as `[hidden]`: for the prompt. */
@@ -250,6 +254,7 @@ export const resolveAgent = (
     ...(id === undefined || flag === "" ? {} : { model: id }),
     command,
     ...(harness.printArgs === undefined ? {} : { printArgs: harness.printArgs }),
+    ...(harness.promptArgs === undefined ? {} : { promptArgs: harness.promptArgs }),
     ...env,
     ...(prompt === undefined || prompt.trim() === "" ? {} : { prompt: prompt.trim() }),
     ...(config.template === undefined || config.template.trim() === "" ? {} : { template: config.template }),

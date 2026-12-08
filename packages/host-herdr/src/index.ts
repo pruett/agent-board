@@ -322,7 +322,7 @@ export const make = (config: HerdrConfig = {}) =>
           hc, "run", "--bg", "--json", "--no-parent", "--keep", "--no-notify",
           "--label", `herdr.space=${spaceId}`, "--label", `agent-board.role=${spec.role}`,
           ...(spec.project === undefined ? [] : ["--label", `agent-board.project=${spec.project}`]),
-          "--name", name, "--cwd", spec.cwd, "--", "env", ...envArgs, ...spec.command, spec.prompt,
+          "--name", name, "--cwd", spec.cwd, "--", "env", ...envArgs, ...spec.command, ...(spec.promptArgs ?? []), spec.prompt,
         ]).pipe(Effect.mapError((e) => startFailed(e.reason)))
         if (result.exitCode !== 0) return yield* startFailed(`hc run failed for "${name}": ${describe(result)}`)
         const out = decodeJson(RunOutput, result.stdout)
@@ -363,7 +363,7 @@ export const make = (config: HerdrConfig = {}) =>
       ]
       const argv = [
         hc, "run", "--bg", "--json", "--outlive-parent", "--no-notify", ...placed.args, ...labels,
-        "--name", name, "--cwd", spec.cwd, "--", "env", ...envArgs, ...spec.command, spec.prompt,
+        "--name", name, "--cwd", spec.cwd, "--", "env", ...envArgs, ...spec.command, ...(spec.promptArgs ?? []), spec.prompt,
       ]
       const result = yield* commands.run(argv).pipe(Effect.mapError((e) => startFailed(e.reason)))
       if (result.exitCode !== 0) return yield* startFailed(`hc run failed for "${name}": ${describe(result)}`)
