@@ -9,6 +9,7 @@ import { Effect, Layer, Option } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { Board, Intake, MessageId, protocolLayer, TaskId } from "@agent-board/protocol"
 import { MAIN, type ServedBoard, serveBoard, tempDir, until } from "./cli-board.ts"
+import { defaultMachine } from "../../packages/cli/src/settings.ts"
 
 export { until }
 export const AGENT = resolve(import.meta.dir, "stand-in.ts")
@@ -124,11 +125,12 @@ export class World {
   }
 
   settings() {
-    return Bun.TOML.parse(readFileSync(join(this.dir, "cfg", "agent-board", "config.toml"), "utf8")) as {
+    const file = Bun.TOML.parse(readFileSync(join(this.dir, "cfg", "agent-board", "config.toml"), "utf8")) as {
       token: string
-      machine: string
+      machine?: string
       url: string
     }
+    return { ...file, machine: file.machine ?? defaultMachine() }
   }
 
   /** Start `agent-board runner` with the stand-in's environment. */

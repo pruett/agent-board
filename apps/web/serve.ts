@@ -19,7 +19,7 @@ import { BunHttpServer, BunRuntime, BunServices } from "@effect/platform-bun"
 import { Console, Data, Effect, FileSystem, Layer, Option, Path } from "effect"
 import { Command, Flag } from "effect/cli"
 import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest, HttpMethod, HttpRouter, HttpServer, HttpServerRequest, HttpServerRespondable, HttpServerResponse, HttpStaticServer } from "effect/http"
-import { homedir } from "node:os"
+import { homedir, hostname } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -56,7 +56,10 @@ const fromFile = Effect.gen(function*() {
   })
   const s = (raw ?? {}) as { url?: unknown; machine?: unknown; token?: unknown; projects?: unknown }
   if (typeof s.url !== "string" || !isUrl(s.url)) return yield* refuse(`${path}: url must be an http or https URL`)
-  if (typeof s.machine !== "string" || s.machine === "") return yield* refuse(`${path}: machine is missing`)
+  // No machine in the file: this machine's host name, as the CLI names it.
+  const machine = typeof s.machine === "string" && s.machine !== ""
+    ? s.machine
+    : hostname().split(".")[0]!.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/^-+/, "").slice(0, 40) || "machine"
   if (typeof s.token !== "string" || s.token === "") return yield* refuse(`${path}: token is missing; run agent-board init --token <BOARD_TOKEN>`)
   // A token written as "$NAME" or "${NAME}" is read from this process's environment.
   const ref = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/.exec(s.token)
@@ -64,7 +67,7 @@ const fromFile = Effect.gen(function*() {
   const token = name === undefined ? s.token : env[name]
   if (!token) return yield* refuse(`${path}: token is $${name}, which is not set in this environment`)
   const projects = Array.isArray(s.projects) ? s.projects.filter((p): p is string => typeof p === "string") : []
-  return { boardUrl: s.url, token, machine: s.machine, projects } satisfies Resolved
+  return { boardUrl: s.url, token, machine, projects } satisfies Resolved
 })
 
 /** The board, token, machine and projects, by the precedence in the header comment. */

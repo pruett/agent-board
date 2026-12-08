@@ -11,7 +11,7 @@
  * `"$NAME"`, read from the environment, so the file itself holds no secret; a config file that is a
  * symlink is written through to its target.
  */
-import { homedir } from "node:os"
+import { homedir, hostname } from "node:os"
 import { BunServices } from "@effect/platform-bun"
 import { Console, Effect, FileSystem, Layer, Option, Path, Result, Schema } from "effect"
 import { Role } from "@agent-board/protocol"
@@ -34,6 +34,17 @@ export const MachineName = Schema.String.check(
 export const Token = Schema.String.check(
   Schema.isMinLength(32, { message: "must be a token of at least 32 characters" }),
 )
+
+/**
+ * This machine's name when the config file names none: its host name (before the first dot),
+ * lowercased, with anything but letters, digits and `-` made `-`. Read fresh each time, so one config
+ * file can be shared between machines, each still named for itself.
+ */
+export const defaultMachine = (host: string = hostname()): string =>
+  host.split(".")[0]!.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/^-+/, "").slice(0, 40) || "machine"
+
+/** Settings whose machine came from the host name, not the file: writing them back leaves it out. */
+const hostNamed = new WeakSet<object>()
 
 /** A token in the config file: a string there, Redacted once decoded, so it never prints. */
 export const RedactedToken = Schema.RedactedFromValue(Token)
@@ -76,7 +87,7 @@ const Command = Schema.Array(Schema.String).check(Schema.isMinLength(1, { messag
 export const Settings = Schema.Struct({
   /** The board's mount, `https://…/api/board`. */
   url: BoardUrl,
-  /** This machine's name. */
+  /** This machine's name; the host name when the file names none (see `defaultMachine`). */
   machine: MachineName,
   /** The board's token, shared by every role; who speaks is the `ab.from` label. Never printed. */
   token: RedactedToken,
@@ -284,7 +295,10 @@ export const decodeSettings = (
   path: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): Effect.Effect<Settings, Refused> => {
-  const raw = upgrade(input)
+  const given = upgrade(input)
+  // No machine in the file: this machine's host name.
+  const fromHost = typeof given === "object" && given !== null && !("machine" in given)
+  const raw = fromHost ? { ...(given as object), machine: defaultMachine() } : given
   // A token written as "$NAME" is read from this process's environment, so the file can be shared.
   const name = typeof raw === "object" && raw !== null ? referenced((raw as { token?: unknown }).token) : undefined
   if (name !== undefined && !env[name]) {
@@ -296,6 +310,7 @@ export const decodeSettings = (
     return Effect.fail(new Refused({ message: `settings file ${path}: ${name === undefined ? issue : `$${name}: ${issue}`}` }))
   }
   if (name !== undefined) tokenRefs.set(decoded.success, (raw as { token: string }).token)
+  if (fromHost) hostNamed.add(decoded.success)
   return Effect.succeed(decoded.success)
 }
 
@@ -351,7 +366,11 @@ export const writeSettings = (
     const fileRef = referenced(parsed.token) === undefined ? undefined : parsed.token as string
     const ref = tokenRefs.get(settings) ??
       (fileRef !== undefined && process.env[referenced(fileRef)!] === plain.token ? fileRef : undefined)
-    const encoded = ref === undefined ? plain : { ...plain, token: ref }
+    // A machine named by the host name stays out of the file, so the file still fits any machine.
+    const hostName = hostNamed.has(settings) || (!("machine" in parsed) && text !== undefined && plain.machine === defaultMachine())
+    const { machine: _machine, ...rest } = plain
+    const named = hostName ? rest : plain
+    const encoded = ref === undefined ? named : { ...named, token: ref }
     // Edit in place unless the upgrade moved a key (typesafeApiKey into env, a roles list to serve).
     const inPlace = text !== undefined && !("typesafeApiKey" in parsed) && !Array.isArray(parsed.roles)
       ? replaceTopLevel(text, owned, encoded)

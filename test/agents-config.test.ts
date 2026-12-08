@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { Effect, type FileSystem, Option, type Path, Redacted, Result } from "effect"
 import { type AgentsConfig, buildPrompt, mergeLayers, promptTexts, resolveAgent } from "@agent-board/runner"
 import { loadAgents, rolePrompt } from "../packages/cli/src/agentsConfig.ts"
-import { detectHost, platformLayer, readSettings, writeSettings } from "../packages/cli/src/settings.ts"
+import { defaultMachine, detectHost, platformLayer, readSettings, writeSettings } from "../packages/cli/src/settings.ts"
 import { encodeToml, parseToml } from "../packages/cli/src/toml.ts"
 
 /** Run a config effect with the Bun file system. */
@@ -303,6 +303,26 @@ describe("a token written as $NAME", () => {
     } finally {
       delete process.env.AB_TEST_TOKEN
     }
+  })
+})
+
+describe("the machine's name", () => {
+  test("is the host name when the file names none, and stays out of the file when written back", async () => {
+    expect(defaultMachine("Kevin-Pruett.local")).toBe("kevin-pruett")
+    expect(defaultMachine("Box_1.example.com")).toBe("box-1")
+    const dir = mkdtempSync(join(tmpdir(), "ab-machine-"))
+    const path = join(dir, "config.toml")
+    const token = "h".repeat(40)
+    writeFileSync(path, encodeToml({ url: "https://example.com/api/board", token, serve: ["lead"], maxSessions: 2, defaultRoot: "/tmp/w" }))
+    const settings = await run(readSettings(path))
+    expect(settings.machine).toBe(defaultMachine())
+    await run(writeSettings({ ...settings, maxSessions: 3 }, path))
+    const written = Result.getOrThrow(parseToml(readFileSync(path, "utf8")))
+    expect(written.machine).toBeUndefined()
+    expect(written.maxSessions).toBe(3)
+    // A name in the file wins, and is kept.
+    await run(writeSettings({ ...settings, machine: "named" }, path))
+    expect((await run(readSettings(path))).machine).toBe("named")
   })
 })
 

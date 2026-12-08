@@ -1,5 +1,4 @@
 /** The machine: init (the settings file) and the runner. */
-import { hostname } from "node:os"
 import { Console, Duration, Effect, FileSystem, Layer, Logger, Option, Path, Redacted, Schema, Semaphore } from "effect"
 import { Command, Flag } from "effect/cli"
 import { Entries, protocolLayer, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
@@ -39,9 +38,6 @@ const decodeRoles = (text: string): Effect.Effect<ReadonlyArray<Role>, Usage> =>
   Effect.forEach(split(text), (r) =>
     Schema.is(RoleSchema)(r) ? Effect.succeed(r) : Effect.fail(new Usage({ message: `${r} is not a role: use ${agentRoles.join(", ")}` })))
 
-/** A default machine name from the host name: lowercase, letters, digits and -. */
-const defaultMachine = () =>
-  hostname().split(".")[0]!.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/^-+/, "").slice(0, 40) || "machine"
 
 export const init = Command.make(
   "init",
@@ -49,7 +45,7 @@ export const init = Command.make(
     url: Flag.String("url").pipe(Flag.withDescription("The board's URL, https://…/api/board"), Flag.withSchema(BoardUrl)),
     token: Flag.String("token").pipe(Flag.withDescription("The board's token (BOARD_TOKEN), shared by every role")),
     machine: Flag.String("machine").pipe(
-      Flag.withDescription("This machine's name; default from the host name"),
+      Flag.withDescription("This machine's name, saved in the file; default the host name, read fresh each run and not saved"),
       Flag.withSchema(MachineName),
       Flag.optional,
     ),
@@ -85,7 +81,7 @@ export const init = Command.make(
     const command = Option.map(o.agent, (a) => a.split(/\s+/).filter((s) => s.length > 0))
     const raw = {
       url: o.url,
-      machine: Option.getOrElse(o.machine, defaultMachine),
+      ...(Option.isSome(o.machine) ? { machine: o.machine.value } : {}),
       token: o.token,
       serve: roles,
       maxSessions: o.max,
