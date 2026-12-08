@@ -15,6 +15,7 @@ import {
 import { Refused, refused } from "../errors.ts"
 import { file, json, printJson, resolveText, textArg } from "../io.ts"
 import { asCaller } from "../who.ts"
+import { logAnswer, newResponseId } from "../answers.ts"
 
 const taskId = (name: string, description: string) =>
   Argument.String(name).pipe(Argument.withDescription(description), Argument.withSchema(TaskId))
@@ -98,13 +99,27 @@ export const ask = Command.make(
 
 export const answer = Command.make(
   "answer",
-  { id: taskId("id", "The question's task id (owner: the thread in main, or the task waiting on you)"), text: textArg("text", "Your answer"), file, json },
-  Effect.fn(function*({ id, text, file, json }) {
+  {
+    id: taskId("id", "The question's task id (owner: the thread in main, or the task waiting on you)"),
+    text: textArg("text", "Your answer"),
+    response: Flag.String("response").pipe(
+      Flag.withDescription("Owner: this answer's response id; the reply carries it and posts once under it, so a retry with the same id never posts twice (default: a new one)"),
+      Flag.optional,
+    ),
+    file,
+    json,
+  },
+  Effect.fn(function*({ id, text, response, file, json }) {
     const body = yield* resolveText("answer", text, file)
-    yield* talk((t) => t.answer(id, body))
-    yield* printDone(`answered #${id}`, json)
+    const rid = Option.getOrElse(response, newResponseId)
+    yield* logAnswer({ id: rid, task: id, step: "sending", text: body })
+    yield* talk((t) => t.answer(id, body, rid)).pipe(
+      Effect.tapError((e) => logAnswer({ id: rid, task: id, step: "refused", reason: e.message })),
+    )
+    yield* logAnswer({ id: rid, task: id, step: "sent" })
+    yield* json ? printJson({ ok: true, task: id, response: rid }) : Console.log(`answered #${id} (response ${rid})`)
   }),
-).pipe(Command.withDescription("Answer a question addressed to your role; the asker's task is ready again. Owner: a reply in your thread in main; give the waiting task's id (from inbox) to answer that question when several wait in one thread"))
+).pipe(Command.withDescription("Answer a question addressed to your role; the asker's task is ready again. Owner: a reply in your thread in main; give the waiting task's id (from inbox) to answer that question when several wait in one thread. Every answer gets a response id (--response to give one), logged in ~/.local/state/agent-board/answers.jsonl"))
 
 export const relay = Command.make(
   "relay",

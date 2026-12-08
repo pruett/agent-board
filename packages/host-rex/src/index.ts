@@ -28,7 +28,6 @@ export interface RexConfig {
 export const unknownExitCode = -1
 
 export {
-  attentionName,
   expectedLabel,
   hqLabel,
   mapName,
@@ -312,23 +311,6 @@ export const hq = Effect.gen(function*() {
       return block.value
     })
 
-  /** Open `argv` in a floating layer over `anchor`'s window, at `bounds` ([x, y, w, h] fractions); returns its block. */
-  const float = (anchor: string, bounds: readonly [number, number, number, number], name: string, cwd: string, argv: ReadonlyArray<string>) =>
-    Effect.gen(function*() {
-      const holder = yield* rex.sessionOf("up", anchor)
-      const placed = Option.isNone(holder) ? undefined : blocksOf(holder.value.view).find((b) => b.blockId === anchor)
-      if (Option.isNone(holder) || placed === undefined) return yield* fail("up", `no window holds ${anchor}`)
-      const made = yield* rex.api("up", "session.new_layer", {
-        session_id: holder.value.sessionId,
-        window_id: placed.windowId,
-        bounds,
-        layout: { block: { flavor: "com.superlogical.terminal.shell", label: name, options: { command: argv, cwd } } },
-      }, Created)
-      const block = Option.fromNullishOr(made.block_ids?.[0])
-      if (Option.isNone(block)) return yield* fail("up", `rex printed no block for ${name}`)
-      return block.value
-    })
-
   /** Put HQ first in Rex's session list and ask the app to show it (needs Remote Control; best effort). */
   const select = Effect.gen(function*() {
     const all = yield* rex.sessions("up")
@@ -341,7 +323,7 @@ export const hq = Effect.gen(function*() {
     yield* rex.rex(["--timeout", "3s", "do", "session.select", `session_id=${session.session_id}`]).pipe(Effect.ignore)
   })
 
-  return { live, split, float, select }
+  return { live, split, select }
 })
 
 /** The Rex Host over a `RexCommands` the caller provides (tests use a fake). */

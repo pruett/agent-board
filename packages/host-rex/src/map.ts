@@ -5,9 +5,9 @@
  * reports). `snapshot` reads, `render` draws, `statusReports` turns the whole board into OSC 7501
  * records so HQ's own tab shows what its projects are doing.
  */
-import { Effect, Option } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { type AgentStatus, blocksOf, makeClient } from "./rex.ts"
-import { attentionName, hqLabel, mapName, projectPrefix, roleIcon, runnerName, standingName } from "./index.ts"
+import { hqLabel, mapName, projectPrefix, roleIcon, runnerName, standingName } from "./index.ts"
 
 export interface Agent {
   readonly blockId: string
@@ -82,7 +82,7 @@ export const snapshot = Effect.gen(function*() {
       for (const b of blocks) {
         if (b.label === standingName("orchestrator")) orchestrator = yield* agent(b.blockId, "orchestrator")
         else if (b.label === runnerName) runner = yield* agent(b.blockId, "runner")
-        else if (b.label !== mapName && b.label !== attentionName) {
+        else if (b.label !== mapName) {
           const { role, task } = parseTab(b.windowLabel)
           hqContributors.push(yield* agent(b.blockId, role, task))
         }
@@ -109,6 +109,58 @@ export const snapshot = Effect.gen(function*() {
     projects,
   } satisfies Snapshot
 })
+
+// --- Needs you ---------------------------------------------------------------------------------
+
+/** One thing that needs the owner: a question to answer, or an agent whose terminal is blocked or failed. */
+export type AttentionItem =
+  | { readonly _tag: "Question"; readonly ask: OwnerAsk }
+  | { readonly _tag: "Agent"; readonly agent: Agent; readonly where: string }
+
+/** The keys that pick a "needs you" item; digits are the projects', q quits. */
+export const itemKeys = "abcdefghijklmnoprstuvwxyz"
+
+const needsPerson = (a: Agent) => a.alive && (a.status?.state === "blocked" || a.status?.state === "error")
+
+/** Everything that needs the owner: questions oldest first, then blocked agents, then failed ones. */
+export const items = (snap: Snapshot): ReadonlyArray<AttentionItem> => {
+  const agents: Array<AttentionItem> = []
+  const add = (a: Agent | undefined, where: string) => {
+    if (a !== undefined && needsPerson(a)) agents.push({ _tag: "Agent", agent: a, where })
+  }
+  add(snap.orchestrator, "HQ")
+  for (const a of snap.hqContributors) add(a, "HQ")
+  for (const p of snap.projects) {
+    add(p.lead, `📁 ${p.project}`)
+    for (const a of p.contributors) add(a, `📁 ${p.project}`)
+  }
+  const failedLast = (x: AttentionItem) => (x._tag === "Agent" && x.agent.status?.state === "error" ? 1 : 0)
+  return [
+    ...[...(snap.questions ?? [])].sort((a, b) => a.at.getTime() - b.at.getTime()).map((ask) => ({ _tag: "Question" as const, ask })),
+    ...agents.sort((a, b) => failedLast(a) - failedLast(b)),
+  ]
+}
+
+/**
+ * Show an agent's terminal: focus its block in its session, then ask the app to switch to that
+ * session (needs Rex's Remote Control). Returns Rex's complaint, if any.
+ */
+export const jump = (blockId: string) =>
+  Effect.gen(function*() {
+    const rex = yield* makeClient
+    const holder = yield* rex.sessionOf("map", blockId)
+    if (Option.isNone(holder)) return "its terminal is gone"
+    yield* rex.api("map", "session.focus_block", { session_id: holder.value.sessionId, block_id: blockId }, Schema.Unknown).pipe(Effect.ignore)
+    const shown = yield* rex.rex(["--timeout", "3s", "do", "session.select", `session_id=${holder.value.sessionId}`])
+    return shown.exitCode === 0 ? undefined : shown.stderr.trim().split("\n")[0] || `rex exited ${shown.exitCode}`
+  }).pipe(Effect.catch((e) => Effect.succeed(String((e as { reason?: string }).reason ?? e))))
+
+/** The answer being typed in the map: to which task, under which response id, and the text so far. */
+export interface Answering {
+  readonly task: string
+  readonly response: string
+  readonly text: string
+}
 
 // --- Drawing ------------------------------------------------------------------------------------
 
@@ -159,7 +211,10 @@ export const worst = (states: ReadonlyArray<string>): string =>
 const projectAgents = (p: ProjectNode) => [...(p.lead === undefined ? [] : [p.lead]), ...p.contributors]
 
 /** The map as lines of text, `width` columns wide; `frame` turns the spinners. */
-export const render = (snap: Snapshot, options: { width: number; frame: number; now: Date; note?: string }): ReadonlyArray<string> => {
+export const render = (
+  snap: Snapshot,
+  options: { width: number; frame: number; now: Date; note?: string; answering?: Answering },
+): ReadonlyArray<string> => {
   const { width, frame } = options
   const lines: Array<string> = []
   const row = (prefix: string, name: string, a: Agent | undefined) => {
@@ -173,14 +228,31 @@ export const render = (snap: Snapshot, options: { width: number; frame: number; 
   lines.push(`${bold(`${roleIcon.orchestrator} agent-board HQ`)}${" ".repeat(Math.max(1, width - 17 - clock.length))}${dim(clock)}`)
   lines.push(dim("─".repeat(Math.max(0, width))))
   const questions = snap.questions ?? []
-  if (questions.length > 0) {
-    lines.push(red(bold(`❓ ${questions.length} waiting on you`)))
-    for (const q of questions) {
-      const head = `  #${q.task} ${q.project === undefined ? "HQ" : `📁 ${q.project}`} · ${ago(options.now, q.at)}`
-      lines.push(`${magenta(head)}`)
-      lines.push(`    ${clip(q.question, width - 4)}`)
+  const list = items(snap)
+  if (list.length > 0) {
+    lines.push(red(bold(`📥 needs you (${list.length})`)))
+    list.forEach((item, i) => {
+      const key = magenta(`[${itemKeys[i] ?? " "}]`)
+      if (item._tag === "Question") {
+        const q = item.ask
+        const chosen = options.answering?.task === q.task
+        const head = `#${q.task} ${q.project === undefined ? "HQ" : `📁 ${q.project}`} · ${ago(options.now, q.at)}`
+        lines.push(`${key} ❓ ${chosen ? bold(head) : magenta(head)}`)
+        lines.push(`    ${clip(q.question, width - 4)}`)
+      } else {
+        const a = item.agent
+        const what = a.status?.state === "error" ? red("✗ failed") : red(`▲ ${a.status?.kind ?? "blocked"}`)
+        lines.push(`${key} ${roleIcon[a.role] ?? "•"} ${a.role}${a.task === undefined ? "" : ` ${a.task}`} ${dim(item.where)} ${what}`)
+        if (a.status?.msg) lines.push(`    ${dim(clip(a.status.msg, width - 4))}`)
+      }
+    })
+    if (options.answering !== undefined) {
+      const { task, response, text } = options.answering
+      lines.push(`${bold(`answer #${task} ›`)} ${text}\x1b[7m \x1b[0m`)
+      lines.push(dim(clip(`  response ${response} · enter send · esc cancel`, width)))
+    } else {
+      lines.push(dim(clip("  [a-z] answer a question, or show a blocked agent", width)))
     }
-    lines.push(dim(clip(`  reply in the thread, or: agent-board answer <#> "…"`, width)))
     lines.push(dim("─".repeat(Math.max(0, width))))
   }
   row("", `${roleIcon.orchestrator} orchestrator`, snap.orchestrator)
@@ -203,7 +275,7 @@ export const render = (snap: Snapshot, options: { width: number; frame: number; 
     })
   })
   lines.push("")
-  lines.push(dim(clip("[0] HQ · [1-9] project · q quit", width)))
+  lines.push(dim(clip(`[0] HQ · [1-9] project${list.length > 0 ? " · [a-z] needs you" : ""} · q quit`, width)))
   if (options.note !== undefined) lines.push(yellow(clip(options.note, width)))
   return lines
 }

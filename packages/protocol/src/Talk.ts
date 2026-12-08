@@ -27,8 +27,11 @@ export class Talk extends Context.Service<Talk, {
   assign(input: Assignment): Effect.Effect<TaskRef, ProtocolError>
   /** Any agent: a question for my parent; my current task waits until it is answered. */
   ask(question: string): Effect.Effect<TaskRef, ProtocolError>
-  /** Whoever was asked: close the question; the asker's task is ready again. */
-  answer(ask: TaskId, text: string): Effect.Effect<void, ProtocolError>
+  /**
+   * Whoever was asked: close the question; the asker's task is ready again. The owner may give a
+   * `response` id: their reply carries it (`ab.response`) and posts once under it, however often it is sent.
+   */
+  answer(ask: TaskId, text: string, response?: string): Effect.Effect<void, ProtocolError>
   /**
    * Orchestrator: the owner answered a question waiting on them (`ask`, the task it holds up) in my
    * session rather than in the thread; post their words as their reply there, so the task goes on.

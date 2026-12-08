@@ -134,7 +134,9 @@ describe("agent-board end to end", () => {
         ask = inbox.find((t) => t.kind === "ask")?.id ?? ""
         return ask !== ""
       }, 60_000, "the question to reach the owner")
-      await w.ok(["answer", ask, "OWNER-SAYS: 5 times"])
+      // Sent twice under one response id (a retry), it posts once.
+      expect(await w.ok(["answer", ask, "OWNER-SAYS: 5 times", "--response", "r-e2e-1"])).toContain("response r-e2e-1")
+      await w.ok(["answer", ask, "OWNER-SAYS: 5 times", "--response", "r-e2e-1"])
       await w.waitState(id, "completed", 90_000)
     } finally {
       await w.stopRunner(r)
@@ -142,6 +144,12 @@ describe("agent-board end to end", () => {
     const all = await w.flat("demo")
     const impl = childOf(all, childOf(all, id)[0]!.id)[0]!
     expect(impl.result.value).toContain("OWNER-SAYS: 5 times")
+    const owner = decodeThread(JSON.parse(await w.ok(["thread", id, "--json"])))
+    expect(owner.messages.filter((m) => m.text === "OWNER-SAYS: 5 times")).toHaveLength(1)
+    // Every send is logged under its response id: sending, then sent.
+    const log = (await Bun.file(join(w.dir, "home", ".local", "state", "agent-board", "answers.jsonl")).text())
+      .trim().split("\n").map((l) => JSON.parse(l) as { id: string; step: string })
+    expect(log.filter((l) => l.id === "r-e2e-1").map((l) => l.step)).toEqual(["sending", "sent", "sending", "sent"])
     // No session ever had a verb refused (no one followed a reference it could not read).
     expect(w.events().filter((e) => e.what === "refused" || e.what === "no-answer-visible")).toEqual([])
   }, 150_000)

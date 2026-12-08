@@ -1,7 +1,11 @@
 /**
  * `map`: the HQ map in Rex. Every two seconds it reads HQ and every project session from Rex,
- * and every six the questions waiting on the owner from the board (as the owner). It draws those
- * questions first, then the tree (orchestrator → projects → lead and contributors, each with the
+ * and every six the questions waiting on the owner from the board (as the owner). It draws what
+ * needs the owner first (those questions, then agents whose terminals report blocked or failed),
+ * each under a letter: a question's letter opens an answer line, sent as `agent-board answer
+ * <task> --response <id>` under a response id shown before it is sent (a failed send keeps the id
+ * and text, so the same letter retries without posting twice); an agent's letter shows its
+ * terminal. Then the tree (orchestrator → projects → lead and contributors, each with the
  * status its Claude reports), and reports OSC 7501 records (one per project, plus the board's own),
  * so HQ's tab in Rex shows when a question waits on the owner, or any project is working or blocked. Keys 1-9 switch the Rex app to a project's
  * session, 0 back to HQ (needs Rex's Remote Control).
@@ -10,9 +14,11 @@ import { Console, DateTime, Effect, Option, Queue, Stdio, Terminal } from "effec
 import { Read } from "@agent-board/protocol"
 import { Command } from "effect/cli"
 import * as Rex from "@agent-board/host-rex"
-import { type OwnerAsk, render, snapshot, type Snapshot, statusReports } from "@agent-board/host-rex/map"
+import { type Answering, itemKeys, items, jump, type OwnerAsk, render, snapshot, type Snapshot, statusReports } from "@agent-board/host-rex/map"
 import { Refused } from "../errors.ts"
 import { asCaller } from "../who.ts"
+import { newResponseId } from "../answers.ts"
+import { self, sh } from "./up.ts"
 
 /** The questions waiting on the owner, from the board; none when the board cannot be read. */
 export const ownerQuestions = asCaller(() => Read.use((r) => r.questions())).pipe(
@@ -80,13 +86,73 @@ export const map = Command.make(
     let note: string | undefined
     let ids: ReadonlySet<string> = new Set()
     let questions: ReadonlyArray<OwnerAsk> = []
+    let answering: Answering | undefined
+    let pasting = false
+    /** Answers that did not reach the board, by task: the same letter reopens them under the same response id. */
+    const unsent = new Map<string, Answering>()
+    const drawNow = Effect.suspend(() => frameOnce)
 
-    // Keys: digits jump between sessions; q or ctrl-c ends the map.
+    const send = (a: Answering) =>
+      Effect.gen(function*() {
+        note = `sending #${a.task} (${a.response})…`
+        yield* drawNow
+        const sent = yield* sh([...self(), "answer", a.task, a.text, "--response", a.response])
+        if (sent.exitCode === 0) {
+          unsent.delete(a.task)
+          note = `answered #${a.task} (${a.response})`
+        } else {
+          unsent.set(a.task, a)
+          note = `could not answer #${a.task}: ${sent.stderr.trim().split("\n")[0] || sent.exitCode} · its letter retries as ${a.response}`
+        }
+        const asked = yield* ownerQuestions
+        if (Option.isSome(asked)) questions = asked.value
+        if (last !== undefined) last = { ...last, questions }
+        yield* drawNow
+      })
+
+    // Keys: digits jump between sessions, letters pick what needs you; q or ctrl-c ends the map.
+    // While answering, keys type the answer; a paste arrives between paste-start and paste-end.
     const keys = readKeys((key) =>
       Effect.gen(function*() {
+        const name = key.key.name
         const text = Option.getOrElse(key.input, () => "")
+        if (name === "paste-start" || name === "paste-end") {
+          pasting = name === "paste-start"
+          return
+        }
+        if (answering !== undefined) {
+          const clean = text.replace(/[\x00-\x1f]/g, " ")
+          if (pasting) answering = { ...answering, text: answering.text + clean }
+          else if (name === "escape") {
+            if (answering.text.trim() !== "") unsent.set(answering.task, answering)
+            answering = undefined
+          } else if (name === "return" || name === "enter") {
+            const a = { ...answering, text: answering.text.trim() }
+            answering = undefined
+            if (a.text !== "") yield* Effect.forkChild(send(a).pipe(Effect.ignore))
+          } else if (name === "backspace") answering = { ...answering, text: answering.text.slice(0, -1) }
+          else if (!text.startsWith("\x1b")) answering = { ...answering, text: answering.text + clean }
+          yield* drawNow
+          return
+        }
         if (text === "q") return yield* Effect.fail("quit" as const)
-        if (!/^[0-9]$/.test(text) || last === undefined) return
+        if (last === undefined) return
+        const pick = itemKeys.indexOf(text)
+        if (text.length === 1 && pick >= 0) {
+          const item = items(last)[pick]
+          if (item === undefined) return
+          if (item._tag === "Question") {
+            answering = unsent.get(item.ask.task) ?? { task: item.ask.task, response: newResponseId(), text: "" }
+            note = undefined
+            yield* drawNow
+          } else {
+            yield* Effect.forkChild(jump(item.agent.blockId).pipe(Effect.map((complaint) => {
+              note = complaint === undefined ? undefined : `could not show it: ${complaint}`
+            })))
+          }
+          return
+        }
+        if (!/^[0-9]$/.test(text)) return
         const target = text === "0" ? last.hqSessionId : last.projects[Number(text) - 1]?.sessionId
         if (target === undefined) return
         yield* Effect.forkChild(select(target).pipe(Effect.map((complaint) => {
@@ -95,8 +161,22 @@ export const map = Command.make(
       })
     ).pipe(Effect.catch(() => Effect.void))
 
+    let frame = 0
+    const frameOnce = Effect.gen(function*() {
+      if (last === undefined) return
+      const width = (yield* terminal.columns) || 80
+      const lines = render(last, {
+        width,
+        frame,
+        now: new Date(),
+        ...(note === undefined ? {} : { note }),
+        ...(answering === undefined ? {} : { answering }),
+      })
+      yield* show(`\x1b[H\x1b[2J${lines.join("\n")}`)
+    })
+
     const draw = Effect.gen(function*() {
-      for (let frame = 0;; frame++) {
+      for (;; frame++) {
         // Rex every 2 s (4 frames); the spinner turns every half second.
         if (frame % 4 === 0) {
           // The board every 6 s; Rex every 2 s.
@@ -111,18 +191,15 @@ export const map = Command.make(
             ids = out.ids
             yield* show(out.reports.join(""))
           }
+          // An answer for a question no longer waiting is closed.
+          if (answering !== undefined && !questions.some((q) => q.task === answering!.task)) answering = undefined
         }
-        if (last !== undefined) {
-          const width = (yield* terminal.columns) || 80
-          const lines = render(last, { width, frame, now: new Date(), ...(note === undefined ? {} : { note }) })
-          yield* show(`\x1b[H\x1b[2J${lines.join("\n")}`)
-        } else if (frame === 0) {
-          yield* Console.log("reading Rex…")
-        }
+        if (last !== undefined) yield* frameOnce
+        else if (frame === 0) yield* Console.log("reading Rex…")
         yield* Effect.sleep("500 millis")
       }
     })
 
     yield* Effect.scoped(cursorHidden.pipe(Effect.andThen(Effect.raceFirst(draw, keys))))
   }, Effect.provide(Rex.RexCommands.layer)),
-).pipe(Command.withDescription("The HQ map in Rex: every project session and its agents, live; keys 1-9 jump to a project"))
+).pipe(Command.withDescription("The HQ map in Rex: every project session and its agents, live; keys 1-9 jump to a project, a-z answer or show what needs you"))

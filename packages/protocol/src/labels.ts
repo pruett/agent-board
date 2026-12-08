@@ -20,6 +20,8 @@ export const label = {
   asking: "ab.asking",
   /** Owner's reply in main: the asking task it answers, when the owner named one (`answer <task>`). */
   answers: "ab.answers",
+  /** Owner's reply in main: the response id the owner's client gave it, also the reply's idempotency key (`answer --id`). */
+  response: "ab.response",
   /** Request root: the intent the orchestrator recorded with `triage` (see Intent.ts). */
   intent: "ab.intent",
   /** Request root: the projects that intent names, comma separated; the orchestrator assigns leads only in these. */

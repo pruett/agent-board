@@ -6,8 +6,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Host, SessionHandle, SessionSpec } from "@agent-board/runner"
 import { hqLabel, layerNoDeps, projectLabel, RexCommands, type CommandResult } from "@agent-board/host-rex"
-import { render, snapshot, statusReports, worst } from "@agent-board/host-rex/map"
-import { items, renderAttention } from "@agent-board/host-rex/attention"
+import { items, render, snapshot, statusReports, worst } from "@agent-board/host-rex/map"
 
 interface FakeBlock { id: string; label: string; window: string; exit: number | null; status?: string }
 interface FakeSession { id: string; label: string; blocks: Array<FakeBlock> }
@@ -174,11 +173,19 @@ describe("needs you", () => {
       questions: [{ task: "94", project: "demo", question: "accept the recommendations?", at: new Date(0) }],
     })
     expect(list.map((i) => (i._tag === "Question" ? `q${i.ask.task}` : i.agent.blockId))).toEqual(["q94", "b", "e"])
-    const text = renderAttention(list, { width: 60, height: 30, now: new Date(3_600_000), answering: { index: 0, text: "yes" } })
+    const snap = {
+      hqContributors: [],
+      projects: [{ project: "demo", sessionId: "s", lead: agent("l", "working", "lead"), contributors: [agent("e", "error"), agent("b", "blocked")] }],
+      questions: [{ task: "94", project: "demo", question: "accept the recommendations?", at: new Date(0) }],
+    }
+    const answering = { task: "94", response: "r-0001", text: "yes" }
+    const text = render(snap, { width: 80, frame: 0, now: new Date(3_600_000), answering })
       .join("\n").replace(/\x1b\[[0-9;]*m/g, "")
     expect(text).toContain("📥 needs you (3)")
-    expect(text).toContain("#94 📁 demo · 1h")
+    expect(text).toContain("[a] ❓ #94 📁 demo · 1h")
+    expect(text).toContain("[b] 🔨 implementer 1 📁 demo ▲ blocked")
     expect(text).toContain("answer #94 › yes")
+    expect(text).toContain("response r-0001")
   })
 })
 

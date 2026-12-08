@@ -206,7 +206,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       yield* board.reply(root, text, { [label.from]: "owner", [label.answers]: id, [label.via]: "orchestrator" })
     })
 
-    const answer = Effect.fn("Talk.answer")(function*(id: TaskId, text: string) {
+    const answer = Effect.fn("Talk.answer")(function*(id: TaskId, text: string, response?: string) {
       yield* allowed("answer")
       yield* fits("answer", text, "answer: ")
       if (role === "owner") {
@@ -216,7 +216,8 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         const root = message.channel === mainChannel ? message : yield* board.thread(thread).pipe(Effect.map((t) => t.root))
         // Name the question answered, so it lets go that task and not the thread's oldest question.
         const named = askingIds(root.labels[label.asking]).includes(id) ? { [label.answers]: id } : {}
-        yield* board.reply(thread, text, named)
+        const tagged = response === undefined ? named : { ...named, [label.response]: response }
+        yield* board.reply(thread, text, tagged, response)
         return
       }
       const root = yield* board.task(id)

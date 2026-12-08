@@ -13,11 +13,9 @@ export const standingName = (role: "orchestrator" | "lead", project?: string): s
 /** The fixed block labels of HQ's other panes, opened by `up`. */
 export const mapName = "ab-map"
 export const runnerName = "ab-runner"
-/** The "needs you" block, floating over HQ. */
-export const attentionName = "ab-attention"
 
 /** The blocks that mark a session as HQ, whatever it is called now. */
-export const hqMarkers: ReadonlySet<string> = new Set([standingName("orchestrator"), mapName, runnerName, attentionName])
+export const hqMarkers: ReadonlySet<string> = new Set([standingName("orchestrator"), mapName, runnerName])
 
 /**
  * The label a session should have, from the blocks in it: HQ's, or a project's when it holds that

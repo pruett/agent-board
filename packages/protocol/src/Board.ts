@@ -155,8 +155,11 @@ export class Board extends Context.Service<Board, {
    * under it again gets the first message back; another caller gets `duplicate_id`.
    */
   post(channel: string, text: string, labels?: Labels, id?: string): Effect.Effect<Message, BoardError>
-  /** Reply in a thread, with labels on the reply if given. */
-  reply(thread: MessageId, text: string, labels?: Labels): Effect.Effect<Message, BoardError>
+  /**
+   * Reply in a thread, with labels on the reply if given. With `id`, an idempotency key, as for
+   * `post`: the same caller replying under it again gets the first reply back.
+   */
+  reply(thread: MessageId, text: string, labels?: Labels, id?: string): Effect.Effect<Message, BoardError>
   /** Replace a message's labels (the board's own, under `board.`, stay). */
   setLabels(message: MessageId, labels: Labels): Effect.Effect<void, BoardError>
   /** Set these labels on a message, keeping its others. */
@@ -293,7 +296,7 @@ const VbApi = HttpApi.make("vb").add(
       error: Refused,
     }),
     HttpApiEndpoint.post("reply", "/messages", {
-      payload: Schema.Struct({ re: Schema.String, text: Schema.String, labels: Labels }),
+      payload: Schema.Struct({ re: Schema.String, text: Schema.String, labels: Labels, id: Schema.optionalKey(Schema.String) }),
       success: ok(OneMessage),
       error: Refused,
     }),
@@ -679,8 +682,8 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     return toMessage(message)
   })
 
-  const reply = Effect.fn("Board.reply")(function*(thread: MessageId, text: string, labels?: Labels) {
-    const { message } = yield* call("reply", vb.messages.reply({ payload: { re: thread, text, labels: signed(labels) } }))
+  const reply = Effect.fn("Board.reply")(function*(thread: MessageId, text: string, labels?: Labels, id?: string) {
+    const { message } = yield* call("reply", vb.messages.reply({ payload: { re: thread, text, labels: signed(labels), ...(id ? { id } : {}) } }))
     return toMessage(message)
   })
 

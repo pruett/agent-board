@@ -129,15 +129,6 @@ const upRex = Effect.fn(function*(settings: Settings) {
     yield* Console.log(`runner: started (${block})`)
   }
 
-  // "Needs you": a floating layer over the orchestrator's half; it minimizes itself when nothing waits.
-  const attention = yield* run(hq.live(Rex.attentionName)).pipe(Effect.mapError(toRefused))
-  if (Option.isSome(attention)) yield* Console.log(`needs you: running (${attention.value})`)
-  else {
-    const block = yield* run(hq.float(orchestrator.value, [0.03, 0.04, 0.5, 0.55], Rex.attentionName, homedir(), [...self(), "attention"]))
-      .pipe(Effect.mapError(toRefused))
-    yield* Console.log(`needs you: started (${block})`)
-  }
-
   yield* run(hq.select).pipe(Effect.ignore)
   yield* Console.log(`HQ: Rex session "${Rex.hqLabel}"`)
 })
