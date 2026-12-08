@@ -298,6 +298,10 @@ describe("a token written as $NAME", () => {
       const short = await run(Effect.flip(readSettings(path)))
       expect(short.message).toContain("$AB_TEST_TOKEN")
       expect(short.message).not.toContain("short-secret")
+      // Another field's error does not blame the token.
+      process.env.AB_TEST_TOKEN = token
+      writeFileSync(path, encodeToml({ ...good, maxSessions: 0, token: "$AB_TEST_TOKEN" }))
+      expect((await run(Effect.flip(readSettings(path)))).message).not.toContain("$AB_TEST_TOKEN")
       delete process.env.AB_TEST_TOKEN
       expect((await run(Effect.flip(readSettings(path)))).message).toContain("token is $AB_TEST_TOKEN, which is not set")
     } finally {

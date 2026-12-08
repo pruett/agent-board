@@ -307,7 +307,9 @@ export const decodeSettings = (
   const decoded = Schema.decodeUnknownResult(Settings)(name === undefined ? raw : { ...(raw as object), token: env[name] })
   if (Result.isFailure(decoded)) {
     const issue = describeIssue(decoded.failure)
-    return Effect.fail(new Refused({ message: `settings file ${path}: ${name === undefined ? issue : `$${name}: ${issue}`}` }))
+    // Name the variable only when the token itself is wrong.
+    const about = name !== undefined && issue.includes(`["token"]`) ? `$${name}: ` : ""
+    return Effect.fail(new Refused({ message: `settings file ${path}: ${about}${issue}` }))
   }
   if (name !== undefined) tokenRefs.set(decoded.success, (raw as { token: string }).token)
   if (fromHost) hostNamed.add(decoded.success)
