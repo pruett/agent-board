@@ -200,7 +200,7 @@ export const runner = Command.make(
       binDir: sessionBinDir(),
       token,
       // op:// values: read here, once per process; sessions get the values and never run op.
-      resolveRef: (ref) => readOpRef(ref),
+      resolveRef: (ref) => readOpRef(ref, process.env, settings.opAccount),
       secretEnv: sessionSecretEnv(settings),
     }
     const hostName = Option.getOrElse(o.host, () => detectHost())
@@ -217,10 +217,10 @@ export const runner = Command.make(
     const agents = yield* loadAgents({ settings }).pipe(Effect.mapError((e) => new Refused({ message: e.reason })))
     // Read every op:// value now, while someone may be here to unlock 1Password; sessions reuse them.
     for (const ref of opReferences(agents)) {
-      const read = readOpRef(ref)
+      const read = readOpRef(ref, process.env, settings.opAccount)
       if (read._tag === "Failure") yield* Effect.logWarning("an agents env value could not be read; its sessions will fail", { reason: read.failure })
     }
-    const orchestratorEnv = (yield* sessionAgent(agents, "orchestrator", {}, { resolveRefs: true })).env
+    const orchestratorEnv = (yield* sessionAgent(agents, "orchestrator", {}, { resolveRefs: { account: settings.opAccount } })).env
     const fallbackKey = orchestratorEnv.TYPESAFE_API_KEY ?? process.env.TYPESAFE_API_KEY
     const typesafeKey = fallbackKey === undefined || fallbackKey === "" ? undefined : Redacted.make(fallbackKey)
     const classifier = typesafeKey === undefined ? undefined : jevClassifier({

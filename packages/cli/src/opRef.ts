@@ -7,6 +7,9 @@
  * runner resolves each reference once and hands sessions the values in their environment (the token
  * as `AGENT_BOARD_TOKEN`; an agents `env` value under its own name); inside a session a reference
  * the environment does not cover is a refusal naming it.
+ *
+ * When `op` is signed in to more than one account, the config file's `opAccount` (op's `--account`,
+ * e.g. `my.1password.com`) says which to read from.
  */
 import { Result } from "effect"
 import { isOpReference } from "@agent-board/runner"
@@ -26,6 +29,12 @@ export const inSession = (env: Readonly<Record<string, string | undefined>> = pr
 /** How long one `op read` may take; an unlock prompt nobody answers ends here. */
 const timeoutMs = 60_000
 
+/** The config file's `opAccount`, if it names one: which account `op` reads from. */
+export const opAccountOf = (raw: unknown): string | undefined => {
+  const account = typeof raw === "object" && raw !== null ? (raw as { opAccount?: unknown }).opAccount : undefined
+  return typeof account === "string" && account !== "" ? account : undefined
+}
+
 /** Values read this process, by reference: `op` runs once per reference per process. */
 const cache = new Map<string, string>()
 
@@ -38,6 +47,9 @@ export const cachedOpValue = (ref: string): string | undefined => cache.get(ref)
 /** What `op`'s error says went wrong, as a reason naming the reference; never quotes a value. */
 const classify = (ref: string, stderr: string, code: number | null): string => {
   const said = stderr.trim()
+  if (/multiple accounts/i.test(said)) {
+    return `op is signed in to more than one 1Password account, so ${ref} could not be read: set opAccount in config.toml (op's --account, e.g. my.1password.com)`
+  }
   if (/not (currently )?signed in|sign ?in|session (has )?expired|locked|unlock|authoriz|authenticat|no accounts? configured/i.test(said)) {
     return `1Password is signed out or locked, so ${ref} could not be read: unlock the 1Password app or run \`op signin\`, then try again`
   }
@@ -50,12 +62,13 @@ const classify = (ref: string, stderr: string, code: number | null): string => {
 }
 
 /**
- * Read an `op://` reference with `op read`, once per process. Inside a session it refuses without
- * running `op`. The error is a reason naming the reference.
+ * Read an `op://` reference with `op read` (from `account`, when given), once per process. Inside a
+ * session it refuses without running `op`. The error is a reason naming the reference.
  */
 export const readOpRef = (
   ref: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  account?: string,
 ): Result.Result<string, string> => {
   const known = cache.get(ref)
   if (known !== undefined) return Result.succeed(known)
@@ -68,7 +81,7 @@ export const readOpRef = (
   if (op === null) return Result.fail(`op (the 1Password CLI) is not installed or not on the PATH, so ${ref} could not be read`)
   let proc: ReturnType<typeof Bun.spawnSync>
   try {
-    proc = Bun.spawnSync([op, "read", "--no-newline", ref], {
+    proc = Bun.spawnSync([op, "read", "--no-newline", ...(account === undefined ? [] : ["--account", account]), ref], {
       env: Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined)),
       stdin: "ignore",
       stdout: "pipe",

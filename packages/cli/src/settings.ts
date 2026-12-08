@@ -17,7 +17,7 @@ import { BunServices } from "@effect/platform-bun"
 import { Console, Effect, FileSystem, Layer, Option, Path, Redacted, Result, Schema } from "effect"
 import { Role } from "@agent-board/protocol"
 import { Refused } from "./errors.ts"
-import { cachedOpValue, isOpReference, readOpRef, tokenEnvName } from "./opRef.ts"
+import { cachedOpValue, isOpReference, opAccountOf, readOpRef, tokenEnvName } from "./opRef.ts"
 import { type MachineId, machineId } from "./machineId.ts"
 import { encodeToml, parseToml, replaceTopLevel } from "./toml.ts"
 
@@ -84,10 +84,11 @@ export const tokenOpReference = (settings: Settings): string | undefined => {
 const readSecret = (
   ref: string,
   env: Readonly<Record<string, string | undefined>>,
+  account: string | undefined,
   fromEnv?: string,
 ): Result.Result<string, string> => {
   const given = fromEnv === undefined ? undefined : env[fromEnv]
-  return given !== undefined && given !== "" ? Result.succeed(given) : readOpRef(ref, env)
+  return given !== undefined && given !== "" ? Result.succeed(given) : readOpRef(ref, env, account)
 }
 
 /** Which host the runner starts sessions in. Never stored: see `detectHost`. */
@@ -136,6 +137,8 @@ export const Settings = Schema.Struct({
   machine: MachineName,
   /** The board's token, shared by every role; who speaks is the `ab.from` label. Never printed. */
   token: RedactedToken,
+  /** The 1Password account `op` reads `op://` values from (its `--account`), when it has more than one. */
+  opAccount: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1, { message: "must name an account, like my.1password.com" }))),
   /** The roles this machine's runner serves. (Older files call it `roles`, as a list.) */
   serve: Schema.Array(Role),
   /** How many sessions may run at once on this machine. */
@@ -353,7 +356,7 @@ export const decodeSettings = (
     return Effect.fail(new Refused({ message: `settings file ${path}: token is $${name}, which is not set in this environment` }))
   }
   // One written "op://…" is AGENT_BOARD_TOKEN when the runner set it for a session, else op read.
-  const op = isOpReference(written) ? readSecret(written, env, tokenEnvName) : undefined
+  const op = isOpReference(written) ? readSecret(written, env, opAccountOf(raw), tokenEnvName) : undefined
   if (op !== undefined && Result.isFailure(op)) {
     return Effect.fail(new Refused({ message: `settings file ${path}: token: ${op.failure}` }))
   }
@@ -446,7 +449,7 @@ export const decodeBoardConfig = (
   }
   const written = table.success.databaseUrl
   if (isOpReference(written)) {
-    const read = readOpRef(written, env)
+    const read = readOpRef(written, env, opAccountOf(raw))
     if (Result.isFailure(read)) return Effect.fail(new Refused({ message: `config file ${path}: [board] databaseUrl: ${read.failure}` }))
   }
   const name = referenced(written)

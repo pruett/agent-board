@@ -150,8 +150,9 @@ as `config.json.migrated`. The host is never stored: the runner and `up` start s
 agent-board itself runs (Rex inside Rex, Herdr inside Herdr, else Rex); `--host` or
 `AGENT_BOARD_HOST` picks another (`headless` for background `claude -p`). The `token` may be
 `"$NAME"` (or `"${NAME}"`), read from the environment, or a 1Password reference
-`"op://vault/item/field"`, read with `op read` once per process, so the file can live in a dotfiles
-repo; either is written back as written. Sessions never run `op` (an unlock prompt would hang them):
+`"op://vault/item/field"`, read with `op read` once per process (from the account `opAccount`
+names, such as `"my.1password.com"`, when op is signed in to more than one), so the file can live in a
+dotfiles repo; either is written back as written. Sessions never run `op` (an unlock prompt would hang them):
 the runner reads each reference once and hands sessions the values in their environment, the token
 as `AGENT_BOARD_TOKEN`, which a session's agent-board uses in place of the reference. A config file
 that is a symlink is written through to the file it points at.

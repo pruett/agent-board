@@ -36,10 +36,14 @@ const fakeOp = (() => {
 printf '%s\\n' "$*" >> '${log}'
 [ "$FAKE_OP" = signedout ] && { echo '[ERROR] 2026/12/08 10:00:00 You are not currently signed in. Please run \`op signin --help\` for instructions' >&2; exit 1; }
 [ "$1 $2" = "read --no-newline" ] || exit 2
-case "$3" in
+ref="$3"
+if [ "$3" = --account ]; then ref="$5"
+elif [ "$FAKE_OP" = multi ]; then echo '[ERROR] 2026/12/08 10:00:00 could not read secret: error initializing client: multiple accounts found. Use the --account flag or set the OP_ACCOUNT environment variable to select an account.' >&2; exit 1
+fi
+case "$ref" in
   '${TOKEN_REF}') printf '%s' '${TOKEN}' ;;
   '${KEY_REF}') printf '%s' '${KEY}' ;;
-  *) echo "[ERROR] 2026/12/08 10:00:00 could not read secret '$3': item 'Agent Board' does not have a field 'missing'" >&2; exit 1 ;;
+  *) echo "[ERROR] 2026/12/08 10:00:00 could not read secret '$ref': item 'Agent Board' does not have a field 'missing'" >&2; exit 1 ;;
 esac
 `,
   )
@@ -89,6 +93,17 @@ describe("op:// references", () => {
     )
     // A failure is not cached: the next read tries again.
     expect(Result.isSuccess(await decode({ ...good, token: TOKEN_REF }, { PATH: fakeOp.PATH }))).toBe(true)
+  })
+
+  test("with more than one account signed in, opAccount picks one; without it, an error saying to set it", async () => {
+    const env = { PATH: fakeOp.PATH, FAKE_OP: "multi" }
+    const without = await decode({ ...good, token: TOKEN_REF }, env)
+    expect(Result.isFailure(without) && without.failure.message).toBe(
+      `settings file /x/config.toml: token: op is signed in to more than one 1Password account, so ${TOKEN_REF} could not be read: set opAccount in config.toml (op's --account, e.g. my.1password.com)`,
+    )
+    const withAccount = await decode({ ...good, opAccount: "my.1password.com", token: TOKEN_REF }, env)
+    expect(Result.isSuccess(withAccount)).toBe(true)
+    expect(calls().at(-1)).toBe(`read --no-newline --account my.1password.com ${TOKEN_REF}`)
   })
 
   test("op not installed is an error naming the reference", async () => {

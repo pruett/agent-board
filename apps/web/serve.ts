@@ -67,7 +67,8 @@ const fromFile = Effect.gen(function*() {
   const name = ref === null ? undefined : (ref[1] ?? ref[2])!
   // One written "op://vault/item/field" is AGENT_BOARD_TOKEN when set, else read with `op read`.
   if (/^op:\/\/[^/]+\/[^/]+\/[^/]/.test(s.token)) {
-    const fromOp = env.AGENT_BOARD_TOKEN || (yield* opRead(s.token))
+    const account = (raw as { opAccount?: unknown }).opAccount
+    const fromOp = env.AGENT_BOARD_TOKEN || (yield* opRead(s.token, typeof account === "string" && account !== "" ? account : undefined))
     return { boardUrl: s.url, token: fromOp, machine, projects: projectsOf(s.projects) } satisfies Resolved
   }
   const token = name === undefined ? s.token : env[name]
@@ -79,11 +80,11 @@ const projectsOf = (projects: unknown): ReadonlyArray<string> =>
   Array.isArray(projects) ? projects.filter((p): p is string => typeof p === "string") : []
 
 /** A 1Password reference read with `op read`; the refusal names the reference, never a value. */
-const opRead = (ref: string) =>
+const opRead = (ref: string, account: string | undefined) =>
   Effect.gen(function*() {
     const op = Bun.which("op")
     if (op === null) return yield* refuse(`token is ${ref}, and op (the 1Password CLI) is not on the PATH`)
-    const proc = Bun.spawnSync([op, "read", "--no-newline", ref], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000 })
+    const proc = Bun.spawnSync([op, "read", "--no-newline", ...(account === undefined ? [] : ["--account", account]), ref], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000 })
     const value = proc.stdout.toString()
     if (proc.exitCode !== 0 || value === "") {
       return yield* refuse(`token is ${ref}, which op could not read (signed out, locked, or no such item or field)`)

@@ -118,17 +118,23 @@ export const loadMachineAgents = (env: Env = process.env): Effect.Effect<AgentsC
 
 /**
  * One role's session from the agents config and the board settings, as a refusal on failure. With
- * `resolveRefs`, `op://` values are read with `op` (once per process; see opRef.ts) and any that
- * cannot be are in `unresolved`; without, they are left out.
+ * `resolveRefs`, `op://` values are read with `op` from its account (once per process; see
+ * opRef.ts) and any that cannot be are in `unresolved`; without, they are left out.
  */
 export const sessionAgent = (
   agents: AgentsConfig,
   role: Role,
   boardSettings: Readonly<Record<string, string | undefined>> = {},
-  options: { readonly resolveRefs?: boolean } = {},
+  options: { readonly resolveRefs?: { readonly account?: string | undefined } } = {},
 ): Effect.Effect<SessionAgent, Refused> =>
   Effect.fromResult(
-    resolveAgent(agents, role, boardSettings, process.env, options.resolveRefs ? (ref) => readOpRef(ref) : undefined),
+    resolveAgent(
+      agents,
+      role,
+      boardSettings,
+      process.env,
+      options.resolveRefs === undefined ? undefined : (ref) => readOpRef(ref, process.env, options.resolveRefs?.account),
+    ),
   ).pipe(
     Effect.mapError((e) => new Refused({ message: `agents file: ${e.reason}` })),
   )

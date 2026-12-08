@@ -62,7 +62,7 @@ const orchestratorSpec = Effect.fn(function*(settings: Settings) {
     )
   )
   const agents = yield* loadMachineAgents()
-  const agent = yield* sessionAgent(agents, "orchestrator", resolved.settings, { resolveRefs: true })
+  const agent = yield* sessionAgent(agents, "orchestrator", resolved.settings, { resolveRefs: { account: settings.opAccount } })
   if (agent.unresolved.length > 0) return yield* new Refused({ message: `the orchestrator's env: ${agent.unresolved.join("; ")}` })
   const texts = yield* agentTexts(agents)
   const cwd = `${defaultRoot.replace(/\/+$/, "")}/orchestrator`
