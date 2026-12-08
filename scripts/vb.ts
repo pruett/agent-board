@@ -1,24 +1,10 @@
 /**
  * `bun run vb …`: Board's own CLI, pointed at our board from any folder or machine.
- * Settings come from the environment or `.env` (see ./env.ts). Ours on top of Board's:
- *   --board <name>        run the command on that board (else AGENT_BOARD, else the default `board`)
- *   boards new|list       make and list boards (./boards.ts); Board's `vb` has no `boards`
+ * Settings come from the environment or `.env` (see ./env.ts). Ours on top of Board's: a claim
+ * store per token, and AGENT_LABELS on what an agent creates.
  */
 import { join } from "node:path"
-import { takeBoardFlag } from "./board-flag.ts"
-import { boards, boardsUsage } from "./boards.ts"
-import { repoRoot, useBoard } from "./env.ts"
-
-// --board <name> or --board=<name>, anywhere: ours, so Board's CLI never sees it.
-const flag = takeBoardFlag(process.argv)
-if ("error" in flag) { console.error(flag.error + ": " + boardsUsage); process.exit(1) }
-if (flag.board) useBoard(flag.board)
-process.argv = flag.argv
-
-if (process.argv[2] === "boards") {
-  await boards(process.argv.slice(3))
-  process.exit(0)
-}
+import { repoRoot } from "./env.ts"
 
 // Each token gets its own claim store: the CLI keeps claims under XDG_CONFIG_HOME/board/claims,
 // keyed by board, task and profile only, so two tokens sharing it would mix their claims.

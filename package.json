@@ -5,7 +5,6 @@
   "workspaces": [
     "packages/*",
     "adapters/*",
-    "worker",
     "apps/*"
   ],
   "scripts": {
@@ -16,22 +15,13 @@
     "build:cli": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig packages/cli/src/main.ts --outfile dist/agent-board"
   },
   "devDependencies": {
-    "@board/internals": "workspace:*",
-    "@board/sql": "workspace:*",
-    "@board/sql-do": "workspace:*",
-    "@board/sql-node": "workspace:*",
-    "@cloudflare/workers-types": "^5.20261123.1",
     "@types/bun": "^1.4.5",
     "@types/node": "^24",
     "experimental-a2": "0.24.0",
     "typescript": "^5.9.0",
-    "wrangler": "^4.166.0",
     "@board/auth-token": "workspace:*",
-    "@agent-board/worker": "workspace:*",
-    "@board/blob-r2": "workspace:*",
     "@board/blob-fs": "workspace:*",
     "@agent-board/board-server": "workspace:*",
-    "@board/scheduler-alarm": "workspace:*",
     "@agent-board/protocol": "workspace:*",
     "@agent-board/runner": "workspace:*",
     "@agent-board/host-headless": "workspace:*",

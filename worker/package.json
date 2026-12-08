@@ -1,5 +1,0 @@
-{ "name": "@agent-board/worker", "private": true, "type": "module",
-  "scripts": { "dev": "wrangler dev --local --port 8788 --var BOARD_PUBLIC_URL:http://localhost:8788/api/board", "deploy": "wrangler deploy" },
-  "dependencies": { "@vercel/board": "0.68.0", "effect": "4.1.5",
-    "@board/internals": "workspace:*", "@board/sql": "workspace:*", "@board/sql-do": "workspace:*",
-    "@board/auth-token": "workspace:*", "@board/blob-r2": "workspace:*", "@board/scheduler-alarm": "workspace:*" } }

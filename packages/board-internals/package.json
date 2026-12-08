@@ -1,8 +1,0 @@
-{
-  "name": "@board/internals",
-  "private": true,
-  "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "dependencies": { "@vercel/board": "0.68.0" },
-  "devDependencies": { "experimental-a2": "0.24.0" }
-}

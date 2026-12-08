@@ -9,7 +9,7 @@ let serial = 0
 
 const loadEnv = async (contents: string, initial: Record<string, string> = {}) => {
   const parsed = parseEnv(contents)
-  const keys = [...new Set([...Object.keys(parsed), "BOARD_HOST", "BOARD_URL", "AGENT_BOARD"])]
+  const keys = [...new Set([...Object.keys(parsed), "BOARD_HOST", "BOARD_URL"])]
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]))
   const directory = mkdtempSync(join(tmpdir(), "scripts-env-compat-"))
   const fixture = join(directory, ".env")
