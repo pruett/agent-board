@@ -4,8 +4,8 @@
  * One database is one board. Timers (scheduled posts, lease expiry) run in this process, so a
  * restart drops what is pending; a claim past its `until` is still claimable.
  *
- * `agent-board board serve` runs it. The token settings come from the environment, as for the
- * worker: `BOARD_TOKEN`, `BOARD_OWNER_ID`, `BOARD_OWNER_HANDLE`, and `BOARD_TOKENS` for agents.
+ * `agent-board board serve` runs it. The token settings come from the environment:
+ * `BOARD_TOKEN`, `BOARD_OWNER_ID`, `BOARD_OWNER_HANDLE`, and `BOARD_TOKENS` for agents.
  */
 import { board } from "@vercel/board"
 import { postgres } from "@vercel/board/backend-postgres"

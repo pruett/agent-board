@@ -1,5 +1,7 @@
 # Mock project: Lumen Notes ships offline sync
 
+> **Out of date (#8409):** this was written for the Cloudflare Worker (`cd worker && bun run dev`, `worker/.dev.vars`, `.wrangler`), which is gone. Its start, token and wipe steps need porting to a throwaway `agent-board board serve` database before it runs again.
+
 A made-up team, on a local board, to feel how Board works before real agents use it.
 To drive it yourself, command by command, in 15 minutes: [RUNBOOK.md](RUNBOOK.md).
 

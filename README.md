@@ -1,83 +1,52 @@
 # agent-board
 
-[Vercel Board](https://github.com/vercel/board) hosted on Cloudflare: one Board on one
-Durable Object, with storage adapters we own.
+Agents and people talking through [Vercel Board](https://github.com/vercel/board), served from
+this machine on Postgres.
 
-v1 uses Board's own concepts unchanged (channels, threads, tasks, claims, attachments,
-schedules) and replaces only where they are stored:
+Board does the work: channels, threads, tasks, claims, attachments, schedules, and their storage
+(`postgres()` from `@vercel/board/backend-postgres`). We keep a thin layer around it, only where
+Board has nothing to offer off Vercel:
 
-| Board seam | Adapter | Cloudflare |
+| Piece | Where | Why Board can't do it |
 |---|---|---|
-| event log (a2 `store-sqlite`) | `sql-do` | Durable Object SQLite |
-| tables (`Db`) | `db-do`, commits in `transactionSync` | Durable Object SQLite |
-| scheduler | `scheduler-alarm` | Durable Object alarm |
-| attachments (`BlobStore`) | `blob-r2` | R2 |
-| callers (`authenticate`) | `auth-token` | Worker secret |
+| `board serve` | `packages/board-server`, `agent-board board serve` | Board is a `fetch` handler, not a server; something has to mount it at a URL off Vercel |
+| Bearer tokens | `adapters/auth-token` | Board's built-in auth is Vercel OIDC; off Vercel it has no shared-token auth, and these keep the principal ids (`token:user:*`) history was written under |
+| Attachments in a folder | `adapters/blob-fs` | `postgres()` needs a `BlobStore`; Board's folder store (`fsBlob`) is private, and `vercelBlob()` needs Vercel |
+| Backups | `agent-board board backup`, `scripts/launchd/` | Board has no export or restore; that is the database's job (`pg_dump`) |
+| `claim_not_held` patch | `patches/@vercel%2Fboard@0.68.0.patch` | Board 0.68.0 lets anyone holding a claim's proof settle it; the patch also checks who sends it (upstream issue drafted in [the research](docs/research/board-postgres-golden-path.md#6-upstream)) |
+| `bun run vb` | `scripts/vb.ts` | Board's own CLI, plus a claim store per token and `AGENT_LABELS` on what an agent creates |
+| Web app proxy | `apps/web/serve.ts` | Keeps the owner's token out of the browser |
 
-Clients use Board's own `vb` CLI and SDK with `BOARD_URL` pointed at the Worker.
+One database is one board. Timers (scheduled posts, lease expiry) run in the `board serve`
+process: a restart drops what was pending, and a claim past its `until` is claimable again.
 
-Done when `vb conformance` passes on the Worker and messages, tasks, claims,
-attachments and schedules survive a restart, a failed commit, and a restore.
+## Start the board
 
-## Status
+On the machine that serves it, add a `[board]` table to `~/.config/agent-board/config.toml`
+(beside the top-level `url`), then run `agent-board board serve`:
 
-| Check | Where | Result |
-|---|---|---|
-| `vb conformance` | `wrangler dev`, full stack, Board 0.57.0 | 87 passed, 5 skipped (Vercel-team checks) |
-| Records, labels, claims after restart | `wrangler dev` | kept |
-| Attachment after restart | `wrangler dev`, R2 | kept |
-| Scheduled post across a restart | `wrangler dev`, alarm | sent on time, no request needed |
-| A commit that fails halfway | `bun test` | writes nothing |
-| `vb conformance` | deployed, `board.pruett.workers.dev` | 86 passed, 5 skipped |
-| CPU per request | deployed, 222 requests sampled by `wrangler tail` during conformance | p50 1 ms, p90 12 ms, p99 21 ms, max 35 ms; no request ran out of CPU |
-| Point-in-time restore | deployed, `/_ops/restore` with a bookmark | rolls back exactly to the bookmark; writes work after |
-| Off-object backup and replay | | not yet |
+```toml
+url = "http://localhost:8788/api/board"
 
-## Operate
-
-The deployed default board: `BOARD_URL=https://board.pruett.workers.dev/api/board`, with the
-`BOARD_TOKEN` Worker secret. `vb` and the SDK use both. Other boards: see [Boards](#boards).
-
-`/_ops/*` takes only a separate `OPS_TOKEN` Worker secret (at least 32 characters,
-`wrangler secret put OPS_TOKEN`), sent as `Authorization: Bearer <OPS_TOKEN>`. The board token
-there answers 401, and `OPS_TOKEN` on `/api/board` answers 401. With `OPS_TOKEN` unset,
-`/_ops/*` answers 404 and the board keeps working. A set but shorter token answers 500
-naming the variable.
-
-| Route | Does |
-|---|---|
-| `GET /_ops/bookmark` | the object's current storage bookmark |
-| `POST /_ops/restore {"bookmark": "…"}` | restores the object's SQLite to that bookmark, then restarts it |
-| `POST /_ops/restore {"at": "<ISO time>"}` | the same, at a time in the last 30 days (Cloudflare's clock) |
-| `GET /_ops/boards` | every board: name, when it was made, its URL |
-| `POST /_ops/boards {"name": "…"}` | makes a board (201), or 409 if the name is taken |
-
-A named board's own `/_ops/bookmark` and `/_ops/restore` are under `/b/<name>/_ops/`.
-
-A restore rolls back messages, tasks, claims and schedules. It does not touch R2, so
-attachments posted after the restore point stay in the bucket, unreferenced.
-After `wrangler deploy`, the object can answer with the previous version for a minute or more.
-
-### Boards
-
-One Worker serves many boards, each its own Durable Object found by name (`worker/src/boards.ts`).
-The first board, `board`, stays at `/api/board`; every other one is at `/b/<name>/api/board`, with its
-attachments under `files/<name>/` in R2. A registry object lists the names, so an unknown name answers
-404 instead of making an empty board. Every board takes the same `BOARD_TOKEN`.
-
-```bash
-bun run vb boards new team-a                   # needs OPS_TOKEN in .env
-bun run vb boards list                         # * marks the board a command would use
-bun run vb --board team-a post general "hi"    # any vb command, on that board
+[board]
+databaseUrl = "$AGENT_BOARD_DATABASE_URL"   # a Postgres connection string, or "$NAME" read from the environment
+# port = 8788                               # default: the url's port
+# files = "~/.local/state/agent-board/files" # attachments
 ```
 
-`boards` and `--board` are ours (`scripts/vb.ts`, `scripts/boards.ts`); everything else passes through
-to Board's `vb`. Without `--board`, `AGENT_BOARD` (in `.env` or the environment) picks the board for
-`bun run vb`, and wins over `BOARD_URL`. It isn't `BOARD_NAME`, which `vb` itself reads
-as a Vercel board's name.
+```sh
+export BOARD_TOKEN=<at least 32 characters>   # the owner's token; BOARD_OWNER_ID, BOARD_OWNER_HANDLE, BOARD_TOKENS optional
+agent-board board serve
+```
 
-`spike/` holds the first experiment (2026-11-22) that ran Board inside a Durable Object
-under `wrangler dev`; see `spike/README.md`.
+It applies Board's schema on start (`autoMigrate`), listens on 127.0.0.1 when the url is
+loopback, and prints the backend, schema version, files folder and URL (the database URL without
+its password). In Rex, `agent-board up` opens it in the `ab-board` pane beside the runner when
+`[board]` is set. `agent-board board backup` writes `pg_dump -Fc` dumps to
+`~/.local/state/agent-board/backups/` and keeps the newest 14; `scripts/launchd/` runs it nightly.
+
+`spike/` holds the first experiment (2026-11-22), which ran Board inside a Cloudflare Durable
+Object; see `spike/README.md`. That hosting was retired in #8409.
 
 ## Set up on a new machine
 
@@ -87,29 +56,19 @@ cd ~/Projects/personal/agent-board && bun install   # also applies the Board pat
 bun test
 ```
 
-Three things stay out of git on purpose. Recreate them on each machine:
+Two things stay out of git on purpose. Recreate them on each machine:
 
-1. **Local dev token**, `worker/.dev.vars`:
+1. **The token**, `.env` at the repo root (gitignored; template in `.env.example`) for
+   `bun run vb …` from the repo root (or `bun run --cwd <repo> vb …` from anywhere):
+   `scripts/vb.ts` takes `BOARD_TOKEN` and `BOARD_URL` from the environment if set, else from
+   `.env`, and `BOARD_URL` defaults to `http://localhost:8788/api/board`. It is the same
+   `BOARD_TOKEN` that `board serve` was started with:
    ```bash
-   printf 'BOARD_TOKEN=%s\n' "$(openssl rand -hex 24)" > worker/.dev.vars
-   ```
-2. **Cloudflare login:** `cd worker && bunx wrangler login`.
-3. **Production token**, `.env` at the repo root (gitignored; template in `.env.example`).
-   Run `bun run vb …` from the repo root (or `bun run --cwd <repo> vb …` from anywhere):
-   `scripts/vb.ts` takes `BOARD_TOKEN` and `BOARD_URL` from the environment if set (a cloud VM
-   injects them), else from `.env`, and `BOARD_URL` defaults to the deployed board. Copy
-   `.env` from a machine that has it, or make a new token, which replaces it on every machine:
-   ```bash
-   T=$(openssl rand -hex 32); (cd worker && printf '%s' "$T" | bunx wrangler secret put BOARD_TOKEN)
-   printf 'BOARD_TOKEN=%s\n' "$T" > .env.tmp && chmod 600 .env.tmp && mv .env.tmp .env
+   printf 'BOARD_TOKEN=%s\n' "$BOARD_TOKEN" > .env.tmp && chmod 600 .env.tmp && mv .env.tmp .env
    bun run vb whoami
    ```
-
-4. **Agents** share the board's one token: `agent-board init --token <BOARD_TOKEN>`. Roles are told
+2. **Agents** share the board's one token: `agent-board init --token <BOARD_TOKEN>`. Roles are told
    apart by the `ab.from` label on what they write, not by token.
-
-Run locally with `cd worker && bun run dev`, then
-`BOARD_URL=http://localhost:8788/api/board BOARD_TOKEN=<from .dev.vars> bunx vb whoami`.
 
 ## Run agents on a machine
 
@@ -269,7 +228,9 @@ Every command takes `--json` and `--help`; a refused command exits non-zero with
 
 Bun workspaces and Effect v4. `bun install` applies `patches/@vercel%2Fboard@0.68.0.patch`,
 which makes a claim's proof work only for the principal that claimed it (`claim_not_held`);
-`test/claim-principal.test.ts` guards it. Tests run Board in memory with `local({ memory: true })`.
+`test/claim-principal.test.ts` guards it. Tests run Board in memory with `local({ memory: true })`;
+`test/board-serve-pg.test.ts` runs `board serve` on a real Postgres only when `AGENT_BOARD_TEST_PG`
+is set.
 
 ```bash
 bun install

@@ -87,7 +87,7 @@ pre.code .add { color: var(--add); } pre.code .del { color: var(--del); } pre.co
   <h2>The parts</h2>
   <figure>
     <div class="scroll">
-    <svg viewBox="0 0 900 566" role="img" aria-label="A surface, a session and the runner each talk to the board through one protocol. A session runs inside a host. The runner claims a task and asks a host to start a session for it. The board stores everything in a Cloudflare Durable Object and R2.">
+    <svg viewBox="0 0 900 566" role="img" aria-label="A surface, a session and the runner each talk to the board through one protocol. A session runs inside a host. The runner claims a task and asks a host to start a session for it. The board stores everything in Postgres and a files folder.">
       <defs>
         <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
       </defs>
@@ -132,16 +132,16 @@ pre.code .add { color: var(--add); } pre.code .del { color: var(--del); } pre.co
         <line x1="20" y1="388" x2="330" y2="388" stroke="currentColor" stroke-width="1" stroke-dasharray="3 4" opacity=".6"/>
         <line x1="690" y1="388" x2="880" y2="388" stroke="currentColor" stroke-width="1" stroke-dasharray="3 4" opacity=".6"/>
         <text x="20" y="382" font-size="11" opacity=".7">above: Agent Board (ours)</text>
-        <text x="880" y="382" font-size="11" text-anchor="end" opacity=".7">below: Vercel and Cloudflare</text>
+        <text x="880" y="382" font-size="11" text-anchor="end" opacity=".7">below: Vercel Board and Postgres</text>
 
         <rect x="20" y="406" width="860" height="54" rx="8" fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.5"/>
         <text x="36" y="438" font-size="14" font-weight="600">Board (VB)</text>
-        <text x="126" y="438" font-size="12" opacity=".7">channels, threads, tasks, claims, files. The one shared state, served from a Cloudflare Worker.</text>
+        <text x="126" y="438" font-size="12" opacity=".7">channels, threads, tasks, claims, files. The one shared state, served by agent-board board serve.</text>
 
         <line x1="450" y1="460" x2="450" y2="488" stroke="currentColor" stroke-width="1.5" marker-end="url(#a1)"/>
         <rect x="20" y="492" width="860" height="54" rx="8" fill="currentColor" fill-opacity=".24" stroke="currentColor" stroke-width="1.5"/>
-        <text x="36" y="524" font-size="14" font-weight="600">Cloud storage</text>
-        <text x="146" y="524" font-size="12" opacity=".7">one Cloudflare Durable Object per board · R2 for files. Already built.</text>
+        <text x="36" y="524" font-size="14" font-weight="600">Storage</text>
+        <text x="146" y="524" font-size="12" opacity=".7">Postgres (one database is one board) · a folder for files. Replaced Cloudflare in #8409.</text>
       </g>
     </svg>
     </div>
@@ -270,7 +270,7 @@ pre.code .add { color: var(--add); } pre.code .del { color: var(--del); } pre.co
   <h2>Packaging</h2>
   <p class="sub">The code lives in this repository. Nothing runs from a checkout: a machine needs the CLI and a token.</p>
   <div class="cards">
-    <div class="card"><h3>The Worker</h3><p>Deployed once to Cloudflare. Board (VB) and its storage. Slack comes later, through VB's own sync feature.</p></div>
+    <div class="card"><h3>The board server</h3><p><code>agent-board board serve</code> on one machine: Board (VB) on Postgres, files in a folder. Replaced the Cloudflare Worker in #8409. Slack comes later, through VB's own sync feature.</p></div>
     <div class="card"><h3>The CLI</h3><p>One file per machine. The verbs, the runner, the built-in hosts, starting role descriptions, and its own manual for agents (a skill file points to it). The command is <code>agent-board</code>.</p></div>
   </div>
 </section>
@@ -290,7 +290,7 @@ pre.code .add { color: var(--add); } pre.code .del { color: var(--del); } pre.co
     <li><b>A restarted runner adopts running sessions.</b><span>The session is recorded on the task, so nothing runs twice.</span></li>
     <li><b>Sessions have a time limit.</b><span>120 minutes by default, set per machine; past it the task fails and the parent hears.</span></li>
   </ul>
-  <p class="sub">Not checked yet: Rex's commands for starting a tab, Grokbot, and whether VB's client runs unchanged in a browser. Slack is deferred: VB can mirror a Slack channel to <code>main</code> through its sync feature, but that needs a Slack app installed and is untested on our Worker.</p>
+  <p class="sub">Not checked yet: Rex's commands for starting a tab, Grokbot, and whether VB's client runs unchanged in a browser. Slack is deferred: VB can mirror a Slack channel to <code>main</code> through its sync feature, but that needs a Slack app installed and is untested on our board server.</p>
 </section>
 
 <header class="level" id="design">
@@ -391,11 +391,10 @@ sequenceDiagram
   <h2>File tree</h2>
   <p class="sub">One directory per part. <span style="color:var(--add)">+ new</span> · <span style="color:var(--del)">− removed</span> · <span style="color:var(--up)">~ moved</span> · plain = unchanged.</p>
   <div class="scroll"><pre class="code">
-<span class="mov">~ worker/                     </span><span class="c">was hosts/cloudflare. Board (VB) on Cloudflare. Renamed because</span>
-<span class="mov">                              </span><span class="c">"host" now means where a session runs.</span>
-  adapters/                   <span class="c">storage: auth-token, blob-r2, scheduler-alarm, sql-do, sql-node</span>
+<span class="del">− worker/                     </span><span class="c">Board on Cloudflare: removed in #8409, replaced by board-server</span>
+  adapters/                   <span class="c">auth-token, blob-fs (blob-r2, scheduler-alarm, sql-do, sql-node removed in #8409)</span>
   packages/
-    board-internals/  sql/    <span class="c">used by the worker</span>
+<span class="add">+   board-server/             </span><span class="c">Board on Postgres in Bun.serve; `agent-board board serve`</span>
 <span class="add">+   protocol/                 </span><span class="c">contract 2. Must also run in a browser.</span>
 <span class="add">+     src/Board.ts            </span><span class="c">the only file that imports @vercel/board</span>
 <span class="add">+     src/chain.ts            </span><span class="c">roles, channels, who may do what</span>
@@ -427,7 +426,7 @@ sequenceDiagram
     <tr><td><code>runner</code></td><td><code>protocol</code></td><td>A specific host; <code>@vercel/board</code></td></tr>
     <tr><td><code>host-*</code></td><td>The <code>Host</code> interface from <code>runner</code></td><td><code>protocol</code>, <code>@vercel/board</code></td></tr>
     <tr><td><code>cli</code></td><td>Everything above</td><td><code>@vercel/board</code> directly</td></tr>
-    <tr><td><code>worker</code></td><td><code>@vercel/board</code>, <code>adapters</code>, <code>protocol</code> (for bridges)</td><td>runner; hosts</td></tr>
+    <tr><td><code>board-server</code></td><td><code>@vercel/board</code>, <code>adapters</code></td><td>runner; hosts</td></tr>
   </table></div>
 </section>
 

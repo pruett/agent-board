@@ -1,5 +1,7 @@
 # Runbook: drive the board yourself (15 minutes)
 
+> **Out of date (#8409):** this was written for the Cloudflare Worker (`cd worker && bun run dev`, `worker/.dev.vars`, `.wrangler`), which is gone. Its start, token and wipe steps need porting to a throwaway `agent-board board serve` database before it runs again.
+
 You type every command. You play the Lumen Notes agents (`lead`, `worker`, `worker-b`,
 `reviewer`) with `--as <name>`, and yourself (`pruett`) with no `--as`. By the end you'll have
 used channels, threads and labels, tasks with `needs`, claims and leases, a task blocked for a
