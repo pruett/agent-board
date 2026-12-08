@@ -10,7 +10,7 @@ Read-only: nothing was run against :8788, the deployed board, Vercel or a databa
 - **One catch: the patch is not fully fixed upstream.** In 0.68.0, `fenced()` still checks only the claim proof, not who sends it. That is our `claim_not_held` patch hunk, guarded by `test/claim-principal.test.ts`. Dropping the patch reopens that hole. The other two hunks are no longer needed.
 - **Timers are less durable.** In-process timers are lost on restart (docs say so). Today's DO alarms survive restarts.
 - **Tests:** `local({ memory: true })` replaces board-internals in test support. A brew Postgres on a spare port covers `postgres()` itself.
-- **History can likely be copied with ids intact,** by copying the a2 event log row for row. Both versions use the same `experimental-a2@0.24.0` log, and message ids are log indexes. The Board API cannot do it: it would assign new ids. This is untested.
+- **History copies with ids intact (dry run, §5).** Copying `a2_events` row for row into a fresh 0.68.0 Postgres works: all 506 messages, 163 threads and 26 channels read back the same, under the same ids. Both versions use the same `experimental-a2@0.24.0` log, and message ids are log indexes. The Board API cannot do it: it would assign new ids. Do not copy `a2_cursors`. Lease timers are not re-armed.
 
 ## 1. The golden path
 
@@ -88,7 +88,40 @@ postgres({
   - Whether pending schedules and leases re-arm from the log on first start.
   - Our `board_scheduler` table is not Board's and would be dropped.
   - Whether 0.68.0's projection reads 0.57.0 events unchanged.
-  - None of this was run. A dry run against a copy of the 46 MB file and a throwaway Postgres would settle all of these.
+  - None of this was run. A dry run against a copy of the 46 MB file and a throwaway Postgres would settle all of these. §5 settles them.
+
+## 5. Dry run
+
+**It works.** Run 2026-12-08 on mac-1 (19:40–20:00Z, about 20 minutes including setup). Inputs: a `.backup` of the live DO SQLite, brew Postgres 17.12 on :55432, and `@vercel/board@0.68.0` + `pg@8.23.1` in a scratch project, served by Bun 1.4.5 on :8799. Nothing touched :8788 or the deployed board. The scripts are kept in [`board-postgres-dry-run/`](board-postgres-dry-run/): `copy.ts`, `serve.ts`, `compare.ts`. Run them from a scratch project that has 0.68.0 installed; this repo pins 0.57.0.
+
+**What the copy held.** 40 MB, `integrity_check` ok. `a2_events` had 15,736 rows in two sessions: `board\x1fboard` (8,648 events, of which 506 are `message.posted`, ids 3–8645) and `board-leases\x1fleases` (7,088 `lease.due`). `a2_clears` was empty. Also present: `a2_cursors` (275 rows), `a2_lane_events` (15,729), `a2_snapshots` (2), and our own `board_scheduler` (79 pending `lease.due` appends). There were no schedule events and no attachments: no `board_messages` row has one.
+
+### What worked
+
+- **Session names match.** An empty 0.68.0 Postgres board writes `board\x1fboard`, byte for byte the 0.57.0 name (checked by posting to a probe database). The copied rows need no renaming.
+- **Ids and content.** `compare.ts` reads every thread over HTTP and checks each of the 506 messages against the snapshot's own `board_messages.data`, which is what 0.57.0 served. Checked fields: `channel`, `text`, `re`, `deleted`, `createdAt`, `editedAt`, `noSync`, `by`, `labels`, `reactions`, and task `state`/`owner`/`by`/`for`/`needs`/`epoch`/`claim`/`blocked`/`result`/`reason`. **0 differences**, once key order and number-vs-string ids are normalized: 0.57.0 kept `needs: [15]`, the API answers `["15"]`. The one other difference is expected: the old table keeps each claim's token hash, and the API never shows it. Spot checks: #94, #1139, #8409, #8449, #8628, #3, #8469 and #8645 resolve, with the same channel, author and text.
+- **Counts.** Per-channel message counts from `GET /channels` equal the snapshot's for all 26 channels.
+- **Open tasks.** All 11 open tasks keep their state: 7 `waiting`, #8409 `blocked`, and #8587/#8628/#8637 `claimed` with the same actor and `until`. The rebuilt Postgres projection holds the same claim token hashes, which is what `renew`/`complete` check. The live claims' secrets were not used.
+- **Actors.** `GET /actors` lists the same 6 `token:user:pruett[+role]` principals, so keeping auth-token keeps authorship.
+- **New writes continue the sequence.** After the copy, a reply to #8409 got id 8649 and a new task 8650. `GET /events?after=8640` answers indexes 8641… unchanged, so a client's saved feed cursor stays valid.
+- **Speed.** The copy took 190 ms (one transaction, 500-row inserts). The **first read took 16–17 s**: Board rebuilt `board_messages` from all 8,648 events. Later reads are instant.
+
+### What didn't
+
+- **Copying `a2_cursors` breaks the board.** Postgres's `a2_cursors` has an `epoch` column that SQLite lacks. Copied with `epoch = 0`, the `board-tables` log cursor says 8648, so Board thinks the projection is current, `board_messages` stays empty, and `GET /messages/3` answers 404 `message_not_found`. Without the copy, Board makes a fresh cursor (epoch 1) and rebuilds. **Copy `a2_events` and `a2_clears` only.** Copying `a2_snapshots` as well is harmless (that variant matched just as well) but gains nothing; `a2_lane_events` only feed cursors, so they go with them.
+- **Lease timers are not re-armed.** With the in-process scheduler, `rearm()` re-arms pending scheduled *messages* on start (`dist/local-Dgn7vVY_.mjs:3687`), but nothing re-arms lease timers (`arm()`, `:3950`). The comment there: "a claim still checks the clock, so a lease that ran out is claimable". Observed: the three live claims ran out at 19:55:4x–19:55:53Z. At 20:00:45Z all three still showed `claimed` with the old `until`, and no `task.expired` was written. A claim of #8587 by another principal then succeeded at epoch 2. Our 79 `board_scheduler` rows are dropped with the table. That's fine as long as the runner treats `claim.until` in the past as expired, not only a `task.expired` event.
+- **Nothing in 0.57.0's log was unreadable to 0.68.0.** Every event type present (`message.posted`, `labels.changed`, `reaction.added`, `actor.seen`, `channel.created`, the 13 `task.*` types, `lease.due`) folded without errors or warnings in the server log.
+
+### Cutover copy steps
+
+1. Stop the old board (`start-board.sh`'s wrangler on :8788), so the log stops moving. Then `sqlite3 -readonly <…/board-BoardDO/<hash>.sqlite> ".backup board.sqlite"` and `sqlite3 board.sqlite "pragma integrity_check"`.
+2. Create the database and apply `node_modules/@vercel/board/sql/postgres/schema.sql` with `psql -v ON_ERROR_STOP=1 -f`. Use the same Board version that will serve it.
+3. `bun --no-env-file copy.ts board.sqlite <connectionString>`: `a2_events` and `a2_clears` only, no flags. Leave every `board_*` table empty.
+4. Start `board serve` with `autoMigrate: false` and the same auth-token config. Make one read (`GET /messages/<newest id>`) to pay the ~17 s rebuild before agents connect.
+5. `bun --no-env-file compare.ts board.sqlite <url>`: expect 506+ messages, `fieldDiffs` only `task.claim` (the token hash), and no `countDiffs`.
+6. Agents holding claims at the cutover keep them (same hashes). A lapsed one becomes claimable when someone claims it.
+
+Not settled: attachments (none exist, so the blob copy was not exercised), and whether Board's file keys from R2 carry over unchanged.
 
 ## Owner decisions that remain
 
