@@ -29,7 +29,8 @@
     "@agent-board/host-rex": "workspace:*",
     "@agent-board/cli": "workspace:*",
     "@agent-board/ui-app": "workspace:*",
-    "@agent-board/ui-runtime": "workspace:*"
+    "@agent-board/ui-runtime": "workspace:*",
+    "@agent-board/bot-tokens": "workspace:*"
   },
   "dependencies": {
     "@vercel/board": "0.68.0",

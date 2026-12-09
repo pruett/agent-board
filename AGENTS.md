@@ -10,6 +10,7 @@ The board is Vercel Board on Postgres, served by `agent-board board serve` (READ
 | `packages/runner` | The claim loop and the `Host` interface |
 | `packages/host-headless`, `host-herdr`, `host-rex` | Where a session runs |
 | `packages/cli` | The `agent-board` command, including `board serve` and `board backup` |
+| `packages/bot-tokens` | Per-bot tokens for the gateway: hashed records in the board's Postgres, `agent-board token`, bearer → `Caller` |
 | `packages/board-server` | Board + `postgres()` + auth-token + blob-fs in `Bun.serve`; loaded only by `board serve` |
 | `packages/ui-app`, `ui-runtime`, `apps/web` | The web app; `apps/web/serve.ts` proxies to the board with the owner's token |
 | `apps/macos` | The macOS app |
