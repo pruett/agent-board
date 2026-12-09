@@ -25,11 +25,16 @@ export class Talk extends Context.Service<Talk, {
   request(text: string): Effect.Effect<TaskRef, ProtocolError>
   /** Orchestrator or lead: a task one level down, from my current task. */
   assign(input: Assignment): Effect.Effect<TaskRef, ProtocolError>
-  /** Any agent: a question for my parent; my current task waits until it is answered. */
-  ask(question: string): Effect.Effect<TaskRef, ProtocolError>
+  /**
+   * Any agent: a question for my parent; my current task waits until it is answered. `ownerCall`:
+   * only the owner can answer it (`ab.owner-call`), so an agent's answer must name the owner's reply.
+   */
+  ask(question: string, options?: { readonly ownerCall?: boolean }): Effect.Effect<TaskRef, ProtocolError>
   /**
    * Whoever was asked: close the question; the asker's task is ready again. The owner may give a
    * `response` id: their reply carries it (`ab.response`) and posts once under it, however often it is sent.
+   * An agent answering an owner-call ask must give `response`: the id of the owner's reply in main
+   * (its `ab.response`) that the answer passes on; the ask records it. Refused without one.
    */
   answer(ask: TaskId, text: string, response?: string): Effect.Effect<void, ProtocolError>
   /**

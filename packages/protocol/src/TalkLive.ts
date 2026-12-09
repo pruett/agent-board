@@ -153,20 +153,21 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       return ref(made)
     })
 
-    const ask = Effect.fn("Talk.ask")(function*(question: string) {
+    const ask = Effect.fn("Talk.ask")(function*(question: string, options: { readonly ownerCall?: boolean } = {}) {
       yield* allowed("ask")
       const id = yield* current("ask")
       yield* fits("ask", question)
       const mine = yield* board.task(id)
       const task = yield* toTask("ask", mine)
       const parent = Option.getOrThrow(parentOf(role))
+      const ownerCall = options.ownerCall === true ? { [label.ownerCall]: "true" } : {}
       if (parent === "owner") {
         // The owner hears it in the thread the work came from (for the orchestrator, its own task's
         // thread); this task waits, blocked, until the owner replies there and the runner lets it go.
         const root = yield* ownerThread("ask", id)
         yield* board.block(id, summary(question))
         // Labelled with the task it is about, so the question in the owner's thread points back down the chain.
-        yield* board.reply(root, `❓ ${question}`, { [label.kind]: "ask", [label.about]: id })
+        yield* board.reply(root, `❓ ${question}`, { [label.kind]: "ask", [label.about]: id, ...ownerCall })
         // One entry per question: several can wait in one thread (two leads' questions passed up).
         const pending = yield* board.thread(root).pipe(Effect.map((t) => askingIds(t.root.labels[label.asking])))
         yield* board.addLabels(root, { [label.asking]: askingValue([...pending.filter((p) => p !== id), id]) })
@@ -178,7 +179,10 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       const made = yield* board.createTask({
         channel,
         text: question,
-        labels: taskLabels({ for: parent, from: role, kind: "ask", project: caller.project, parent: Option.some(id), about: id }),
+        labels: {
+          ...taskLabels({ for: parent, from: role, kind: "ask", project: caller.project, parent: Option.some(id), about: id }),
+          ...ownerCall,
+        },
       })
       const undo = board.cancel(made.id, "the question could not be raised")
       if (task.kind === "ask" || task.kind === "failed") {
@@ -228,6 +232,22 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       if (question.for !== role) return yield* refuse("answer", `#${id} is a question for the ${question.for}`)
       if (root.state !== "ready" && root.state !== "claimed") {
         return yield* refuse("answer", `#${id} is ${root.state}, not waiting for an answer`)
+      }
+      // Only the owner answers an owner-call ask: an agent passes on the owner's reply in main, by its response id.
+      if (root.labels[label.ownerCall] !== undefined) {
+        if (response === undefined || response === "") {
+          return yield* refuse(
+            "answer",
+            `#${id} is an owner call: only the owner can answer it. Ask the owner with \`agent-board ask\`, then answer with --response <id>, the response id of their reply in main`,
+          )
+        }
+        const source = yield* ownerThread("answer", id)
+        const thread = yield* board.thread(source)
+        const owners = [thread.root, ...thread.replies].filter((m) => m.labels[label.from] === "owner")
+        if (!owners.some((m) => m.labels[label.response] === response)) {
+          return yield* refuse("answer", `#${id} is an owner call, and no reply of the owner's in #${source} in main has response id ${response}`)
+        }
+        yield* board.addLabels(MessageId.make(id), { [label.response]: response })
       }
       if (root.state === "ready") {
         const claim = yield* board.claim(id)

@@ -20,8 +20,13 @@ export const label = {
   asking: "ab.asking",
   /** Owner's reply in main: the asking task it answers, when the owner named one (`answer <task>`). */
   answers: "ab.answers",
-  /** Owner's reply in main: the response id the owner's client gave it, also the reply's idempotency key (`answer --id`). */
+  /**
+   * Owner's reply in main: the response id the owner's client gave it, also the reply's idempotency key (`answer --response`).
+   * On an owner-call ask an agent answered: the owner's reply it passed on.
+   */
   response: "ab.response",
+  /** Ask root (or the owner's question in main): only the owner can answer it (`ask --owner-call`). */
+  ownerCall: "ab.owner-call",
   /** Request root: the intent the orchestrator recorded with `triage` (see Intent.ts). */
   intent: "ab.intent",
   /** Request root: the projects that intent names, comma separated; the orchestrator assigns leads only in these. */

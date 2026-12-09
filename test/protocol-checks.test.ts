@@ -4,7 +4,7 @@
  */
 import { expect, test } from "bun:test"
 import { Effect, Exit, Option } from "effect"
-import { Board, Caller, Claims, Entries, Read, Talk, type Role, type TaskId } from "@agent-board/protocol"
+import { Board, Caller, Claims, Entries, MessageId, Read, Talk, type Role, type TaskId } from "@agent-board/protocol"
 import { startBoard, type TestBoard } from "./support/protocol-board.ts"
 
 type Services = Board | Caller | Claims | Entries | Read | Talk
@@ -285,6 +285,52 @@ check("a two-level escalation reaches the owner's inbox and comes all the way ba
   await s.talk("implementer", one.id, (t) => t.done("used staging"))
   expect(await s.state(parent.id)).toBe("ready")
   expect(await s.state(root.id)).toBe("waiting")
+})
+
+check("owner-call ask: the orchestrator's answer is refused without --response naming the owner's reply in main, and accepted with it", async (s, tb) => {
+  const { root, parent, held } = await s.lead()
+  // lead → orchestrator, marked as the owner's call
+  const q2 = await s.talk("lead", held.task.id, (t) => t.ask("ship to prod?", { ownerCall: true }))
+  const labels = (id: TaskId) => s.run("owner", Board.use((b) => b.task(id)).pipe(Effect.map((t) => t.labels)))
+  expect((await labels(q2.id))["ab.owner-call"]).toBe("true")
+  expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
+
+  // No --response: refused, the question still waits.
+  const bare = await s.talk("orchestrator", q2.id, (t) => Effect.exit(t.answer(q2.id, "yes")))
+  expect(Option.getOrThrow(Exit.findErrorOption(bare))).toMatchObject({ _tag: "NotAllowed" })
+  expect((Option.getOrThrow(Exit.findErrorOption(bare)) as { reason: string }).reason).toContain("owner call")
+  // A response id no owner reply in main carries: refused.
+  const made = await s.talk("orchestrator", q2.id, (t) => Effect.exit(t.answer(q2.id, "yes", "r-made-up")))
+  expect(Option.getOrThrow(Exit.findErrorOption(made))).toMatchObject({ _tag: "NotAllowed" })
+  expect(await s.state(q2.id)).toBe("claimed")
+  expect(await s.state(parent.id)).toBe("blocked")
+
+  // The orchestrator asks the owner; the owner answers in main (their reply carries ab.response).
+  const q3 = await s.talk("orchestrator", q2.id, (t) => t.ask("ship to prod?", { ownerCall: true }))
+  expect(q3.channel).toBe("main")
+  await s.run("owner", Talk.use((t) => t.answer(q3.id, "yes, ship it", "r-owner-1")))
+  await tb.intake(q3.id)
+  expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
+
+  // Naming that reply: accepted, recorded on the ask, and the lead's task goes on.
+  await s.talk("orchestrator", q2.id, (t) => t.answer(q2.id, "yes, ship it (owner)", "r-owner-1"))
+  expect(await s.state(q2.id)).toBe("completed")
+  expect((await labels(q2.id))["ab.response"]).toBe("r-owner-1")
+  expect(await s.state(parent.id)).toBe("ready")
+  expect(await s.state(root.id)).toBe("waiting")
+})
+
+check("owner-call ask to the owner: labelled in main, and the owner answers it directly, as any question", async (s, tb) => {
+  const root = await tb.request("owner request")
+  expect((await s.claim("orchestrator")).task.id).toBe(root.id)
+  const q = await s.talk("orchestrator", root.id, (t) => t.ask("which region?", { ownerCall: true }))
+  expect(q.channel).toBe("main")
+  const thread = await s.run("owner", Board.use((b) => b.thread(MessageId.make(root.id))))
+  expect(thread.replies.find((m) => m.text === "❓ which region?")?.labels["ab.owner-call"]).toBe("true")
+  expect(await s.state(root.id)).toBe("blocked")
+  await s.run("owner", Talk.use((t) => t.answer(root.id, "us-east")))
+  await tb.intake(root.id)
+  expect(await s.state(root.id)).toBe("ready")
 })
 
 check("1000 character failure raises failed ask", async (s) => {
