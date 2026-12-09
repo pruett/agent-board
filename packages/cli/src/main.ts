@@ -22,6 +22,7 @@ import { palette } from "./commands/palette.ts"
 import { hook } from "./commands/hook.ts"
 import { readCommands } from "./commands/read.ts"
 import { talkCommands } from "./commands/talk.ts"
+import { guardRemote } from "./remote.ts"
 
 /** `--skill`: print the manual and stop. */
 const Skill = GlobalFlag.Action({
@@ -55,7 +56,9 @@ const jsonPresenter = CliOutput.layerPresenter({
  */
 export const main = (args: ReadonlyArray<string>) => {
   const json = wantsJson(args)
-  return Command.runWith(agentBoard, { version })(args).pipe(
+  // In remote mode, a command that only works with the board on its own machine is refused first.
+  return guardRemote(args).pipe(
+    Effect.andThen(Command.runWith(agentBoard, { version })(args)),
     Effect.tapCause((cause) => {
       if (Cause.hasInterruptsOnly(cause)) return Effect.void
       const error = Cause.findErrorOption(cause)

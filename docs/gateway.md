@@ -78,7 +78,8 @@ the table, the endpoints and the tools differ).
 | `assign` | `{task, to, brief, after?, project?}` | `TaskRef` | held; lead, only in its project |
 | `answer` | `{ask, text, response?}` | `{ok}` | a question for the role, in the project, not claimed by someone else |
 | `cancel` | `{task, reason}` | `{ok}` | in the project; assigned by the role |
-| `remember` | `{text, role?}` | `{ok}` | a note in the project's context only, never the org's, always aimed at one role: the bot's own when `role` is absent, or one below it (a contributor can't aim at the lead, a lead can't aim at the orchestrator); never for every role |
+| `remember` | `{text, role?, project?}` | `{ok, project, role}` | a note in the project's context only, never the org's, always aimed at one role: the bot's own when `role` is absent, or one below it (a contributor can't aim at the lead, a lead can't aim at the orchestrator); never for every role. Answers where it went |
+| `context` | `{project?}` | `Entry[]` (each with `from`) | own project: its settings and notes, as `context show` prints them |
 
 Not exposed: `request`, `relay`, `triage`, `questions`, settings and role edits, and anything in
 `main`.
@@ -150,4 +151,46 @@ A bot's MCP client config:
 ```sh
 curl -s -X POST http://127.0.0.1:8790/v1/inbox -H "authorization: Bearer $BOT_TOKEN" -H 'content-type: application/json' -d '{}'
 curl -s -X POST http://127.0.0.1:8790/v1/claim -H "authorization: Bearer $BOT_TOKEN" -H 'content-type: application/json' -d '{}'
+```
+
+## The CLI in remote mode
+
+On a bot's machine, `agent-board` talks to the gateway instead of the board when either is set:
+
+- `AGENT_BOARD_URL` (the gateway's base URL) and `AGENT_BOARD_TOKEN` (the bot token) in the
+  environment; or
+- a `[remote]` table in `~/.config/agent-board/config.toml` (the environment wins over it):
+
+  ```toml
+  [remote]
+  url = "https://<gateway host>"
+  token = "op://vault/item/field"   # or "$NAME", or the token itself
+  ```
+
+The bot's role, project and machine come from its token; `AGENT_BOARD_ROLE`, `AGENT_BOARD_PROJECT`
+and flags never change them. Each command calls `POST /v1/<verb>` with the verb table's own schemas
+(`packages/cli/src/remote.ts`), so it prints what it prints in direct mode:
+
+| Command | Verb | Note |
+|---|---|---|
+| `inbox`, `thread <id>`, `tree <project>` | `inbox`, `thread`, `tree` | same output, plain and `--json` |
+| `claim` | `claim` | remote only: takes the next ready task for the token (beside the board, the runner claims) |
+| `renew --task <id>` | `renew` | remote only |
+| `done`, `fail`, `ask`, `wait`, `assign` | same | on `--task <id>` (the one `claim` gave), else `AGENT_BOARD_TASK` |
+| `answer`, `cancel` | same | |
+| `remember`, `context show` | `remember`, `context` | the token's project only |
+
+Every other command (`runner`, `up`, `map`, `board serve`, `token`, `gateway serve`, `request`, …)
+is refused before it runs: `<command> works only with the board on its own machine; this
+agent-board is in remote mode (…)`, with the list above. A refusal from the gateway prints as a
+direct-mode one does (`agent-board: thread refused: #12 is not a task in project beta, which this
+token works in`; with `--json`, `{"error":{"tag":"OutOfScope",…}}`), and the token is never printed.
+
+```sh
+export AGENT_BOARD_URL=https://<gateway host> AGENT_BOARD_TOKEN=abt_…
+agent-board inbox
+agent-board claim                       # claimed #42 …
+agent-board thread 42
+agent-board renew --task 42             # well inside the lease, while working
+agent-board done "PR #7 adds retry" --task 42
 ```

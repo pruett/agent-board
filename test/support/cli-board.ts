@@ -25,8 +25,8 @@ export interface ServedBoard {
   readonly close: () => void
 }
 
-/** A fresh board on a free port. */
-export const serveBoard = (): ServedBoard => {
+/** A fresh board on a free port; `env` adds to the board's environment (`BOARD_TOKENS`, for agent tokens). */
+export const serveBoard = (env: Record<string, string> = {}): ServedBoard => {
   const backend = local({ memory: true })
   const auth: Authenticate = Effect.runSync(makeTokenAuth.pipe(
     Effect.provideService(
@@ -35,6 +35,7 @@ export const serveBoard = (): ServedBoard => {
         BOARD_TOKEN: TOKEN,
         BOARD_OWNER_ID: "token:user:person",
         BOARD_OWNER_HANDLE: "person",
+        ...env,
       }),
     ),
   ))

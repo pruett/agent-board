@@ -23,12 +23,16 @@ import {
   heldBy,
   holderOf,
   mainChannel,
+  Note,
   parentOf,
   projectChannel,
   type Read,
   Read as ReadService,
   recordHolder,
+  RoleDescription,
   Role,
+  Scope,
+  Setting,
   type Talk,
   Talk as TalkService,
   Task,
@@ -360,11 +364,11 @@ export const isAbove = (role: Role, of: Role): boolean => {
 const remember = verb({
   name: "remember",
   description:
-    "A note for later sessions in this token's project, aimed at one role: this token's own role unless `role` names one below it, never a role above.",
-  payload: Schema.Struct({ text: Text, role: Schema.optionalKey(Role) }),
-  success: Ok,
+    "A note for later sessions in this token's project, aimed at one role: this token's own role unless `role` names one below it, never a role above. Answers where it went: the project and the role.",
+  payload: Schema.Struct({ text: Text, role: Schema.optionalKey(Role), project: Schema.optionalKey(ProjectIn) }),
+  success: Schema.Struct({ ok: Schema.Literal(true), project: Schema.String, role: Role }),
   posting: true,
-  handler: ({ text, role }) =>
+  handler: ({ text, role, project: named }) =>
     Effect.gen(function*() {
       const { bot } = yield* Session
       const project = bot.caller.project
@@ -372,12 +376,35 @@ const remember = verb({
       if (Option.isNone(project)) {
         return yield* refuse("OutOfScope", "remember: a bot's notes are for its own project; this token has none, and org-wide notes are the owner's")
       }
+      yield* projectFor(named, "remember")
       if (role !== undefined && isAbove(role, bot.caller.role)) {
         return yield* refuse("NotAllowed", `remember: a ${bot.caller.role}'s note can't be aimed at the ${role}, a role above it`)
       }
       // No role: the bot's own, never "every role", which would reach the lead and the orchestrator too.
-      yield* asBot(Entries.use((e) => e.remember({ project: project.value }, text, role ?? bot.caller.role)))
-      return ok
+      const aimed = role ?? bot.caller.role
+      yield* asBot(Entries.use((e) => e.remember({ project: project.value }, text, aimed)))
+      return { ok: true as const, project: project.value, role: aimed }
+    }),
+})
+
+/** One context entry and the scope it came from, as `context show --json` prints it. */
+export const ContextEntry = Schema.Union([
+  Schema.Struct({ ...Setting.fields, from: Scope }),
+  Schema.Struct({ ...Note.fields, from: Scope }),
+  Schema.Struct({ ...RoleDescription.fields, from: Scope }),
+])
+
+const context = verb({
+  name: "context",
+  description:
+    "The settings and notes in this token's project's context, as later sessions there get them. Only reads; add a note with remember.",
+  payload: Schema.Struct({ project: Schema.optionalKey(ProjectIn) }),
+  success: Schema.Array(ContextEntry),
+  posting: false,
+  handler: ({ project }) =>
+    Effect.gen(function*() {
+      const p = yield* projectFor(project, "context")
+      return yield* asBot(Entries.use((e) => e.show({ project: p })))
     }),
 })
 
@@ -400,6 +427,7 @@ export const verbs = {
   answer,
   cancel,
   remember,
+  context,
 } as const
 
 export type Verbs = typeof verbs
