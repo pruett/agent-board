@@ -37,6 +37,8 @@ export interface TestBoard {
   >
   /** The raw Board for a role's token, without the verbs. */
   readonly boardAs: (role: Role) => Layer.Layer<Board>
+  /** The raw Board as the web app (or Rex) writes for the owner: the owner's principal itself, no profile and no \`ab.from\`. */
+  readonly web: Layer.Layer<Board>
   /**
    * The owner starts a thread in main and the orchestrator's intake takes it in, as its runner
    * would: the thread itself becomes the orchestrator's task.
@@ -71,6 +73,7 @@ export async function startBoard(
     }) as typeof fetch)),
   )
   const boardAs = (role: Role) => Board.layer({ url: URL, token: PERSON, from: role }).pipe(Layer.provide(fetchLayer))
+  const web = Board.layer({ url: URL, token: PERSON }).pipe(Layer.provide(fetchLayer))
   const as: TestBoard["as"] = (role, opts = {}) =>
     Layer.mergeAll(TalkLive, ReadLive, EntriesLive, ClaimsLive({ wait: Duration.millis(300), poll: Duration.millis(50) })).pipe(
       Layer.provideMerge(Layer.merge(
@@ -94,6 +97,7 @@ export async function startBoard(
   return {
     as,
     boardAs,
+    web,
     request,
     intake,
     run: (effect) => Effect.runPromise(effect),

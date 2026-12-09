@@ -168,6 +168,11 @@ export class Board extends Context.Service<Board, {
   removeLabels(message: MessageId, keys: ReadonlyArray<string>): Effect.Effect<void, BoardError>
   /** Make a channel before anything is posted to it; one that exists stays as it is. */
   createChannel(path: string): Effect.Effect<void, BoardError>
+  /**
+   * Who the caller's token signs in as: its actor without the profile (`token:user:<name>`, not
+   * `token:user:<name>+lead`). For the top-level token every role shares, that is the owner.
+   */
+  principal(): Effect.Effect<string, BoardError>
   /** React to a message with an emoji, by name (`eyes`); reacting again with the same one changes nothing. */
   react(message: MessageId, emoji: string): Effect.Effect<void, BoardError>
   /** The tasks in a channel matching the filter, oldest first. */
@@ -393,6 +398,9 @@ const VbApi = HttpApi.make("vb").add(
       success: ok(OneTask),
       error: Refused,
     }),
+  ),
+  HttpApiGroup.make("me").add(
+    HttpApiEndpoint.get("read", "/me", { success: ok(Schema.Struct({ principal: Schema.String })), error: Refused }),
   ),
   HttpApiGroup.make("channels").add(
     HttpApiEndpoint.post("create", "/channels", { payload: Schema.Struct({ path: Schema.String }), success: ignored, error: Refused }),
@@ -731,6 +739,10 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     yield* call("createChannel", vb.channels.create({ payload: { path } }))
   })
 
+  const principal = Effect.fn("Board.principal")(function*() {
+    return (yield* call("principal", vb.me.read())).principal
+  })
+
   const react = Effect.fn("Board.react")(function*(message: MessageId, emoji: string) {
     yield* call("react", vb.messages.react({ params: { id: message }, payload: { emoji } }), message)
   })
@@ -806,6 +818,7 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     addLabels,
     removeLabels,
     createChannel,
+    principal,
     react,
     listTasks,
     threads,

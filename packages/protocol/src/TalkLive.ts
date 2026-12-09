@@ -227,6 +227,17 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         return false
       })
 
+    /**
+     * Whether the owner wrote a message: labelled `ab.from` owner (the CLI, the map, a relay), or
+     * unlabelled and posted by the owner's principal itself (the web app, Rex). Every role shares
+     * the owner's token and writes as its own profile (`<owner>+lead`), so its author is never the
+     * bare principal, and its `ab.from` names its role.
+     */
+    const ownersMessage = (m: Message) =>
+      m.labels[label.from] !== undefined
+        ? Effect.succeed(m.labels[label.from] === "owner")
+        : board.principal().pipe(Effect.map((owner) => m.author === owner))
+
     const answer = Effect.fn("Talk.answer")(function*(id: TaskId, text: string, response?: string) {
       yield* allowed("answer")
       yield* fits("answer", text, "answer: ")
@@ -266,8 +277,9 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         if (reply === undefined) {
           return yield* refuse("answer", `#${id} is an owner call, and #${source} in main has no message ${response}`)
         }
-        if (reply.labels[label.from] !== "owner") {
-          return yield* refuse("answer", `#${id} is an owner call, and message ${reply.id} in #${source} is the ${reply.labels[label.from] ?? "board"}'s, not the owner's`)
+        if (!(yield* ownersMessage(reply))) {
+          const by = reply.labels[label.from] ?? reply.author
+          return yield* refuse("answer", `#${id} is an owner call, and message ${reply.id} in #${source} is the ${by}'s, not the owner's`)
         }
         if (!(yield* answers(reply, id))) {
           return yield* refuse("answer", `#${id} is an owner call, and the owner's reply ${reply.id} answers another question, not this one`)

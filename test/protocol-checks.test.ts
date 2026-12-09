@@ -364,6 +364,39 @@ check("owner-call ask: --response with the owner's reply's response id (CLI answ
   expect(await s.state(parent.id)).toBe("ready")
 })
 
+check("owner-call ask: the owner's reply posted by their own principal (web app, Rex: no ab.from) is the owner's; a role's profile or an agent label is not", async (s, tb) => {
+  const { root, parent, held } = await s.lead()
+  const reason = (exit: Exit.Exit<unknown, unknown>) => (Option.getOrThrow(Exit.findErrorOption(exit)) as { reason: string }).reason
+  const q2 = await s.talk("lead", held.task.id, (t) => t.ask("ship to prod?", { ownerCall: true }))
+  expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
+  await s.talk("orchestrator", q2.id, (t) => t.ask("ship to prod?"))
+  const thread = MessageId.make(root.id)
+
+  // The owner replies from the web app: their own principal, no ab.from. The intake links it to the question.
+  const reply = await tb.run(Board.use((b) => b.reply(thread, "yes, ship it")).pipe(Effect.provide(tb.web)))
+  expect(reply.author).toBe("token:user:person")
+  expect(reply.labels["ab.from"]).toBeUndefined()
+  await tb.intake(thread)
+  expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
+  const seen = await s.run("orchestrator", Read.use((r) => r.thread(q2.id)), { task: q2.id })
+  expect(seen.messages.map((m) => m.text)).toContain(`answer: yes, ship it (owner's reply ${reply.id})`)
+
+  // Not the owner's (posted after the intake, which reads every unsigned reply as the owner's): a role's profile with no ab.from, and the owner's principal labelled as an agent.
+  const profiled = await s.run("orchestrator", Board.use((b) =>
+    b.reply(thread, "yes (orchestrator)").pipe(Effect.tap((m) => b.removeLabels(m.id, ["ab.from"])))))
+  expect(profiled.author).toBe("token:user:person+orchestrator")
+  const labelled = await tb.run(Board.use((b) => b.reply(thread, "yes (labelled)", { "ab.from": "orchestrator" })).pipe(Effect.provide(tb.web)))
+  expect(labelled.author).toBe("token:user:person")
+
+  for (const other of [profiled, labelled]) {
+    expect(reason(await s.talk("orchestrator", q2.id, (t) => Effect.exit(t.answer(q2.id, "yes", other.id))))).toContain("not the owner's")
+  }
+  expect(await s.state(q2.id)).toBe("claimed")
+  await s.talk("orchestrator", q2.id, (t) => t.answer(q2.id, "yes, ship it (owner)", reply.id))
+  expect(await s.state(q2.id)).toBe("completed")
+  expect(await s.state(parent.id)).toBe("ready")
+})
+
 check("owner-call ask to the owner: labelled in main, and the owner answers it directly, as any question", async (s, tb) => {
   const root = await tb.request("owner request")
   expect((await s.claim("orchestrator")).task.id).toBe(root.id)
