@@ -1,14 +1,17 @@
 import { describe, expect, test } from "bun:test"
-import { ConfigProvider, Effect, Redacted, Result } from "effect"
+import { Effect, Redacted, Result } from "effect"
 import { board, HttpError } from "@vercel/board"
 import { local } from "@vercel/board/backend-local"
-import { agentScope, DEFAULT_AGENT_CAN, makeTokenAuth, sha256Hex, TokenAuthConfig, type TokenRequest } from "@board/auth-token"
+import { agentScope, checkTokenAuth, DEFAULT_AGENT_CAN, makeTokenAuthFrom, sha256Hex, type TokenAuthSettings, type TokenRequest } from "@board/auth-token"
 
 const TOKEN = "t".repeat(32)
-const valid = { BOARD_TOKEN: TOKEN, BOARD_OWNER_ID: "token:user:kevin", BOARD_OWNER_HANDLE: "kevin" }
+const valid: TokenAuthSettings = { token: Redacted.make(TOKEN), ownerId: "token:user:kevin", ownerHandle: "kevin" }
 
-const withEnv = (env: Record<string, string>) =>
-  Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(env))
+/** `valid` with `[board] tokens` set to this text. */
+const withAgents = (json: string): TokenAuthSettings => ({ ...valid, agents: Redacted.make(json) })
+
+/** Board's `authenticate` for these settings. */
+const authOf = (settings: TokenAuthSettings) => Effect.runSync(makeTokenAuthFrom(settings))
 
 /** A request as Board hands it over: the credential, and claims with no `x-board-can`. */
 const req = (credential: string, scope: string | null = null): TokenRequest => ({ credential, claims: { scope } })
@@ -16,13 +19,9 @@ const req = (credential: string, scope: string | null = null): TokenRequest => (
 /** The HttpError status `authenticate` rejects with. */
 const status = (p: Promise<unknown>) => p.then(() => "resolved", (e: unknown) => e instanceof HttpError ? e.status : e)
 
-/** The ConfigError message for `env`, or "ok". */
-const configError = (env: Record<string, string>) =>
-  Effect.runPromise(TokenAuthConfig.pipe(
-    Effect.as("ok"),
-    Effect.catchTag("ConfigError", (e) => Effect.succeed(e.message)),
-    withEnv(env),
-  ))
+/** Why these settings are refused, or "ok". */
+const configError = (settings: TokenAuthSettings) =>
+  Result.match(checkTokenAuth(settings), { onFailure: (message) => message, onSuccess: () => "ok" })
 
 describe("sha256Hex", () => {
   test("hashes a known token to its sha256 hex, as `shasum -a 256` does", async () => {
@@ -30,45 +29,40 @@ describe("sha256Hex", () => {
   })
 })
 
-describe("TokenAuthConfig", () => {
-  test("accepts a valid set, with the token redacted", async () => {
-    const config = await Effect.runPromise(TokenAuthConfig.pipe(withEnv(valid)))
+describe("checkTokenAuth", () => {
+  test("accepts a valid set, with the token redacted", () => {
+    const config = Result.getOrThrow(checkTokenAuth(valid))
     expect(Redacted.isRedacted(config.token)).toBe(true)
     expect(Redacted.value(config.token)).toBe(TOKEN)
     expect(String(config.token)).not.toContain(TOKEN)
     expect(config.owner).toEqual({ id: "token:user:kevin", handle: "kevin" })
   })
 
-  test("rejects a short token, naming the variable but not the value", async () => {
-    const message = await configError({ ...valid, BOARD_TOKEN: "short-secret" })
-    expect(message).toContain("BOARD_TOKEN")
+  test("rejects a short token, naming the setting but not the value", () => {
+    const message = configError({ ...valid, token: Redacted.make("short-secret") })
+    expect(message).toStartWith("token: ")
     expect(message).toContain("at least 32")
     expect(message).not.toContain("short-secret")
   })
 
-  test("rejects a board: owner id", async () => {
-    const message = await configError({ ...valid, BOARD_OWNER_ID: "board:user:kevin" })
-    expect(message).toContain("BOARD_OWNER_ID")
+  test("rejects a board: owner id", () => {
+    const message = configError({ ...valid, ownerId: "board:user:kevin" })
+    expect(message).toContain("[board] ownerId")
     expect(message).toContain(`must not start with "board:"`)
   })
 
-  test("rejects a malformed owner id", async () => {
-    expect(await configError({ ...valid, BOARD_OWNER_ID: "kevin" })).toContain("BOARD_OWNER_ID")
+  test("rejects a malformed owner id", () => {
+    expect(configError({ ...valid, ownerId: "kevin" })).toContain("[board] ownerId")
   })
 
-  test("rejects a handle with a space", async () => {
-    const message = await configError({ ...valid, BOARD_OWNER_HANDLE: "kevin pruett" })
-    expect(message).toContain("BOARD_OWNER_HANDLE")
-  })
-
-  test("rejects a missing variable", async () => {
-    const { BOARD_TOKEN: _, ...rest } = valid
-    expect(await configError(rest)).toContain("BOARD_TOKEN")
+  test("rejects a handle with a space", () => {
+    const message = configError({ ...valid, ownerHandle: "kevin pruett" })
+    expect(message).toContain("[board] ownerHandle")
   })
 })
 
-describe("makeTokenAuth", () => {
-  const authenticate = Effect.runSync(makeTokenAuth.pipe(withEnv(valid)))
+describe("makeTokenAuthFrom", () => {
+  const authenticate = authOf(valid)
 
   test("no credential is not ours", async () => {
     expect(await authenticate({})).toBeNull()
@@ -86,18 +80,15 @@ describe("makeTokenAuth", () => {
   })
 })
 
-describe("BOARD_TOKENS", () => {
+describe("[board] tokens", () => {
   const A = "a".repeat(40), B = "b".repeat(40)
-  const agentsEnv = async () => ({
-    ...valid,
-    BOARD_TOKENS: JSON.stringify({
-      [await sha256Hex(A)]: { id: "token:agent:implementer-1", handle: "implementer-1" },
-      [await sha256Hex(B)]: { id: "token:agent:implementer-2", handle: "implementer-2" },
-    }),
-  })
+  const agentsEnv = async () => withAgents(JSON.stringify({
+    [await sha256Hex(A)]: { id: "token:agent:implementer-1", handle: "implementer-1" },
+    [await sha256Hex(B)]: { id: "token:agent:implementer-2", handle: "implementer-2" },
+  }))
 
   test("each agent token is its own principal; the person token is still the person", async () => {
-    const authenticate = Effect.runSync(makeTokenAuth.pipe(withEnv(await agentsEnv())))
+    const authenticate = authOf(await agentsEnv())
     expect(await authenticate(req(A))).toEqual({ id: "token:agent:implementer-1", kind: "person", handle: "implementer-1" })
     expect(await authenticate(req(B))).toEqual({ id: "token:agent:implementer-2", kind: "person", handle: "implementer-2" })
     expect(await authenticate(req(TOKEN))).toEqual({ id: "token:user:kevin", kind: "person", handle: "kevin" })
@@ -105,35 +96,34 @@ describe("BOARD_TOKENS", () => {
   })
 
   test("an unknown token is a 401, and a removed entry's token too", async () => {
-    const env = await agentsEnv()
-    const onlyA = { ...env, BOARD_TOKENS: JSON.stringify({ [await sha256Hex(A)]: { id: "token:agent:implementer-1", handle: "implementer-1" } }) }
-    const authenticate = Effect.runSync(makeTokenAuth.pipe(withEnv(onlyA)))
+    const onlyA = withAgents(JSON.stringify({ [await sha256Hex(A)]: { id: "token:agent:implementer-1", handle: "implementer-1" } }))
+    const authenticate = authOf(onlyA)
     for (const credential of ["x".repeat(32), B]) {
       expect(await status(authenticate(req(credential)))).toBe(401)
     }
   })
 
-  test("not JSON is a ConfigError naming BOARD_TOKENS without the text", async () => {
-    const message = await configError({ ...valid, BOARD_TOKENS: `{${A}` })
-    expect(message).toContain("BOARD_TOKENS")
+  test("not JSON is refused, naming [board] tokens without the text", () => {
+    const message = configError(withAgents(`{${A}`))
+    expect(message).toContain("[board] tokens")
     expect(message).not.toContain(A)
   })
 
   test("a raw token where its hash belongs is refused without echoing it", async () => {
-    const message = await configError({ ...valid, BOARD_TOKENS: JSON.stringify({ [A]: { id: "token:agent:x", handle: "x" } }) })
-    expect(message).toContain("BOARD_TOKENS entry 1")
+    const message = configError(withAgents(JSON.stringify({ [A]: { id: "token:agent:x", handle: "x" } })))
+    expect(message).toContain("[board] tokens entry 1")
     expect(message).not.toContain(A)
   })
 
   test("a bad owner, an array, or a duplicate id is refused", async () => {
     const hash = await sha256Hex(A)
-    expect(await configError({ ...valid, BOARD_TOKENS: JSON.stringify({ [hash]: { id: "agent-1", handle: "a" } }) })).toContain("BOARD_TOKENS entry 1")
-    expect(await configError({ ...valid, BOARD_TOKENS: "[]" })).toContain("BOARD_TOKENS")
-    expect(await configError({ ...valid, BOARD_TOKENS: JSON.stringify({ [hash]: { id: "token:user:kevin", handle: "k2" } }) })).toContain("already taken")
+    expect(configError(withAgents(JSON.stringify({ [hash]: { id: "agent-1", handle: "a" } })))).toContain("[board] tokens entry 1")
+    expect(configError(withAgents("[]"))).toContain("[board] tokens")
+    expect(configError(withAgents(JSON.stringify({ [hash]: { id: "token:user:kevin", handle: "k2" } })))).toContain("already taken")
   })
 
-  test("absent is no agents", async () => {
-    const config = await Effect.runPromise(TokenAuthConfig.pipe(withEnv(valid)))
+  test("absent is no agents", () => {
+    const config = Result.getOrThrow(checkTokenAuth(valid))
     expect(config.agents.size).toBe(0)
   })
 })
@@ -141,13 +131,13 @@ describe("BOARD_TOKENS", () => {
 describe("agent scope", () => {
   const A = "a".repeat(40), B = "b".repeat(40)
   const entry = async (token: string, value: object) => ({ [await sha256Hex(token)]: value })
-  const env = async (...entries: Array<Record<string, object>>) => ({ ...valid, BOARD_TOKENS: JSON.stringify(Object.assign({}, ...entries)) })
+  const env = async (...entries: Array<Record<string, object>>) => withAgents(JSON.stringify(Object.assign({}, ...entries)))
   const agentA = { id: "token:agent:implementer-1", handle: "implementer-1" }
   const agentB = { id: "token:agent:implementer-2", handle: "implementer-2" }
 
   test("an entry without can gets read, post, react and label everywhere, never manage or sync", async () => {
     expect(DEFAULT_AGENT_CAN).toEqual({ "*": ["read", "post", "react", "label"] })
-    const authenticate = Effect.runSync(makeTokenAuth.pipe(withEnv(await env(await entry(A, agentA)))))
+    const authenticate = authOf(await env(await entry(A, agentA)))
     const request = req(A)
     await authenticate(request)
     expect(request.claims?.scope).toBe("*=read,post,react,label")
@@ -155,7 +145,7 @@ describe("agent scope", () => {
 
   test("an entry's can is its scope, as x-board-can text", async () => {
     const can = { "p/suppco/": ["read", "post", "react", "label", "manage"], "main": ["read"] }
-    const authenticate = Effect.runSync(makeTokenAuth.pipe(withEnv(await env(await entry(A, { ...agentA, can }), await entry(B, agentB)))))
+    const authenticate = authOf(await env(await entry(A, { ...agentA, can }), await entry(B, agentB)))
     const a = req(A), b = req(B)
     await authenticate(a)
     await authenticate(b)
@@ -164,14 +154,14 @@ describe("agent scope", () => {
   })
 
   test("can \"all\" is allowed when an entry asks for it", async () => {
-    const authenticate = Effect.runSync(makeTokenAuth.pipe(withEnv(await env(await entry(A, { ...agentA, can: { "*": "all" } })))))
+    const authenticate = authOf(await env(await entry(A, { ...agentA, can: { "*": "all" } })))
     const request = req(A)
     await authenticate(request)
     expect(request.claims?.scope).toBe("*=all")
   })
 
   test("the person stays unscoped, and keeps a scope it sends itself", async () => {
-    const authenticate = Effect.runSync(makeTokenAuth.pipe(withEnv(await env(await entry(A, agentA)))))
+    const authenticate = authOf(await env(await entry(A, agentA)))
     const bare = req(TOKEN), narrowed = req(TOKEN, "dev/=read")
     await authenticate(bare)
     await authenticate(narrowed)
@@ -180,7 +170,7 @@ describe("agent scope", () => {
   })
 
   test("an agent that sends its own x-board-can is a 403 saying why, and so is one with no claims", async () => {
-    const authenticate = Effect.runSync(makeTokenAuth.pipe(withEnv(await env(await entry(A, agentA)))))
+    const authenticate = authOf(await env(await entry(A, agentA)))
     const error = await authenticate(req(A, "*=all")).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(HttpError)
     expect((error as HttpError).status).toBe(403)
@@ -189,10 +179,10 @@ describe("agent scope", () => {
     expect(await status(authenticate({ credential: A }))).toBe(403)
   })
 
-  test("a bad can is a ConfigError naming the entry", async () => {
+  test("a bad can is refused, naming the entry", async () => {
     for (const can of [{ "*": ["read", "admin"] }, {}, { "*": "everything" }, ["read"]]) {
       const message = await configError(await env(await entry(A, { ...agentA, can })))
-      expect(message).toContain("BOARD_TOKENS entry 1")
+      expect(message).toContain("[board] tokens entry 1")
     }
   })
 
@@ -206,7 +196,7 @@ describe("agent scope", () => {
     ]
     for (const [can, bad] of cases) {
       const message = await configError(await env(await entry(A, { ...agentA, can })))
-      expect(message).toContain("BOARD_TOKENS entry 1")
+      expect(message).toContain("[board] tokens entry 1")
       expect(message).toContain(bad)
     }
   })
@@ -222,7 +212,7 @@ describe("agent scope", () => {
       [{ "a,b": ["read"] }, `channel pattern "a,b"`],
     ] as Array<[object, string]>) {
       const message = await configError(await env(await entry(A, { ...agentA, can })))
-      expect(message).toContain("BOARD_TOKENS entry 1")
+      expect(message).toContain("[board] tokens entry 1")
       expect(message).toContain(bad)
     }
   })
@@ -236,7 +226,7 @@ describe("agent scope", () => {
       [{ "*": " all" }, `["can"]["*"]`],
     ] as Array<[object, string]>) {
       const message = await configError(await env(await entry(A, { ...agentA, can })))
-      expect(message).toContain("BOARD_TOKENS entry 1")
+      expect(message).toContain("[board] tokens entry 1")
       expect(message).toContain(bad)
     }
   })
@@ -252,13 +242,13 @@ describe("agent scope", () => {
 
   test("an id whose user part is the person's is refused, naming the entry", async () => {
     const message = await configError(await env(await entry(A, agentA), await entry(B, { id: "token:agent:kevin", handle: "kevin-agent" })))
-    expect(message).toContain("BOARD_TOKENS entry 2")
+    expect(message).toContain("[board] tokens entry 2")
     expect(message).toContain("same user")
   })
 
   test("two entries with the same user part are refused, naming the second", async () => {
     const message = await configError(await env(await entry(A, agentA), await entry(B, { id: "other:agent:implementer-1", handle: "x" })))
-    expect(message).toContain("BOARD_TOKENS entry 2")
+    expect(message).toContain("[board] tokens entry 2")
     expect(message).toContain("same user")
   })
 })
@@ -271,14 +261,10 @@ describe("agent scope", () => {
 describe("BOARD UPGRADE GUARD: agent scope reaches Board through request.claims", () => {
   test("agent B cannot cancel, block or reopen agent A's task; A works its own", async () => {
     const A = "agent-a-token-".repeat(4), B = "agent-b-token-".repeat(4)
-    const env = {
-      ...valid,
-      BOARD_TOKENS: JSON.stringify({
-        [await sha256Hex(A)]: { id: "token:agent:agent-a", handle: "agent-a" },
-        [await sha256Hex(B)]: { id: "token:agent:agent-b", handle: "agent-b" },
-      }),
-    }
-    const authenticate = Effect.runSync(makeTokenAuth.pipe(withEnv(env)))
+    const authenticate = authOf(withAgents(JSON.stringify({
+      [await sha256Hex(A)]: { id: "token:agent:agent-a", handle: "agent-a" },
+      [await sha256Hex(B)]: { id: "token:agent:agent-b", handle: "agent-b" },
+    })))
     const backend = local({ memory: true })
     try {
       const team = board({ url: "http://127.0.0.1:8799/api/board", backend, authenticate })

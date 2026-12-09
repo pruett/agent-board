@@ -1,6 +1,6 @@
 /**
  * Mints one agent token: `bun adapters/auth-token/src/mint.ts <name> [can]`.
- * Prints the token (give it to the agent, once) and its `BOARD_TOKENS` entry (store only that).
+ * Prints the token (give it to the agent, once) and its `[board] tokens` entry (store only that).
  *
  * `can` is optional JSON in a grant's shape, `{"<channel pattern>": ["read", ...] | "all"}`. Without it
  * the entry names none, and the agent gets the default: read, post, react and label on every channel
@@ -19,7 +19,7 @@ const usage = `usage: bun adapters/auth-token/src/mint.ts <name> ['{"p/suppco/":
 const refuse = (...lines: ReadonlyArray<string>) =>
   Effect.forEach(lines, (line) => Console.error(line)).pipe(Effect.andThen(Effect.sync(() => { process.exitCode = 2 })))
 
-/** `can` as a checked structure, or why not. The same check BOARD_TOKENS gets: patterns and permissions as a structure, then as header text. */
+/** `can` as a checked structure, or why not. The same check `[board] tokens` gets: patterns and permissions as a structure, then as header text. */
 const parseCan = (canJson: string): Result.Result<unknown, string> => {
   let can: unknown
   try {
@@ -46,7 +46,7 @@ const mint = Command.make(
     const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
     const entry = { [yield* hashToken(token)]: { id: `token:agent:${name}`, handle: name, ...(can ? { can } : {}) } }
     yield* Console.log(`token (give to ${name}, not stored anywhere):\n${token}\n`)
-    yield* Console.log(`BOARD_TOKENS entry (merge into the JSON object):\n${JSON.stringify(entry)}`)
+    yield* Console.log(`[board] tokens entry (merge into the JSON object):\n${JSON.stringify(entry)}`)
     if (!can) yield* Console.log(`\n(no can: ${name} gets read, post, react, label on every channel)`)
   }),
 )

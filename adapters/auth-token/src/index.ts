@@ -1,6 +1,6 @@
 import { HttpError } from "@vercel/board"
 import { compileAccess, parseCan, PERMISSIONS } from "@vercel/board/access"
-import { Config, ConfigProvider, Context, Effect, Option, Redacted, Result, Schema, Tracer } from "effect"
+import { Context, Effect, Redacted, Result, Schema, Tracer } from "effect"
 import * as Crypto from "effect/crypto/Digest"
 
 /** Who holds a token: the person (the owner), or one agent, from the agent tokens. */
@@ -84,7 +84,7 @@ const oneLine = (error: Schema.SchemaError) => error.message.replace(/\n\s*/g, "
 
 /**
  * A `can` as `x-board-can` text, or why not: checked as a structure (`AgentCan`), then as header text by Board's
- * `parseCan`. `name` is what messages call it. mint.ts and `BOARD_TOKENS` both go through here.
+ * `parseCan`. `name` is what messages call it. mint.ts and `[board] tokens` both go through here.
  */
 export function agentScope(can: unknown, name = "can"): Result.Result<string, string> {
   const checked = Schema.decodeUnknownResult(AgentCan)(can)
@@ -111,28 +111,28 @@ export const hashToken = (token: string): Effect.Effect<string> =>
 /** sha256 of a token, as 64 lowercase hex characters: the only form a token is stored in. */
 export const sha256Hex = (token: string): Promise<string> => Effect.runPromise(hashToken(token))
 
-/** What messages call each setting: the environment's names, or a config file's keys. */
+/** What messages call each setting. */
 export type TokenAuthNames = { readonly token: string; readonly ownerId: string; readonly ownerHandle: string; readonly agents: string }
 
-/** The environment's names: `BOARD_TOKEN`, `BOARD_OWNER_ID`, `BOARD_OWNER_HANDLE`, `BOARD_TOKENS`. */
-export const envNames: TokenAuthNames = {
-  token: "BOARD_TOKEN",
-  ownerId: "BOARD_OWNER_ID",
-  ownerHandle: "BOARD_OWNER_HANDLE",
-  agents: "BOARD_TOKENS",
+/** config.toml's keys: the top-level `token`, `[board] ownerId`, `[board] ownerHandle`, `[board] tokens`. */
+export const configNames: TokenAuthNames = {
+  token: "token",
+  ownerId: "[board] ownerId",
+  ownerHandle: "[board] ownerHandle",
+  agents: "[board] tokens",
 }
 
 const HASH = /^[0-9a-f]{64}$/
 const ENTRY = `{"<sha256 hex of the token>": {"id": "token:agent:<name>", "handle": "<name>", "can": {"*": ["read","post","react","label"]}}}`
 
 /**
- * The agent tokens (`BOARD_TOKENS`, or `[board] tokens`) as hash -> owner, or why not. Messages name entries by position and never quote
+ * The agent tokens (`[board] tokens`) as hash -> owner, or why not. Messages name entries by position and never quote
  * the text: a token pasted where its hash belongs must not end up in a log.
  */
 function parseAgentTokens(
   json: string,
   person: TokenOwner,
-  names: TokenAuthNames = envNames,
+  names: TokenAuthNames,
 ): Result.Result<ReadonlyMap<string, AgentOwner>, string> {
   let raw: unknown
   try {
@@ -176,7 +176,7 @@ export type TokenAuth = {
   agents: ReadonlyMap<string, AgentOwner>
 }
 
-/** The settings as given, before they are checked: from the environment or a config file. */
+/** The settings as given, before they are checked: from config.toml. */
 export type TokenAuthSettings = {
   readonly token: Redacted.Redacted<string>
   readonly ownerId: string
@@ -187,9 +187,9 @@ export type TokenAuthSettings = {
 
 /**
  * Check the settings, or say why not, naming the setting as `names` calls it and never quoting a
- * token. The same checks `TokenAuthConfig` runs on the environment.
+ * token.
  */
-export function checkTokenAuth(settings: TokenAuthSettings, names: TokenAuthNames = envNames): Result.Result<TokenAuth, string> {
+export function checkTokenAuth(settings: TokenAuthSettings, names: TokenAuthNames = configNames): Result.Result<TokenAuth, string> {
   const fieldError = (name: string, error: Schema.SchemaError) => `${name}: ${oneLine(error)}`
   const token = Schema.decodeUnknownResult(Token)(Redacted.value(settings.token))
   if (Result.isFailure(token)) return Result.fail(fieldError(names.token, token.failure))
@@ -201,27 +201,6 @@ export function checkTokenAuth(settings: TokenAuthSettings, names: TokenAuthName
   if (settings.agents === undefined) return Result.succeed({ token: settings.token, owner, agents: new Map() })
   return Result.map(parseAgentTokens(Redacted.value(settings.agents), owner, names), (agents) => ({ token: settings.token, owner, agents }))
 }
-
-/**
- * The person's token and owner, from `BOARD_TOKEN`, `BOARD_OWNER_ID` and `BOARD_OWNER_HANDLE`, and the
- * agents' tokens, from the optional `BOARD_TOKENS`: a JSON object of sha256 hex -> `{ id, handle, can? }`,
- * where `can` defaults to `DEFAULT_AGENT_CAN`.
- * A bad value fails with a ConfigError naming the variable; no token is ever in the message.
- */
-export const TokenAuthConfig: Config.Config<TokenAuth> = Config.all({
-  token: Config.schema(Schema.Redacted(Token), "BOARD_TOKEN"),
-  owner: Config.all({
-    id: Config.schema(OwnerId, "BOARD_OWNER_ID"),
-    handle: Config.schema(OwnerHandle, "BOARD_OWNER_HANDLE"),
-  }),
-  agentsJson: Config.option(Config.Redacted("BOARD_TOKENS")),
-}).pipe(Config.flatMap(({ token, owner, agentsJson }) => {
-  if (Option.isNone(agentsJson)) return Config.succeed({ token, owner, agents: new Map<string, AgentOwner>() as ReadonlyMap<string, AgentOwner> })
-  return Result.match(parseAgentTokens(Redacted.value(agentsJson.value), owner), {
-    onFailure: (message) => Config.fail(new ConfigProvider.SourceError({ message })),
-    onSuccess: (agents) => Config.succeed({ token, owner, agents }),
-  })
-}))
 
 /** A token that is not this board's. Becomes a 401 HttpError at the Promise edge. */
 export class WrongToken extends Schema.TaggedError<WrongToken>()("WrongToken", {}) {}
@@ -265,25 +244,16 @@ const authenticateWith = (auth: TokenAuth, ctx: Context.Context<never>, agentsNa
     ),
   )
 
-/**
- * Reads `TokenAuthConfig` and yields Board's `authenticate`. Each call runs on the context
- * captured here, so it shares the host runtime's logger and tracer.
- */
-export const makeTokenAuth: Effect.Effect<Authenticate, Config.ConfigError> = Effect.gen(function* () {
-  const auth = yield* TokenAuthConfig
-  return authenticateWith(auth, Context.omit(Tracer.ParentSpan)(yield* Effect.context<never>()), envNames.agents)
-})
-
 /** The settings could not be used; `message` names the setting and never quotes a token. */
 export class TokenAuthError extends Schema.TaggedError<TokenAuthError>()("TokenAuthError", { message: Schema.String }) {}
 
 /**
- * Board's `authenticate` from settings given directly (a config file's), not the environment:
- * `checkTokenAuth`, then as `makeTokenAuth`.
+ * Board's `authenticate` from the settings: `checkTokenAuth`, then each call runs on the context
+ * captured here, so it shares the host runtime's logger and tracer.
  */
 export const makeTokenAuthFrom = (
   settings: TokenAuthSettings,
-  names: TokenAuthNames = envNames,
+  names: TokenAuthNames = configNames,
 ): Effect.Effect<Authenticate, TokenAuthError> =>
   Effect.gen(function* () {
     const checked = checkTokenAuth(settings, names)

@@ -13,11 +13,11 @@
  * session's handle id is its block id (`block:…`), which Rex resolves to its session by itself.
  */
 import { Effect, Layer, Option, Semaphore } from "effect"
-import { Host, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
-import { ambientSpawner, blocksOf, type PlacedBlock, Created, decodeJson, describe, fail, host, makeClient, RexCommands } from "./rex.ts"
+import { ambientSpawner, decodeJson, Host, redact, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
+import { blocksOf, type PlacedBlock, Created, describe, fail, host, makeClient, RexCommands } from "./rex.ts"
 
-export { collect, RexCommands } from "./rex.ts"
-export type { CommandResult } from "./rex.ts"
+export { collect, type CommandResult } from "@agent-board/runner"
+export { RexCommands } from "./rex.ts"
 
 export interface RexConfig {
   /** How long to watch a new session for Claude's folder-trust question. Default 20 seconds. */
@@ -57,13 +57,6 @@ export const roleIcon: Record<string, string> = {
 /** A contributor's tab label: `🔨 implementer 412`. */
 export const tabLabel = (spec: SessionSpec): string =>
   [roleIcon[spec.role] ?? "•", spec.role, spec.env.AGENT_BOARD_TASK].filter((x) => x !== undefined).join(" ")
-
-/** Replaces every env value (longest first) in text meant for an error, so tokens never reach a log. */
-export const redact = (text: string, env: Readonly<Record<string, string>>): string =>
-  Object.values(env)
-    .filter((value) => value !== "")
-    .sort((x, y) => y.length - x.length)
-    .reduce((out, value) => out.split(value).join("[redacted]"), text)
 
 const standingNameOf = (spec: SessionSpec): Option.Option<string> =>
   spec.role === "orchestrator"
@@ -430,4 +423,4 @@ export const layerNoDeps = (config: RexConfig = {}): Layer.Layer<Host, never, Re
 
 /** The Rex Host, running the real `rex` through the program's `ChildProcessSpawner`. */
 export const layer = (config: RexConfig = {}): Layer.Layer<Host> =>
-  layerNoDeps(config).pipe(Layer.provide(RexCommands.layer), Layer.provide(ambientSpawner))
+  layerNoDeps(config).pipe(Layer.provide(RexCommands.layer), Layer.provide(ambientSpawner("rex")))

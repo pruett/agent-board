@@ -1,9 +1,8 @@
 /**
  * The repo's layout rules, checked instead of written down: where VB may be imported, that the
- * protocol stays browser-safe, and that `repos/` is a read-only reference pinned to what we run.
+ * protocol stays browser-safe, and that running from source never reads the repo's .env.
  */
 import { describe, expect, test } from "bun:test"
-import { execFileSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join, relative } from "node:path"
 
@@ -51,26 +50,6 @@ describe("protocol is browser-safe", () => {
       /\b(process|Bun)\.\w/.test(read(f).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, ""))
     )
     expect(offenders).toEqual([])
-  })
-})
-
-describe("repos/ is a read-only reference", () => {
-  test("no code outside repos/ imports from it", () => {
-    const dirs = ["packages", "adapters", "worker", "apps", "scripts", "test"]
-    const offenders = dirs.flatMap(sources).filter((f) => imports(f).some((s) => /(^|\/)repos\//.test(s)))
-    expect(offenders).toEqual([])
-  })
-
-  test("repos/effect is pinned to the effect version in package.json", () => {
-    const want = JSON.parse(read("package.json")).dependencies.effect
-    const have = JSON.parse(read("repos/effect/packages/effect/package.json")).version
-    // Bump both together: git subtree pull --prefix=repos/effect https://github.com/Effect-TS/effect.git effect@<version> --squash
-    expect(have, `move repos/effect to effect@${want} with git subtree pull (see comment)`).toBe(want)
-  })
-
-  test("repos/ has no local edits", () => {
-    const dirty = execFileSync("git", ["status", "--porcelain", "--", "repos"], { cwd: root, encoding: "utf8" })
-    expect(dirty.trim()).toBe("")
   })
 })
 

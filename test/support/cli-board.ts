@@ -6,10 +6,10 @@
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { ConfigProvider, Effect } from "effect"
+import { Effect, Redacted } from "effect"
 import { board } from "@vercel/board"
 import { local } from "@vercel/board/backend-local"
-import { type Authenticate, makeTokenAuth } from "@board/auth-token"
+import { type Authenticate, makeTokenAuthFrom } from "@board/auth-token"
 
 /** The CLI's entry point. */
 export const MAIN = resolve(import.meta.dir, "../../packages/cli/src/main.ts")
@@ -28,16 +28,11 @@ export interface ServedBoard {
 /** A fresh board on a free port. */
 export const serveBoard = (): ServedBoard => {
   const backend = local({ memory: true })
-  const auth: Authenticate = Effect.runSync(makeTokenAuth.pipe(
-    Effect.provideService(
-      ConfigProvider.ConfigProvider,
-      ConfigProvider.fromUnknown({
-        BOARD_TOKEN: TOKEN,
-        BOARD_OWNER_ID: "token:user:person",
-        BOARD_OWNER_HANDLE: "person",
-      }),
-    ),
-  ))
+  const auth: Authenticate = Effect.runSync(makeTokenAuthFrom({
+    token: Redacted.make(TOKEN),
+    ownerId: "token:user:person",
+    ownerHandle: "person",
+  }))
   let team: ReturnType<typeof board> | undefined
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => team!.fetch(req) })
   const url = `http://127.0.0.1:${server.port}/api/board`

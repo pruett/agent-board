@@ -130,8 +130,6 @@ export class Board extends Context.Service<Board, {
   task(id: TaskId): Effect.Effect<BoardTask, BoardError>
   /** Claim one task by id; it must be ready. */
   claim(id: TaskId): Effect.Effect<BoardClaim, BoardError>
-  /** Claim the oldest ready task in a channel with all these labels, waiting up to `wait`; none on timeout. */
-  claimNext(channel: string, labels: Labels, wait: Duration.Duration): Effect.Effect<Option.Option<BoardClaim>, BoardError>
   /** Extend a claim's lease. */
   renew(claim: BoardClaim): Effect.Effect<void, BoardError>
   /** Give a claimed task back; it is ready again. */
@@ -414,9 +412,6 @@ const VbApi = HttpApi.make("vb").add(
   ),
 )
 
-/** The VB codes that mean "this task can't be claimed now", which a claim of the next one skips. */
-const unclaimable = new Set(["task_claimed", "task_waiting", "task_blocked", "task_finished", "task_assigned", "not_a_task"])
-
 const PAGE = 200
 
 /** Bytes as unpadded base64url. */
@@ -612,24 +607,6 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     }
   })
 
-  const claimNext = Effect.fn("Board.claimNext")(
-    function*(channel: string, labels: Labels, wait: Duration.Duration) {
-      const deadline = Date.now() + Duration.toMillis(wait)
-      while (true) {
-        for (const ready of yield* listTasks(channel, { state: "ready", labels })) {
-          const won = yield* claim(ready.id).pipe(
-            Effect.map(Option.some),
-            Effect.catchIf((e) => e.code !== undefined && unclaimable.has(e.code), () => Effect.succeedNone),
-          )
-          if (Option.isSome(won)) return won
-        }
-        const left = deadline - Date.now()
-        if (left <= 0) return Option.none<BoardClaim>()
-        yield* Effect.sleep(Duration.millis(Math.min(left, 250)))
-      }
-    },
-  )
-
   const renew = Effect.fn("Board.renew")(function*(held: BoardClaim) {
     const { epoch, nonce } = parseLease(held.lease)
     const token = yield* claimToken(held.task.id, nonce)
@@ -802,7 +779,6 @@ const make = Effect.fnUntraced(function*(config: BoardConfig) {
     makeTask,
     task: (id) => task(id).pipe(Effect.withSpan("Board.task")),
     claim,
-    claimNext,
     renew,
     release,
     complete,

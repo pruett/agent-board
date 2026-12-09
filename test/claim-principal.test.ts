@@ -5,26 +5,23 @@
  * `fenced` (dist/local-Dgn7vVY_.mjs); if a Board upgrade drops it, this test fails.
  */
 import { expect, test } from "bun:test"
-import { ConfigProvider, Effect } from "effect"
+import { Effect, Redacted } from "effect"
 import { board } from "@vercel/board"
 import { local } from "@vercel/board/backend-local"
-import { makeTokenAuth, sha256Hex } from "@board/auth-token"
+import { makeTokenAuthFrom, sha256Hex } from "@board/auth-token"
 
 const PERSON = "t".repeat(32)
 const A = "agent-a-token-".repeat(4), B = "agent-b-token-".repeat(4)
 const URL = "http://127.0.0.1:8799/api/board"
 
 test("BOARD PATCH GUARD: only the principal that claimed a task settles it, even with its proof", async () => {
-  const env = {
-    BOARD_TOKEN: PERSON, BOARD_OWNER_ID: "token:user:kevin", BOARD_OWNER_HANDLE: "kevin",
-    BOARD_TOKENS: JSON.stringify({
+  const authenticate = Effect.runSync(makeTokenAuthFrom({
+    token: Redacted.make(PERSON), ownerId: "token:user:kevin", ownerHandle: "kevin",
+    agents: Redacted.make(JSON.stringify({
       [await sha256Hex(A)]: { id: "token:agent:agent-a", handle: "agent-a" },
       [await sha256Hex(B)]: { id: "token:agent:agent-b", handle: "agent-b" },
-    }),
-  }
-  const authenticate = Effect.runSync(makeTokenAuth.pipe(
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(env)),
-  ))
+    })),
+  }))
   const backend = local({ memory: true })
   try {
     const team = board({ url: URL, backend, authenticate })

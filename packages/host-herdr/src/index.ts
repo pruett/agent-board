@@ -6,12 +6,23 @@
  * Every call to `hc` and `herdr-app` goes through `HerdrCommands`, so tests can replace it. The argv
  * of `hc run` carries the session's environment (tokens included); nothing here logs an argv.
  */
-import { constants } from "node:os"
-import { Context, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect"
+import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { Digest } from "effect/crypto"
-import type { PlatformError } from "effect/PlatformError"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { Host, HostError, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
+import { ChildProcessSpawner } from "effect/process"
+import {
+  ambientSpawner,
+  collect,
+  type CommandResult,
+  decodeJson,
+  Host,
+  HostError,
+  redact,
+  SessionHandle,
+  type SessionSpec,
+  type SessionStatus,
+} from "@agent-board/runner"
+
+export type { CommandResult } from "@agent-board/runner"
 
 export interface HerdrConfig {
   /** The herdr-core CLI. Default `hc`. */
@@ -39,12 +50,6 @@ const fail = (operation: string, reason: string, cause?: unknown) =>
 
 // --- Running commands -------------------------------------------------------------------------
 
-export interface CommandResult {
-  readonly exitCode: number
-  readonly stdout: string
-  readonly stderr: string
-}
-
 /** Runs `hc` and `herdr-app`. A non-zero exit is a result, not a failure; failing to spawn is. */
 export class HerdrCommands extends Context.Service<HerdrCommands, {
   run(argv: ReadonlyArray<string>): Effect.Effect<CommandResult, HostError>
@@ -68,58 +73,6 @@ export class HerdrCommands extends Context.Service<HerdrCommands, {
     }),
   )
 }
-
-/**
- * The child's exit status as a shell reports it: its exit code, or 128 plus the signal's number
- * when a signal ended it (what `Bun.spawn`'s `exited` gave). The spawner fails `exitCode` for a
- * signal exit; that failure names the signal in its cause's message, the only place it is kept.
- */
-const exitStatus = (exitCode: Effect.Effect<ChildProcessSpawner.ExitCode, PlatformError>) =>
-  exitCode.pipe(
-    Effect.map(Number),
-    Effect.catch((error) => {
-      const cause = error.reason.method === "exitCode" ? error.reason.cause : undefined
-      const name = cause instanceof Error ? /signal: '(\w+)'/.exec(cause.message)?.[1] : undefined
-      const signal = name === undefined ? undefined : (constants.signals as Record<string, number | undefined>)[name]
-      return signal === undefined ? Effect.fail(error) : Effect.succeed(128 + signal)
-    }),
-  )
-
-/**
- * Runs argv to its end with stdin closed and collects stdout, stderr and the exit code; fails with
- * the kind of failure only, never the argv. The child
- * stays in our process group (`detached: false`), as a plain spawn would, so ending its scope never
- * signals a group the command left behind (`hc run --bg`'s terminal, say).
- */
-const collect = (argv: ReadonlyArray<string>) =>
-  Effect.scoped(Effect.gen(function*() {
-    const [command, ...args] = argv
-    if (command === undefined) return yield* Effect.fail("no command")
-    const proc = yield* ChildProcess.make(command, args, { stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: false })
-    const [stdout, stderr, exitCode] = yield* Effect.all(
-      [Stream.mkString(Stream.decodeText(proc.stdout)), Stream.mkString(Stream.decodeText(proc.stderr)), exitStatus(proc.exitCode)],
-      { concurrency: "unbounded" },
-    )
-    return { exitCode, stdout, stderr } satisfies CommandResult
-  })).pipe(
-    // Only the kind of failure (NotFound, PermissionDenied, ...): the platform's message and cause carry the argv.
-    Effect.mapError((e) => typeof e === "string" ? e : e.reason._tag),
-  )
-
-/**
- * The `ChildProcessSpawner` the program already runs with (`BunServices` in the CLI), read when the
- * layer is built. `layer()` is typed as needing nothing because the runner builds its Host layer
- * that way; it dies naming the gap when no spawner is there.
- */
-const ambientSpawner: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner> = Layer.effect(
-  ChildProcessSpawner.ChildProcessSpawner,
-  Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner).pipe(
-    Effect.flatMap(Option.match({
-      onNone: () => Effect.die(new Error("no ChildProcessSpawner: provide BunServices.layer to run hc")),
-      onSome: Effect.succeed,
-    })),
-  ),
-)
 
 // --- Names ------------------------------------------------------------------------------------
 
@@ -164,13 +117,6 @@ const standingNameOf = (spec: SessionSpec): Effect.Effect<Option.Option<string>>
  */
 export const isStanding = (id: string): boolean => id.startsWith("ab-")
 
-/** Replaces every env value (longest first) in text meant for an error, so tokens never reach a log. */
-export const redact = (text: string, env: Readonly<Record<string, string>>): string =>
-  Object.values(env)
-    .filter((value) => value !== "")
-    .sort((x, y) => y.length - x.length)
-    .reduce((out, value) => out.split(value).join("[redacted]"), text)
-
 // --- hc's JSON --------------------------------------------------------------------------------
 
 const RunOutput = Schema.Struct({
@@ -201,9 +147,6 @@ const LsOutput = Schema.Struct({
 const ErrorOutput = Schema.Struct({
   error: Schema.Struct({ kind: Schema.String, message: Schema.optionalKey(Schema.String) }),
 })
-
-const decodeJson = <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S, text: string) =>
-  Schema.decodeUnknownOption(Schema.fromJsonString(schema))(text.trim())
 
 /** True when hc says the terminal does not exist. */
 const isNotFound = (result: CommandResult) =>
@@ -458,4 +401,4 @@ export const layerNoDeps = (config: HerdrConfig = {}): Layer.Layer<Host, never, 
 /** The Herdr Host, running the real `hc` and `herdr-app` through the program's `ChildProcessSpawner`; the runner's terminal comes from `HC_TERMINAL_ID` unless given. */
 export const layer = (config: HerdrConfig = {}): Layer.Layer<Host> =>
   layerNoDeps({ ...(process.env.HC_TERMINAL_ID ? { terminal: process.env.HC_TERMINAL_ID } : {}), ...config })
-    .pipe(Layer.provide(HerdrCommands.layer), Layer.provide(ambientSpawner))
+    .pipe(Layer.provide(HerdrCommands.layer), Layer.provide(ambientSpawner("hc")))

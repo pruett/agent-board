@@ -2,23 +2,21 @@
 
 Bearer-token sign-in for a self-hosted Board: one token for the person, and one per agent.
 
-| Variable | What it is |
+`makeTokenAuthFrom` takes the settings `agent-board board serve` reads from config.toml:
+
+| Setting | What it is |
 | --- | --- |
-| `BOARD_TOKEN` | The person's token, at least 32 characters. |
-| `BOARD_OWNER_ID`, `BOARD_OWNER_HANDLE` | Who that token is: `token:user:<name>` and `<name>`. |
-| `BOARD_TOKENS` | Optional. The agents: a JSON object of sha256 hex of a token → `{ "id", "handle", "can"? }`. |
+| `token` | The person's token, at least 32 characters. |
+| `[board] ownerId`, `[board] ownerHandle` | Who that token is: `token:user:<name>` and `<name>` (default `token:user:pruett` and `pruett`). |
+| `[board] tokens` | Optional. The agents: a JSON object of sha256 hex of a token → `{ "id", "handle", "can"? }`. |
 
-With only `BOARD_TOKEN`, the board has one caller, the person, unscoped.
-
-`agent-board board serve` does not read these variables: it passes the same settings from
-config.toml (`makeTokenAuthFrom`): the top-level `token`, `[board] ownerId` and `ownerHandle`
-(default `token:user:pruett` and `pruett`), and `[board] tokens` for `BOARD_TOKENS`.
+With only `token`, the board has one caller, the person, unscoped.
 
 ## Agent tokens
 
 `agent-board tokens mint` makes one token per role for a machine, with each role's `can` from the
-protocol's chain, and prints the whole `BOARD_TOKENS` object. For a one-off token, mint one, give the
-agent the token, and keep only the entry in `BOARD_TOKENS`:
+protocol's chain, and prints the whole `[board] tokens` object. For a one-off token, mint one, give the
+agent the token, and keep only the entry in `[board] tokens`:
 
 ```sh
 bun adapters/auth-token/src/mint.ts implementer-1
@@ -55,7 +53,7 @@ can't widen or narrow its own scope. The person's token is never scoped. The tes
 
 Board's grants name a user by the part of a principal id after the second colon, so `token:agent:pruett`
 and `token:user:pruett` are one user to them. The adapter refuses an entry whose user part equals
-`BOARD_OWNER_ID`'s or another entry's, naming the entry, as it does a duplicate id or handle.
+`[board] ownerId`'s or another entry's, naming the entry, as it does a duplicate id or handle.
 
 ## Tests
 

@@ -3,23 +3,15 @@
  * `RexCommands`, so tests can replace it. The argv of `rex new`/`rex window new` carries the
  * session's environment; nothing here logs an argv.
  */
-import { constants } from "node:os"
-import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
-import type { PlatformError } from "effect/PlatformError"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { HostError } from "@agent-board/runner"
+import { Context, Effect, Layer, Option, Schema } from "effect"
+import { ChildProcessSpawner } from "effect/process"
+import { collect, type CommandResult, decodeJson, HostError } from "@agent-board/runner"
 import { expectedLabel } from "./names.ts"
 
 export const host = "rex"
 
 export const fail = (operation: string, reason: string, cause?: unknown) =>
   new HostError({ host, operation, reason, ...(cause === undefined ? {} : { cause }) })
-
-export interface CommandResult {
-  readonly exitCode: number
-  readonly stdout: string
-  readonly stderr: string
-}
 
 /** Runs `rex`. A non-zero exit is a result, not a failure; failing to spawn is. */
 export class RexCommands extends Context.Service<RexCommands, {
@@ -43,58 +35,6 @@ export class RexCommands extends Context.Service<RexCommands, {
     }),
   )
 }
-
-/**
- * The child's exit status as a shell reports it: its exit code, or 128 plus the signal's number
- * when a signal ended it (what `Bun.spawn`'s `exited` gave). The spawner fails `exitCode` for a
- * signal exit; that failure names the signal in its cause's message, the only place it is kept.
- */
-const exitStatus = (exitCode: Effect.Effect<ChildProcessSpawner.ExitCode, PlatformError>) =>
-  exitCode.pipe(
-    Effect.map(Number),
-    Effect.catch((error) => {
-      const cause = error.reason.method === "exitCode" ? error.reason.cause : undefined
-      const name = cause instanceof Error ? /signal: '(\w+)'/.exec(cause.message)?.[1] : undefined
-      const signal = name === undefined ? undefined : (constants.signals as Record<string, number | undefined>)[name]
-      return signal === undefined ? Effect.fail(error) : Effect.succeed(128 + signal)
-    }),
-  )
-
-/**
- * Runs argv to its end with stdin closed and collects stdout, stderr and the exit code; fails with
- * the kind of failure only, never the argv. The child
- * stays in our process group (`detached: false`), as a plain spawn would, so ending its scope never
- * signals a group the command left behind (a server it started, say).
- */
-export const collect = (argv: ReadonlyArray<string>) =>
-  Effect.scoped(Effect.gen(function*() {
-    const [command, ...args] = argv
-    if (command === undefined) return yield* Effect.fail("no command")
-    const proc = yield* ChildProcess.make(command, args, { stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: false })
-    const [stdout, stderr, exitCode] = yield* Effect.all(
-      [Stream.mkString(Stream.decodeText(proc.stdout)), Stream.mkString(Stream.decodeText(proc.stderr)), exitStatus(proc.exitCode)],
-      { concurrency: "unbounded" },
-    )
-    return { exitCode, stdout, stderr } satisfies CommandResult
-  })).pipe(
-    // Only the kind of failure (NotFound, PermissionDenied, ...): the platform's message and cause carry the argv.
-    Effect.mapError((e) => typeof e === "string" ? e : e.reason._tag),
-  )
-
-/**
- * The `ChildProcessSpawner` the program already runs with (`BunServices` in the CLI), read when the
- * layer is built. `layer()` is typed as needing nothing because the runner builds its Host layer
- * that way; it dies naming the gap when no spawner is there.
- */
-export const ambientSpawner: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner> = Layer.effect(
-  ChildProcessSpawner.ChildProcessSpawner,
-  Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner).pipe(
-    Effect.flatMap(Option.match({
-      onNone: () => Effect.die(new Error("no ChildProcessSpawner: provide BunServices.layer to run rex")),
-      onSome: Effect.succeed,
-    })),
-  ),
-)
 
 // --- Rex's JSON -------------------------------------------------------------------------------
 
@@ -142,9 +82,6 @@ export const ProgramStatus = Schema.Struct({
     msg: Schema.optionalKey(Schema.String),
   })))),
 })
-
-export const decodeJson = <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S, text: string) =>
-  Schema.decodeUnknownOption(Schema.fromJsonString(schema))(text.trim())
 
 /** Rex's own words for a failure, never the argv. */
 export const describe = (result: CommandResult) => (result.stderr.trim() || result.stdout.trim() || "no output").slice(0, 500)

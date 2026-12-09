@@ -65,9 +65,6 @@ Backups: `agent-board board backup` writes `pg_dump -Fc` dumps to
 `~/.local/state/agent-board/backups/` and keeps the newest 14. Install the nightly run (03:30) from
 `scripts/launchd/dev.agent-board.backup.plist`; `scripts/launchd/README.md` has the steps.
 
-`spike/` holds the first experiment (2026-11-22), which ran Board inside a Cloudflare Durable
-Object; see `spike/README.md`. That hosting was retired in #8409.
-
 ## Set up on a new machine
 
 ```bash
