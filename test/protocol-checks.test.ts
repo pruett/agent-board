@@ -4,7 +4,7 @@
  */
 import { expect, test } from "bun:test"
 import { Effect, Exit, Option } from "effect"
-import { Board, Caller, Claims, Entries, MessageId, Read, Talk, type Role, type TaskId } from "@agent-board/protocol"
+import { Board, Caller, Claims, Entries, MessageId, Read, RecordedSession, Talk, type Role, type TaskId } from "@agent-board/protocol"
 import { startBoard, type TestBoard } from "./support/protocol-board.ts"
 
 type Services = Board | Caller | Claims | Entries | Read | Talk
@@ -419,4 +419,30 @@ check("brief and note above board limit refuse without changing parent", async (
   const note = await s.run("implementer", Entries.use((e) => Effect.exit(e.remember({ project: "a" }, "x".repeat(10001)))))
   expect(Exit.isFailure(note)).toBe(true)
   expect(await s.run("owner", Entries.use((e) => e.show({ project: "a" })))).toHaveLength(0)
+})
+
+check("restart after the session limit: one line and one count per session, ready again, and reset", async (s) => {
+  const { parent } = await s.lead()
+  const impl = await s.child(parent.id)
+  const labels = (id: TaskId) => s.run("owner", Board.use((b) => b.task(id)).pipe(Effect.map((t) => t.labels)))
+  const restarts = async (n: number) => {
+    const held = await s.claim("implementer")
+    expect(held.task.id).toBe(impl.id)
+    const session = new RecordedSession({ machine: "mac-1", host: "fake", id: `s${n}`, where: "tab", startedAt: n })
+    await s.run("implementer", Claims.use((c) => c.started(held, "tab", session)))
+    // Tried again for the same session, as the runner's retry would: counted and posted once.
+    await s.run("implementer", Effect.ignore(Claims.use((c) => c.restart(held, `restarted ${n}`))))
+    await s.run("implementer", Effect.ignore(Claims.use((c) => c.restart(held, `restarted ${n}`))))
+    expect(await s.state(impl.id)).toBe("ready")
+    expect((await s.run("implementer", Claims.use((c) => c.state(held)))).restarts).toBe(n)
+  }
+  await restarts(1)
+  await restarts(2)
+  const thread = await s.run("lead", Read.use((r) => r.thread(impl.id)))
+  expect(thread.messages.map((m) => m.text).filter((t) => t.startsWith("restarted"))).toEqual(["restarted 1", "restarted 2"])
+  expect((await labels(impl.id))["ab.restarts"]).toBe("2")
+  expect((await labels(impl.id))["ab.session.claim"]).toBeUndefined()
+  expect(await s.run("implementer", Claims.use((c) => c.orphans(["implementer"])))).toEqual([])
+  await s.run("implementer", Claims.use((c) => c.resetRestarts(thread.task)))
+  expect((await labels(impl.id))["ab.restarts"]).toBeUndefined()
 })

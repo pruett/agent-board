@@ -72,8 +72,12 @@ export class FakeBoard {
     renew: [] as Array<string>,
     release: [] as Array<string>,
     fail: [] as Array<{ task: string; reason: string }>,
+    restart: [] as Array<{ task: string; line: string }>,
+    resetRestarts: [] as Array<string>,
     started: [] as Array<{ task: string; where: string }>,
   }
+  /** Per task: how many sessions in a row were restarted after the session limit. */
+  readonly restarts = new Map<string, number>()
   /** What `orphans` answers: sessions an earlier runner left. */
   orphanList: Array<Orphan> = []
   /** Per task: how many upcoming `state` calls fail with a BoardError. */
@@ -166,12 +170,37 @@ export class FakeBoard {
         }
         const held = this.tasks.get(claim.task.id)!
         const ours = held.lease === claim.lease
-        return Effect.succeed(new ClaimState({ state: held.state, held: held.state === "claimed" && ours, lapsed: held.state === "ready" && ours }))
+        return Effect.succeed(
+          new ClaimState({
+            state: held.state,
+            held: held.state === "claimed" && ours,
+            lapsed: held.state === "ready" && ours,
+            restarts: this.restarts.get(claim.task.id) ?? 0,
+          }),
+        )
       }),
     fail: (claim, reason) =>
       Effect.sync(() => {
         this.calls.fail.push({ task: claim.task.id, reason })
         this.set(claim.task.id, "failed")
+      }),
+    restart: (claim, line) =>
+      Effect.suspend(() => {
+        const held = this.holder(claim)
+        if (held === undefined) {
+          return Effect.fail(new BoardError({ operation: "release", reason: "not held", code: "claim_not_held" }))
+        }
+        this.calls.restart.push({ task: claim.task.id, line })
+        this.restarts.set(claim.task.id, (this.restarts.get(claim.task.id) ?? 0) + 1)
+        held.messages.push(new ThreadMessage({ from: "runner", at: t0, text: line }))
+        held.state = "ready"
+        held.lease = undefined
+        return Effect.void
+      }),
+    resetRestarts: (task) =>
+      Effect.sync(() => {
+        this.calls.resetRestarts.push(task.id)
+        this.restarts.delete(task.id)
       }),
     started: (claim, where) => Effect.sync(() => void this.calls.started.push({ task: claim.task.id, where })),
     orphans: () => Effect.sync(() => this.orphanList),

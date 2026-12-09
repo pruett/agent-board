@@ -61,4 +61,8 @@ export const label = {
   sessionAt: "ab.session.at",
   /** Task root: the claim (`<epoch>.<nonce>`) the session works under; the record is current only while it matches `ab.claim`. */
   sessionClaim: "ab.session.claim",
+  /** Task root: how many sessions in a row ran past the session limit and were restarted; cleared when a session parks the task. */
+  restarts: "ab.restarts",
+  /** Task root: the start (`ab.session.at`) of the session last counted in `ab.restarts`, so a retried restart counts once. */
+  restartedSession: "ab.restarts.session",
 } as const

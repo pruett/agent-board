@@ -385,8 +385,13 @@ const claimsStub = Layer.effect(
           : Effect.succeedNone,
       renew: () => Effect.void,
       release: (c) => Ref.update(held, ({ [c.lease]: _, ...rest }) => rest),
-      state: (c) => Ref.get(held).pipe(Effect.map((h) => new ClaimState({ state: c.lease in h ? "claimed" : "ready", held: c.lease in h, lapsed: false }))),
+      state: (c) =>
+        Ref.get(held).pipe(
+          Effect.map((h) => new ClaimState({ state: c.lease in h ? "claimed" : "ready", held: c.lease in h, lapsed: false, restarts: 0 })),
+        ),
       fail: (c, reason) => Ref.update(startLines, (l) => [...l, `fail ${c.task.id}: ${reason}`]).pipe(Effect.andThen(Ref.update(held, ({ [c.lease]: _, ...rest }) => rest))),
+      restart: (c) => Ref.update(held, ({ [c.lease]: _, ...rest }) => rest),
+      resetRestarts: () => Effect.void,
       started: (c, where) => Ref.update(startLines, (l) => [...l, `started · ${where} (${c.task.id})`]),
       orphans: () => Effect.succeed([]),
       reclaim: (task) => Effect.succeed(new Claim({ task, lease: "lease-again" })),
@@ -405,7 +410,7 @@ describe("Claims", () => {
       expect(claim.task.id).toBe(id("412"))
       yield* claims.started(claim, 'Herdr tab "suppco-412-implementer"', session)
       yield* claims.renew(claim)
-      expect(yield* claims.state(claim)).toEqual(new ClaimState({ state: "claimed", held: true, lapsed: false }))
+      expect(yield* claims.state(claim)).toEqual(new ClaimState({ state: "claimed", held: true, lapsed: false, restarts: 0 }))
       yield* claims.release(claim)
       expect((yield* claims.state(claim)).held).toBe(false)
       yield* claims.fail(claim, "session died")

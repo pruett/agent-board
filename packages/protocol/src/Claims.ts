@@ -23,6 +23,8 @@ export class ClaimState extends Schema.Class<ClaimState>("@agent-board/protocol/
    * with this claim. Not so when the session parked it (ask, wait) and it became ready later.
    */
   lapsed: Schema.Boolean,
+  /** How many sessions in a row ran past the session limit and were restarted on this task. */
+  restarts: Schema.Number,
 }) {}
 
 /**
@@ -55,7 +57,7 @@ export interface NextOptions {
   readonly exclude?: ReadonlyArray<string>
 }
 
-/** The runner's verbs: next, renew, release, state, fail, started, orphans, reclaim. */
+/** The runner's verbs: next, renew, release, state, fail, restart, resetRestarts, started, orphans, reclaim. */
 export class Claims extends Context.Service<Claims, {
   /** The oldest ready task for any of these roles; waits a while, then none. */
   next(roles: ReadonlyArray<Role>, options?: NextOptions): Effect.Effect<Option.Option<Claim>, BoardError>
@@ -67,6 +69,14 @@ export class Claims extends Context.Service<Claims, {
   state(claim: Claim): Effect.Effect<ClaimState, BoardError>
   /** Give up a task whose session died; its parent hears of it. */
   fail(claim: Claim, reason: string): Effect.Effect<void, BoardError>
+  /**
+   * Give back a task whose session ran past the session limit, so the next session takes it: post
+   * `line` in its thread, count one more restart in a row, and release it (ready again). Tried
+   * again for the same session, it counts and posts once.
+   */
+  restart(claim: Claim, line: string): Effect.Effect<void, BoardError>
+  /** Start the count of restarts in a row again, once a session parked the task (ask, wait). */
+  resetRestarts(task: Task): Effect.Effect<void, BoardError>
   /**
    * Post the one start line in the task's thread (`started · <machine> · <where>`), and record the
    * session on the task so a runner started later can pick it up.

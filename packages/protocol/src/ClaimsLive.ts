@@ -16,6 +16,12 @@ export interface ClaimsOptions {
 /** The codes that mean another runner got there first; `next` moves on to the next task. */
 const lost = new Set(["task_claimed", "task_waiting", "task_blocked", "task_finished", "task_assigned"])
 
+/** The restarts in a row a task's labels count; 0 when none or unreadable. */
+const restartsOf = (labels: Readonly<Record<string, string>>): number => {
+  const n = Number(labels[label.restarts] ?? "0")
+  return Number.isInteger(n) && n > 0 ? n : 0
+}
+
 /** Claims over Board, for the Caller's machine. */
 export const ClaimsLive = (options: ClaimsOptions = {}): Layer.Layer<Claims, never, Board | Caller> =>
   Layer.effect(
@@ -68,11 +74,31 @@ export const ClaimsLive = (options: ClaimsOptions = {}): Layer.Layer<Claims, nev
           state: task.state,
           held: task.state === "claimed" && ours,
           lapsed: task.state === "ready" && ours,
+          restarts: restartsOf(task.labels),
         })
       })
 
       const fail = Effect.fn("Claims.fail")(function*(claim: Claim, reason: string) {
         yield* failAndRaise(board, claim.task.id, reason)
+      })
+
+      const restart = Effect.fn("Claims.restart")(function*(claim: Claim, line: string) {
+        const task = yield* board.task(claim.task.id)
+        const session = task.labels[label.sessionAt] ?? claim.lease
+        if (task.labels[label.restartedSession] !== session) {
+          yield* board.addLabels(task.id, {
+            [label.restarts]: String(restartsOf(task.labels) + 1),
+            [label.restartedSession]: session,
+          })
+          yield* board.reply(task.id, line)
+        }
+        // The stopped session is no longer the task's: a runner started later must not adopt it.
+        yield* board.removeLabels(task.id, [label.sessionClaim])
+        yield* board.release(new BoardClaim({ task, lease: claim.lease }))
+      })
+
+      const resetRestarts = Effect.fn("Claims.resetRestarts")(function*(task: Task) {
+        yield* board.removeLabels(task.id, [label.restarts, label.restartedSession])
       })
 
       const started = Effect.fn("Claims.started")(function*(claim: Claim, where: string, session: RecordedSession) {
@@ -128,6 +154,6 @@ export const ClaimsLive = (options: ClaimsOptions = {}): Layer.Layer<Claims, nev
         return new Claim({ task: claimed, lease: won.lease })
       })
 
-      return Claims.of({ next, renew, release, state, fail, started, orphans, reclaim })
+      return Claims.of({ next, renew, release, state, fail, restart, resetRestarts, started, orphans, reclaim })
     }),
   )
