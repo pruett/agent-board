@@ -8,7 +8,7 @@
  * Only `/v1/<verb>`, `/mcp` (the same verbs as MCP tools, mcp.ts) and `/healthz` are served: nothing
  * passes through to the board, so its routes and inspector stay private.
  */
-import { Duration, Effect, Layer, Option, Redacted } from "effect"
+import { Cause, Duration, Effect, Layer, Option, Redacted } from "effect"
 import { FetchHttpClient, HttpClient, HttpRouter, HttpServer, HttpServerRequest } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import * as RateLimiter from "effect/persistence/RateLimiter"
@@ -25,7 +25,7 @@ import {
 import { BotTokenStore, isServedRole, type ResolvedBot, resolve, unservedReason } from "@agent-board/bot-tokens"
 import { BotAuth, GatewayApi } from "./api.ts"
 import { Conflict, RateLimited, Refused, Unauthorized, Unavailable, type VerbError } from "./errors.ts"
-import { type McpDeps, mcpPath, type McpRecord, mcpRoutes } from "./mcp.ts"
+import { type McpDeps, mcpLayer, mcpPath, type McpRecord } from "./mcp.ts"
 import { type Protocol, scopeWords, Session, verbList, type VerbName, verbs } from "./verbs.ts"
 
 /**
@@ -202,9 +202,17 @@ const BotAuthLive = (options: GatewayOptions) =>
     }),
   )
 
+/** Why the gateway refuses this bot before any verb: a role above the lead (an older orchestrator record); main stays local. */
+const admit: McpDeps["admit"] = ({ bot }) =>
+  isServedRole(bot.caller.role) ? undefined : new Refused({
+    reason: "NotAllowed",
+    message: `${unservedReason(bot.caller.role) ?? `the gateway doesn't serve the ${bot.caller.role}`}; revoke ${bot.tokenId}`,
+  })
+
 /**
  * Runs one verb for both front ends (HTTP and MCP): refuse a role the gateway doesn't serve, charge
- * the token's buckets, then run the verb from the table.
+ * the token's buckets, then run the verb from the table. `chargeCall` takes one from the token's call
+ * bucket for MCP requests that aren't verbs (initialize, tools/list).
  */
 const verbRunner = (options: GatewayOptions) =>
   Effect.gen(function*() {
@@ -212,6 +220,7 @@ const verbRunner = (options: GatewayOptions) =>
     const limits = { ...defaultLimits, ...options.limits }
     const charge = (key: string, limit: number, window: Duration.Duration) =>
       limiter.consume({ algorithm: "token-bucket", onExceeded: "fail", key, limit, window }).pipe(
+        Effect.asVoid,
         Effect.catchTag("RateLimiterError", (e) =>
           e.reason._tag === "RateLimitExceeded"
             ? Effect.fail(
@@ -224,22 +233,18 @@ const verbRunner = (options: GatewayOptions) =>
       )
     // A bucket of `burst` calls refills at `perMinute`: one call every 60/perMinute s.
     const window = Duration.millis(Math.round((limits.burst * 60_000) / limits.perMinute))
+    const chargeCall: McpDeps["chargeCall"] = ({ bot }) => charge(`calls:${bot.tokenId}`, limits.burst, window)
     const run: McpDeps["runVerb"] = (name, input) =>
       Effect.gen(function*() {
         const v = verbs[name]
-        const { bot } = yield* Session
-        // Main stays local: a token for a role above the lead (an older orchestrator record) is never served.
-        if (!isServedRole(bot.caller.role)) {
-          return yield* new Refused({
-            reason: "NotAllowed",
-            message: `${unservedReason(bot.caller.role) ?? `the gateway doesn't serve the ${bot.caller.role}`}; revoke ${bot.tokenId}`,
-          })
-        }
-        yield* charge(`calls:${bot.tokenId}`, limits.burst, window)
-        if (v.posting) yield* charge(`posts:${bot.tokenId}`, limits.postingPerMinute, Duration.minutes(1))
+        const session = yield* Session
+        const refused = admit(session)
+        if (refused !== undefined) return yield* refused
+        yield* chargeCall(session)
+        if (v.posting) yield* charge(`posts:${session.bot.tokenId}`, limits.postingPerMinute, Duration.minutes(1))
         return yield* (v.handler as (input: unknown) => Effect.Effect<unknown, VerbError, Session>)(input)
       })
-    return run
+    return { run, chargeCall }
   })
 
 /** The verbs' HTTP handlers, one per table entry. */
@@ -248,7 +253,7 @@ const VerbsLive = (options: GatewayOptions) =>
     GatewayApi,
     "verbs",
     Effect.fn(function*(handlers) {
-      const run = yield* verbRunner(options)
+      const { run } = yield* verbRunner(options)
       // The table holds each verb's types; the group's handlers are made from it, one per verb.
       const all = Object.fromEntries(verbList.map((v) => [
         v.name,
@@ -258,12 +263,34 @@ const VerbsLive = (options: GatewayOptions) =>
     }),
   )
 
+/**
+ * A defect's detail, logged under a new id (the bot is told only the id): never the bot's arguments,
+ * and never a token, the gateway's board token included.
+ */
+const incidentLogger = (options: GatewayOptions, write: (line: string) => void, now: () => Date): McpDeps["incident"] =>
+  (record, defect) => {
+    const id = `inc_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`
+    record.incident = id
+    const board = Redacted.value(options.board.token)
+    const detail = Cause.pretty(Cause.die(defect)).replaceAll(board, "<board token>").replace(/Bearer\s+\S+/gi, "Bearer <token>")
+    write(JSON.stringify({
+      time: now().toISOString(),
+      incident: id,
+      token: record.token ?? null,
+      role: record.role ?? null,
+      verb: record.verb ?? null,
+      task: record.task ?? null,
+      defect: detail,
+    }))
+    return id
+  }
+
 /** The MCP endpoint, over the same sign-in and verb runner. */
-const McpLive = (options: GatewayOptions) =>
+const McpLive = (options: GatewayOptions, write: (line: string) => void, now: () => Date) =>
   Layer.unwrap(Effect.gen(function*() {
     const signIn = signInWith(options, yield* BotTokenStore, yield* HttpClient.HttpClient)
-    const runVerb = yield* verbRunner(options)
-    return mcpRoutes({ signIn, runVerb, recordOf })
+    const { run, chargeCall } = yield* verbRunner(options)
+    return mcpLayer({ signIn, admit, runVerb: run, chargeCall, recordOf, incident: incidentLogger(options, write, now) })
   }))
 
 const HealthLive = HttpApiBuilder.group(GatewayApi, "health", (handlers) => handlers.handle("healthz", () => Effect.succeed({ ok: true as const })))
@@ -272,13 +299,17 @@ const HealthLive = HttpApiBuilder.group(GatewayApi, "health", (handlers) => hand
  * The gateway's routes on an HttpRouter: the API and its handlers, and the MCP endpoint. Needs the bot token store, an
  * HttpClient to reach the board, and a RateLimiter.
  */
-export const gatewayRoutes = (options: GatewayOptions) =>
+export const gatewayRoutes = (
+  options: GatewayOptions,
+  write: (line: string) => void = options.log ?? ((line) => console.log(line)),
+  now: () => Date = options.now ?? (() => new Date()),
+) =>
   Layer.mergeAll(
     HttpApiBuilder.layer(GatewayApi).pipe(
       Layer.provide([VerbsLive(options), HealthLive]),
       Layer.provideMerge(BotAuthLive(options)),
     ),
-    McpLive(options),
+    McpLive(options, write, now),
   )
 
 /** A gateway as a fetch handler, with its log line per call. */
@@ -343,7 +374,7 @@ export const makeGateway = <E>(
 ): Gateway => {
   const write = options.log ?? ((line: string) => console.log(line))
   const now = options.now ?? (() => new Date())
-  const app = gatewayRoutes(options).pipe(
+  const app = gatewayRoutes(options, write, now).pipe(
     Layer.provide(Layer.mergeAll(
       HttpServer.layerServices,
       services,
@@ -399,6 +430,7 @@ export const makeGateway = <E>(
       status: response.status,
       ms: Math.round(performance.now() - started),
       ...(tag === undefined ? {} : { error: tag }),
+      ...(record.incident === undefined ? {} : { incident: record.incident }),
     }))
     return response
   }
