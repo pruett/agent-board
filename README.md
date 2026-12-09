@@ -156,14 +156,14 @@ what its host keeps open for it (Herdr: the standing lead and the project's spac
 settings `init` writes and, beside them, every dynamic part of a session: harnesses, models, each
 role's model and prompt, every text the prompt is made of, and keys. Each session reads it fresh, so an edit applies to the next
 session without restarting the runner. `agent-board config init` adds the agent settings (the
-built-in defaults, your old `commands` moved in) as a commented file to edit in place, with the
+built-in defaults, the `commands` `init --agent` wrote moved in) as a commented file to edit in place, with the
 template and each role's prompt inline as multi-line strings, and writes `config.schema.json` beside
 it for editor completion (the file's first line, `#:schema ./config.schema.json`, points Taplo and
 Zed at it); `agent-board config show` prints what each role would run. `init --force` replaces only
-the board settings at the top and keeps the rest of the file as written, comments included (a file
-it cannot edit in place, such as one with older keys to move, is rewritten whole without its
-comments). An older `config.json` is moved to `config.toml` the first time the CLI reads it, and kept
-as `config.json.migrated`. The host is never stored: the runner and `up` start sessions where
+the board settings at the top and keeps the rest of the file as written, comments included. Older
+layouts are not read: `config.json`, a `roles` list (now `serve`) and `typesafeApiKey` (now
+`TYPESAFE_API_KEY` in `[env]`); the CLI refuses a `config.toml` that still has one of those keys,
+naming it. The host is never stored: the runner and `up` start sessions where
 agent-board itself runs (Rex inside Rex, Herdr inside Herdr, else Rex); `--host` or
 `AGENT_BOARD_HOST` picks another (`headless` for background `claude -p`). The `token` may be
 `"$NAME"` (or `"${NAME}"`), read from the environment, or a 1Password reference

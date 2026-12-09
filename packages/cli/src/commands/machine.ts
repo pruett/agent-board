@@ -190,7 +190,6 @@ export const runner = Command.make(
     const token = () => settings.token
     const config: RunnerConfig = {
       machine: settings.machine,
-      formerMachine: hostSlug(),
       roles: served,
       ...(projects.length > 0 ? { projects } : {}),
       maxSessions,

@@ -1,4 +1,4 @@
-/** The config file stays compatible: atomic mode-600 writes (also concurrent), legacy keys, config init/show and init --force. */
+/** The config file: atomic mode-600 writes (also concurrent), config init/show and init --force, and an older layout refused. */
 import { expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -34,7 +34,7 @@ test("concurrent writes keep config.toml atomic", async () => {
   }
 })
 
-test("legacy roles, comments, XDG paths, non-settings keys and mode 600 survive a settings rewrite", async () => {
+test("comments, XDG paths, non-settings keys and mode 600 survive a settings rewrite", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cli-config-compat-settings-"))
   try {
     const path = await Effect.runPromise(settingsPath({ XDG_CONFIG_HOME: dir }).pipe(Effect.provide(platformLayer)))
@@ -42,7 +42,7 @@ test("legacy roles, comments, XDG paths, non-settings keys and mode 600 survive 
     mkdirSync(join(dir, "agent-board"))
     const raw = {
       url: "https://example.com/api/board", machine: "m1", token: "fixture-token-".repeat(4),
-      roles: ["lead"], host: "headless", maxSessions: 2, defaultRoot: "/tmp/work",
+      serve: ["lead"], host: "headless", maxSessions: 2, defaultRoot: "/tmp/work",
       models: { mine: { harness: "claude", id: "m-1" } }, extra: { retained: true },
     }
     writeFileSync(path, `# config\n${encodeToml(raw)}`, { mode: 0o644 })
@@ -105,31 +105,21 @@ test("config init and show, repeated init, init --force preserve local customiza
   }
 }, 30_000)
 
-test("the CLI moves an older config.json to config.toml once, says so on stderr, and never prints the token", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "cli-config-compat-migrate-"))
-  const token = "fixture-token-".repeat(4)
-  mkdirSync(join(dir, "agent-board"))
-  const json = join(dir, "agent-board", "config.json")
-  writeFileSync(json, `{ // mine\n "url": "https://example.com/api/board", "machine": "m1", "token": "${token}", "serve": ["lead"], "maxSessions": 1, "defaultRoot": "/tmp/w" }`)
-  const cli = async (args: string[]) => {
-    const child = Bun.spawn([process.execPath, "--no-env-file", resolve(import.meta.dir, "../packages/cli/src/main.ts"), ...args], {
-      env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_CONFIG_HOME: dir }, stdout: "pipe", stderr: "pipe",
-    })
-    const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
-    expect(stdout + stderr).not.toContain(token)
-    return { code, stdout, stderr }
-  }
+test("an older layout (a roles list, typesafeApiKey) is refused, naming config.toml and where the key lives now", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cli-config-compat-old-"))
+  const path = join(dir, "config.toml")
+  const base = { url: "https://example.com/api/board", machine: "m1", token: "fixture-token-".repeat(4), maxSessions: 1, defaultRoot: "/tmp/w" }
   try {
-    const first = await cli(["config", "show", "--json"])
-    expect(first.code).toBe(0)
-    expect(first.stderr.trim().split("\n")).toEqual([expect.stringContaining("config.json.migrated")])
-    expect(JSON.parse(first.stdout).path).toBe(join(dir, "agent-board", "config.toml"))
-    expect(statSync(join(dir, "agent-board", "config.toml")).mode & 0o777).toBe(0o600)
-    expect(existsSync(json)).toBe(false)
-    expect(existsSync(`${json}.migrated`)).toBe(true)
-    const again = await cli(["config", "show", "--json"])
-    expect(again.stderr).toBe("")
+    for (const [old, now] of [
+      [{ roles: ["lead"] }, "roles as a list (now serve)"],
+      [{ serve: ["lead"], typesafeApiKey: "ts-1" }, "typesafeApiKey (now TYPESAFE_API_KEY in [env])"],
+    ] as const) {
+      writeFileSync(path, encodeToml({ ...base, ...old }))
+      const failed = await Effect.runPromise(Effect.flip(readSettings(path)).pipe(Effect.provide(platformLayer)))
+      expect(failed.message).toContain(`config file ${path} has ${now}`)
+      expect(failed.message).not.toContain(base.token)
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
-}, 30_000)
+})

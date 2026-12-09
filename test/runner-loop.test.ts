@@ -94,25 +94,6 @@ describe("runner: one task", () => {
     expect(lines.some((l) => JSON.stringify(l).includes("token-for"))).toBe(false)
   })
 
-  test("a working directory saved under the machine's former name gets one hint, not a migration", async () => {
-    const board = new FakeBoard()
-    const host = new FakeHost()
-    board.add(makeTask("412", "implementer", "suppco", "One."))
-    board.add(makeTask("413", "implementer", "suppco", "Two."))
-    board.resolved = () => ({
-      settings: { "working_directory.kevin-pruett": "/srv/old" },
-      workingDirectory: Option.none(),
-      roleDescription: Option.none(),
-      notes: [],
-    })
-    const lines = await withRunner(board, host, seconds(60), { formerMachine: "kevin-pruett" })
-    expect(host.starts.length).toBeGreaterThan(0)
-    expect(host.starts.every((s) => s.cwd !== "/srv/old")).toBe(true)
-    const hints = lines.filter((l) => String(l.message).includes("working_directory.kevin-pruett is set"))
-    expect(hints).toHaveLength(1)
-    expect(String(hints[0]!.message)).toContain("agent-board setting set working_directory.mac-1 /srv/old --project suppco")
-  })
-
   test("the agents config wins: its template, role prompt, model and env; $NAME values stay out of the prompt", async () => {
     const board = new FakeBoard()
     const host = new FakeHost()

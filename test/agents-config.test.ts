@@ -164,7 +164,7 @@ describe("loadAgents", () => {
     expect(droppedArgsWarning(loaded, "reviewer", "codex")).toBeUndefined()
   })
 
-  test("the old commands still apply, under the config's own agent settings", async () => {
+  test("the settings' commands (init --agent) apply, under the config's own agent settings", async () => {
     const settings = { commands: { reviewer: ["codex"], lead: ["claude", "-x"] } } as never
     const dir = home()
     writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({ roles: { lead: { command: ["mine"] } } }))
@@ -174,10 +174,10 @@ describe("loadAgents", () => {
     expect(Result.getOrThrow(resolveAgent(loaded, "lead")).command).toEqual(["mine"])
   })
 
-  test("board settings and an older roles list in the same file are not agent settings", async () => {
+  test("board settings in the same file are not agent settings", async () => {
     const dir = home()
     writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({
-      url: "http://x/api/board", token: "t".repeat(40), roles: ["lead"], models: { mine: { harness: "claude", id: "m-1" } },
+      url: "http://x/api/board", token: "t".repeat(40), serve: ["lead"], models: { mine: { harness: "claude", id: "m-1" } },
     }))
     const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
     expect(loaded.file.models?.mine).toEqual({ harness: "claude", id: "m-1" })
@@ -230,16 +230,6 @@ describe("loadAgents", () => {
     const agent = Result.getOrThrow(resolveAgent(withFile, "lead"))
     const texts2 = Result.getOrThrow(promptTexts(withFile.file))
     expect(buildPrompt({ texts: texts2, ...(agent.template === undefined ? {} : { template: agent.template }), role: "lead", roleDescription: "", notes: [] })).toBe("FILE lead\n")
-  })
-
-  test("an older config.json's null is dropped when it moves to config.toml: the built-in text stays", async () => {
-    const dir = home()
-    writeFileSync(join(dir, "agent-board", "config.json"), JSON.stringify({ prompt: { idle: null, commands: { wait: null, done: "MINE" } } }))
-    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
-    const texts = Result.getOrThrow(promptTexts(loaded.file))
-    expect(texts.idle).toContain("## No task yet")
-    expect(texts.commands.wait).toContain("agent-board wait")
-    expect(texts.commands.done).toBe("MINE")
   })
 
   test("a text of the wrong type is an error naming it", async () => {
@@ -455,50 +445,6 @@ describe("a config file that is a symlink", () => {
   })
 })
 
-describe("an older config.json", () => {
-  test("moves to config.toml once, mode 600, kept as config.json.migrated", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ab-migrate-"))
-    mkdirSync(join(dir, "agent-board"), { recursive: true })
-    const json = join(dir, "agent-board", "config.json")
-    const toml = join(dir, "agent-board", "config.toml")
-    const token = "m".repeat(40)
-    const old = `{
-  "$schema": "./config.schema.json", // comments were allowed
-  "url": "https://example.com/api/board", "machine": "m1", "token": "${token}",
-  "roles": ["lead"], "maxSessions": 2, "defaultRoot": "/tmp/w",
-  "typesafeApiKey": "ts-1",
-  "prompt": { "template": ["T {{role}}", "{{task}}", ""] },
-}`
-    writeFileSync(json, old, { mode: 0o644 })
-    const settings = await run(readSettings(toml))
-    expect(settings.serve).toEqual(["lead"])
-    expect(Redacted.value(settings.token)).toBe(token)
-    expect(statSync(toml).mode & 0o777).toBe(0o600)
-    expect(readFileSync(`${json}.migrated`, "utf8")).toBe(old)
-    expect(statSync(`${json}.migrated`).mode & 0o777).toBe(0o600)
-    expect(() => statSync(json)).toThrow()
-    const text = readFileSync(toml, "utf8")
-    expect(text.startsWith("#:schema ./config.schema.json\n")).toBe(true)
-    expect(text).toContain("template = '''\nT {{role}}\n{{task}}\n'''")
-    expect(Result.getOrThrow(parseToml(text))).toMatchObject({ serve: ["lead"], env: { TYPESAFE_API_KEY: "ts-1" } })
-    // Once moved, config.toml is the file: a config.json that shows up again is not read.
-    writeFileSync(json, "not json")
-    expect((await run(readSettings(toml))).machine).toBe("m1")
-    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
-    expect(Result.getOrThrow(promptTexts(loaded.file)).template).toBe("T {{role}}\n{{task}}\n")
-  })
-
-  test("a bad config.json is an error naming it, without its text", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ab-migrate-bad-"))
-    mkdirSync(join(dir, "agent-board"), { recursive: true })
-    const token = "b".repeat(40)
-    writeFileSync(join(dir, "agent-board", "config.json"), `{ "token": "${token}", oops }`)
-    const failed = await run(Effect.flip(readSettings(join(dir, "agent-board", "config.toml"))))
-    expect(failed.message).toContain("config.json is not JSON")
-    expect(failed.message).not.toContain(token)
-  })
-})
-
 describe("TOML", () => {
   test("texts with line breaks are multi-line strings that read back exactly; plain values stay inline", () => {
     const doc = {
@@ -528,18 +474,3 @@ describe("host", () => {
   })
 })
 
-describe("TypeSafe key", () => {
-  test("lives in env; an older file's typesafeApiKey reads as env.TYPESAFE_API_KEY and moves there on the next write", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ab-tskey-"))
-    mkdirSync(join(dir, "agent-board"), { recursive: true })
-    const path = join(dir, "agent-board", "config.toml")
-    const token = "t".repeat(40)
-    writeFileSync(path, encodeToml({ url: "https://example.com/api/board", machine: "m1", token, serve: ["lead"], maxSessions: 1, defaultRoot: "/tmp/w", typesafeApiKey: "ts-key-123" }))
-    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
-    expect(loaded.file.env?.TYPESAFE_API_KEY).toBe("ts-key-123")
-    await run(writeSettings(await run(readSettings(path)), path))
-    const written = Result.getOrThrow(parseToml(readFileSync(path, "utf8")))
-    expect(written.typesafeApiKey).toBeUndefined()
-    expect(written.env).toEqual({ TYPESAFE_API_KEY: "ts-key-123" })
-  })
-})
