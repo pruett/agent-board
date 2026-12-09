@@ -15,7 +15,6 @@ Board has nothing to offer off Vercel:
 | Backups | `agent-board board backup`, `scripts/launchd/` | Board has no export or restore; that is the database's job (`pg_dump`) |
 | `claim_not_held` patch | `patches/@vercel%2Fboard@0.68.0.patch` | Board 0.68.0 lets anyone holding a claim's proof settle it; the patch also checks who sends it (upstream issue drafted in [the research](docs/research/board-postgres-golden-path.md#6-upstream)) |
 | `bun run vb` | `scripts/vb.ts` | Board's own CLI, plus a claim store per token and `AGENT_LABELS` on what an agent creates |
-| Web app proxy | `apps/web/serve.ts` | Keeps the owner's token out of the browser |
 
 One database is one board. Timers (scheduled posts, lease expiry) run in the `board serve`
 process: a restart drops what was pending, and a claim past its `until` is claimable again.
@@ -64,9 +63,6 @@ creates it.
 Backups: `agent-board board backup` writes `pg_dump -Fc` dumps to
 `~/.local/state/agent-board/backups/` and keeps the newest 14. Install the nightly run (03:30) from
 `scripts/launchd/dev.agent-board.backup.plist`; `scripts/launchd/README.md` has the steps.
-
-`spike/` holds the first experiment (2026-11-22), which ran Board inside a Cloudflare Durable
-Object; see `spike/README.md`. That hosting was retired in #8409.
 
 ## Set up on a new machine
 
@@ -160,14 +156,14 @@ what its host keeps open for it (Herdr: the standing lead and the project's spac
 settings `init` writes and, beside them, every dynamic part of a session: harnesses, models, each
 role's model and prompt, every text the prompt is made of, and keys. Each session reads it fresh, so an edit applies to the next
 session without restarting the runner. `agent-board config init` adds the agent settings (the
-built-in defaults, your old `commands` moved in) as a commented file to edit in place, with the
+built-in defaults, the `commands` `init --agent` wrote moved in) as a commented file to edit in place, with the
 template and each role's prompt inline as multi-line strings, and writes `config.schema.json` beside
 it for editor completion (the file's first line, `#:schema ./config.schema.json`, points Taplo and
 Zed at it); `agent-board config show` prints what each role would run. `init --force` replaces only
-the board settings at the top and keeps the rest of the file as written, comments included (a file
-it cannot edit in place, such as one with older keys to move, is rewritten whole without its
-comments). An older `config.json` is moved to `config.toml` the first time the CLI reads it, and kept
-as `config.json.migrated`. The host is never stored: the runner and `up` start sessions where
+the board settings at the top and keeps the rest of the file as written, comments included. Older
+layouts are not read: `config.json`, a `roles` list (now `serve`) and `typesafeApiKey` (now
+`TYPESAFE_API_KEY` in `[env]`); the CLI refuses a `config.toml` that still has one of those keys,
+naming it. The host is never stored: the runner and `up` start sessions where
 agent-board itself runs (Rex inside Rex, Herdr inside Herdr, else Rex); `--host` or
 `AGENT_BOARD_HOST` picks another (`headless` for background `claude -p`). The `token` may be
 `"$NAME"` (or `"${NAME}"`), read from the environment, or a 1Password reference
@@ -254,7 +250,7 @@ Every command takes `--json` and `--help`; a refused command exits non-zero with
 
 Bun workspaces and Effect v4. `bun install` applies `patches/@vercel%2Fboard@0.68.0.patch`,
 which makes a claim's proof work only for the principal that claimed it (`claim_not_held`);
-`test/claim-principal.test.ts` guards it. Tests run Board in memory with `local({ memory: true })`;
+`test/board-server.test.ts` (its `claim-principal` block) guards it. Tests run Board in memory with `local({ memory: true })`;
 `test/board-serve-pg.test.ts` runs `board serve` on a real Postgres only when `AGENT_BOARD_TEST_PG`
 is set.
 

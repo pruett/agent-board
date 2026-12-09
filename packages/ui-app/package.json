@@ -1,4 +1,0 @@
-{ "name": "@agent-board/ui-app", "private": true, "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "scripts": { "typecheck": "tsc -p ." },
-  "dependencies": { "@agent-board/protocol": "workspace:*", "@agent-board/ui-runtime": "workspace:*", "effect": "4.1.5" } }

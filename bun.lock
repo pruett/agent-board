@@ -18,8 +18,6 @@
         "@agent-board/host-rex": "workspace:*",
         "@agent-board/protocol": "workspace:*",
         "@agent-board/runner": "workspace:*",
-        "@agent-board/ui-app": "workspace:*",
-        "@agent-board/ui-runtime": "workspace:*",
         "@board/auth-token": "workspace:*",
         "@board/blob-fs": "workspace:*",
         "@types/bun": "^1.4.5",
@@ -39,25 +37,6 @@
       "name": "@board/blob-fs",
       "dependencies": {
         "@vercel/board": "0.68.0",
-      },
-    },
-    "apps/macos": {
-      "name": "@agent-board/macos",
-      "dependencies": {
-        "@agent-board/ui-runtime": "workspace:*",
-        "effect": "4.1.5",
-      },
-    },
-    "apps/web": {
-      "name": "@agent-board/web",
-      "dependencies": {
-        "@agent-board/ui-app": "workspace:*",
-        "@agent-board/ui-runtime": "workspace:*",
-        "@effect/platform-bun": "4.1.5",
-        "effect": "4.1.5",
-      },
-      "devDependencies": {
-        "playwright": "1.65.2",
       },
     },
     "packages/board-server": {
@@ -140,20 +119,6 @@
         "effect": "4.1.5",
       },
     },
-    "packages/ui-app": {
-      "name": "@agent-board/ui-app",
-      "dependencies": {
-        "@agent-board/protocol": "workspace:*",
-        "@agent-board/ui-runtime": "workspace:*",
-        "effect": "4.1.5",
-      },
-    },
-    "packages/ui-runtime": {
-      "name": "@agent-board/ui-runtime",
-      "dependencies": {
-        "effect": "4.1.5",
-      },
-    },
   },
   "patchedDependencies": {
     "@vercel/board@0.68.0": "patches/@vercel%2Fboard@0.68.0.patch",
@@ -173,17 +138,9 @@
 
     "@agent-board/host-rex": ["@agent-board/host-rex@workspace:packages/host-rex"],
 
-    "@agent-board/macos": ["@agent-board/macos@workspace:apps/macos"],
-
     "@agent-board/protocol": ["@agent-board/protocol@workspace:packages/protocol"],
 
     "@agent-board/runner": ["@agent-board/runner@workspace:packages/runner"],
-
-    "@agent-board/ui-app": ["@agent-board/ui-app@workspace:packages/ui-app"],
-
-    "@agent-board/ui-runtime": ["@agent-board/ui-runtime@workspace:packages/ui-runtime"],
-
-    "@agent-board/web": ["@agent-board/web@workspace:apps/web"],
 
     "@board/auth-token": ["@board/auth-token@workspace:adapters/auth-token"],
 
@@ -254,10 +211,6 @@
     "pg-types": ["pg-types@2.2.0", "", { "dependencies": { "pg-int8": "1.0.1", "postgres-array": "~2.0.0", "postgres-bytea": "~1.0.0", "postgres-date": "~1.0.4", "postgres-interval": "^1.1.0" } }, "sha512-qTAAlrEsl8s4OiEQY69wDvcMIdQN6wdz5ojQiOy6YRMuynxenON0O5oCpJI6lshc6scgAY8qvJ2On/p+CXY0GA=="],
 
     "pgpass": ["pgpass@1.0.5", "", { "dependencies": { "split2": "^4.1.0" } }, "sha512-FdW9r/jQZhSeohs1Z3sI1yxFQNFvMcnmfuj4WBMUTxOrAyLMaTcE1aAMBiTlbMNaXvBCQuVi0R7hd8udDSP7ug=="],
-
-    "playwright": ["playwright@1.65.2", "", { "dependencies": { "playwright-core": "1.65.2" }, "bin": { "playwright": "cli.js" } }, "sha512-Bfg9lfUnqknFzjWrvz2GMckl656TWYwDHiR+T8MQK1V+Sp1D+ODuxpcsnMQ31BYH+LBiKs6kXRMInesqO8F41w=="],
-
-    "playwright-core": ["playwright-core@1.65.2", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-aHu9F46Mx5ha9iiB+VLZMUUtex3PBw4am9MHptc0IXaJhz++6YXsH96eEyThwCwMkIUiB8TdZcwXqnb3xKDzmA=="],
 
     "postgres-array": ["postgres-array@2.0.0", "", {}, "sha512-VpZrUqU5A69eQyW2c5CA1jtLecCsN2U/bD6VilrFDWq5+5UIEVO7nazS3TEcHf1zuPYO/sqGvUvW62g86RXZuA=="],
 

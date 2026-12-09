@@ -3,11 +3,11 @@
  * layers for any caller on it (each write signed with the caller's role as `ab.from`). Calls go
  * through the board's own `fetch`, so every request is authenticated and answered by VB itself.
  */
-import { ConfigProvider, Duration, Effect, Layer, Option } from "effect"
+import { Duration, Effect, Layer, Option, Redacted } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { board } from "@vercel/board"
 import { local } from "@vercel/board/backend-local"
-import { makeTokenAuth } from "@board/auth-token"
+import { makeTokenAuthFrom } from "@board/auth-token"
 import {
   Board,
   Caller,
@@ -58,19 +58,17 @@ export async function startBoard(
   _projects: ReadonlyArray<string> = [],
   opts: {
     readonly fetch?: (request: Request, board: (request: Request) => Promise<Response>) => Promise<Response>
-    /** More of the board's environment: `BOARD_TOKENS`, for agent tokens. */
-    readonly env?: Record<string, string>
+    /** `BOARD_TOKENS`: the agent tokens' JSON, as config.toml's `[board] tokens` holds it. */
+    readonly env?: { readonly BOARD_TOKENS?: string }
   } = {},
 ): Promise<TestBoard> {
-  const env = {
-    BOARD_TOKEN: PERSON,
-    BOARD_OWNER_ID: "token:user:person",
-    BOARD_OWNER_HANDLE: "person",
-    ...opts.env,
-  }
-  const authenticate = Effect.runSync(makeTokenAuth.pipe(
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(env)),
-  ))
+  const agents = opts.env?.BOARD_TOKENS
+  const authenticate = Effect.runSync(makeTokenAuthFrom({
+    token: Redacted.make(PERSON),
+    ownerId: "token:user:person",
+    ownerHandle: "person",
+    ...(agents === undefined ? {} : { agents: Redacted.make(agents) }),
+  }))
   const backend = local({ memory: true })
   const team = board({ url: URL, backend, authenticate })
   const fetchLayer = FetchHttpClient.layer.pipe(

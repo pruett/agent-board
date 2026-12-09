@@ -9,7 +9,7 @@
  */
 import { board } from "@vercel/board"
 import { postgres } from "@vercel/board/backend-postgres"
-import { makeTokenAuthFrom, type TokenAuthNames, type TokenAuthSettings } from "@board/auth-token"
+import { configNames, makeTokenAuthFrom, type TokenAuthNames, type TokenAuthSettings } from "@board/auth-token"
 import { fsBlob } from "@board/blob-fs"
 import { Effect, Redacted, Schema, Scope } from "effect"
 import pg from "pg"
@@ -107,14 +107,6 @@ export const authSecrets = (auth: TokenAuthSettings): ReadonlyArray<string> => {
     if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) out.push(...Object.keys(parsed))
   } catch {}
   return out
-}
-
-/** The config file's keys, for messages about the token settings. */
-const configNames: TokenAuthNames = {
-  token: "token",
-  ownerId: "[board] ownerId",
-  ownerHandle: "[board] ownerHandle",
-  agents: "[board] tokens",
 }
 
 const failure = (what: string, scrub: (text: string) => string) => (cause: unknown) =>

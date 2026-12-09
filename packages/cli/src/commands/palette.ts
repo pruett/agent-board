@@ -28,14 +28,14 @@ export interface PaletteCommand {
 }
 
 /**
- * Left out: `needs-you`, `palette` and `hook` are plumbing (raw JSON, or for agent sessions), and the plugin's own
+ * Left out: `needs-you` and `palette` are plumbing (raw JSON), and the plugin's own
  * "Open Map" action covers `map`, focusing the HQ map instead of opening a second one.
  */
-const skip = new Set(["needs-you", "palette", "map", "hook"])
+const skip = new Set(["needs-you", "palette", "map"])
 
 /**
  * What effect/cli's own help reads to list a command's params. These are marked internal (not in its
- * .d.ts), so they are typed here; test/cli-palette.test.ts fails if an effect upgrade moves them.
+ * .d.ts), so they are typed here; test/cli.test.ts (cli-palette) fails if an effect upgrade moves them.
  */
 interface Single {
   readonly name: string

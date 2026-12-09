@@ -5,7 +5,7 @@
  *
  *   bun --no-env-file packages/cli/scripts/bash-hook.ts
  *
- * It rewrites the settings line in config.defaults.toml; test/cli-hook.test.ts checks they agree.
+ * It rewrites the settings line in config.defaults.toml; test/config.test.ts (cli-hook) checks they agree.
  */
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"

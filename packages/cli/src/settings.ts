@@ -4,8 +4,7 @@
  * (the board's URL and token, this machine's name, what its runner serves) and, beside them, how
  * each role's agent runs (`harnesses`, `models`, `roles`, `env`, `prompt`; see agentsConfig.ts).
  * Writing the settings replaces only their keys and keeps the rest of the file as written, comments
- * included. An older `config.json` (JSON with comments) beside it is moved into config.toml on the
- * first read and kept as `config.json.migrated`. Decoded with Schema, not ConfigProvider: the file is
+ * included. Decoded with Schema, not ConfigProvider: the file is
  * one nested value that also feeds the agents layers. A missing or malformed value is an error naming
  * the field; the token decodes as Redacted, so no message or log ever carries it. The token may be
  * `"$NAME"`, read from the environment, or `"op://vault/item/field"`, read from 1Password (see
@@ -14,7 +13,7 @@
  */
 import { homedir, hostname, userInfo } from "node:os"
 import { BunServices } from "@effect/platform-bun"
-import { Console, Effect, FileSystem, Layer, Option, Path, Redacted, Result, Schema } from "effect"
+import { Effect, FileSystem, Layer, Option, Path, Redacted, Result, Schema } from "effect"
 import { Role } from "@agent-board/protocol"
 import { Refused } from "./errors.ts"
 import { cachedOpValue, isOpReference, opAccountOf, readOpRef, tokenEnvName } from "./opRef.ts"
@@ -139,13 +138,13 @@ export const Settings = Schema.Struct({
   token: RedactedToken,
   /** The 1Password account `op` reads `op://` values from (its `--account`), when it has more than one. */
   opAccount: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1, { message: "must name an account, like my.1password.com" }))),
-  /** The roles this machine's runner serves. (Older files call it `roles`, as a list.) */
+  /** The roles this machine's runner serves. */
   serve: Schema.Array(Role),
   /** How many sessions may run at once on this machine. */
   maxSessions: Schema.Int.check(Schema.isGreaterThan(0, { message: "must be at least 1" })),
   /** Where a project without `working_directory.<machine>` runs: `<defaultRoot>/<project>`. */
   defaultRoot: Schema.String,
-  /** The agent command per role, without the prompt; `claude` when absent. */
+  /** The agent command per role, without the prompt (`init --agent`); `config init` moves it into the agent settings. */
   commands: Schema.optionalKey(Schema.Struct({
     orchestrator: Schema.optionalKey(Command),
     lead: Schema.optionalKey(Command),
@@ -188,100 +187,40 @@ export const expandHome = (path: string): string => (path === "~" || path.starts
 /** A schema failure on one line. Schema messages name the field, never the value. */
 export const describeIssue = (error: Schema.SchemaError): string => error.message.replace(/\n\s*/g, " ")
 
-/** An older file's `roles` list is `serve`; `roles` is now the per-role agent settings. */
-export const upgrade = (raw: unknown): unknown => {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw
-  const { roles, typesafeApiKey, ...rest } = raw as Record<string, unknown>
-  const out: Record<string, unknown> = Array.isArray(roles)
-    ? ("serve" in rest ? rest : { ...rest, serve: roles })
-    : roles === undefined ? rest : { ...rest, roles }
-  // An older file's `typesafeApiKey` is the key in `env`, where every key lives now.
-  if (typeof typesafeApiKey === "string" && typesafeApiKey !== "") {
-    const env = typeof out.env === "object" && out.env !== null && !Array.isArray(out.env) ? out.env as Record<string, unknown> : {}
-    if (!("TYPESAFE_API_KEY" in env)) out.env = { ...env, TYPESAFE_API_KEY: typesafeApiKey }
-  }
-  return out
-}
-
 /** Where the config file is: the given path, else the default. */
 const pathOr = (path: string | undefined) => (path === undefined ? settingsPath() : Effect.succeed(path))
 
-/** Drops `null` values, which TOML cannot hold: an older JSON file used them to remove a key. */
-const withoutNulls = (v: unknown): unknown =>
-  Array.isArray(v)
-    ? v.filter((x) => x !== null).map(withoutNulls)
-    : typeof v === "object" && v !== null
-    ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null).map(([k, x]) => [k, withoutNulls(x)]))
-    : v
-
-/** A text written as an array of lines, as one string: TOML writes it as a multi-line string. */
-const joined = (v: unknown): unknown =>
-  Array.isArray(v) && v.every((x) => typeof x === "string") ? v.join("\n") : v
-
-/** An older file's texts (everything under `prompt`, each role's `prompt`) as strings. */
-const textsJoined = (raw: Record<string, unknown>): Record<string, unknown> => {
-  const all = (v: unknown): unknown =>
-    typeof v === "object" && v !== null && !Array.isArray(v)
-      ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, all(x)]))
-      : joined(v)
-  const roles = typeof raw.roles === "object" && raw.roles !== null && !Array.isArray(raw.roles)
-    ? Object.fromEntries(Object.entries(raw.roles).map(([role, r]) => [
-      role,
-      typeof r === "object" && r !== null && "prompt" in r ? { ...r, prompt: joined((r as { prompt: unknown }).prompt) } : r,
-    ]))
-    : raw.roles
-  return { ...raw, ...(raw.prompt === undefined ? {} : { prompt: all(raw.prompt) }), ...(roles === undefined ? {} : { roles }) }
-}
-
-/**
- * When config.toml is missing and an older config.json (JSON with comments) is beside it: write its
- * contents to config.toml, mode 600, keep it as config.json.migrated, and say so on stderr.
- */
-export const migrateJsonConfig = (path: string): Effect.Effect<void, Refused, FileSystem.FileSystem | Path.Path> =>
-  Effect.gen(function*() {
-    if (!path.endsWith(".toml")) return
-    const fs = yield* FileSystem.FileSystem
-    const exists = (p: string) => fs.exists(p).pipe(Effect.orElseSucceed(() => false))
-    const json = path.replace(/\.toml$/, ".json")
-    if ((yield* exists(path)) || !(yield* exists(json))) return
-    const notJson = new Refused({ message: `config file ${json} is not JSON` })
-    const text = yield* fs.readFileString(json).pipe(Effect.mapError(() => notJson))
-    const parsed = yield* Effect.try({ try: () => Bun.JSONC.parse(text) as unknown, catch: () => notJson })
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return yield* notJson
-    const { $schema: _schema, ...raw } = withoutNulls(upgrade(parsed)) as Record<string, unknown>
-    yield* writeRawConfig(textsJoined(raw), path)
-    // Another process may have moved it first.
-    yield* fs.rename(json, `${json}.migrated`).pipe(Effect.andThen(fs.chmod(`${json}.migrated`, 0o600)), Effect.ignore)
-    yield* Console.error(`moved ${json} to ${path}; the old file is kept as ${json}.migrated`)
-  })
-
-/** The config file as written, migrating an older config.json first; undefined when there is none. */
+/** The config file as written; undefined when there is none. */
 export const readConfigText = (
   at?: string,
 ): Effect.Effect<string | undefined, Refused, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
     const path = yield* pathOr(at)
     const fs = yield* FileSystem.FileSystem
-    yield* migrateJsonConfig(path)
     const unreadable = new Refused({ message: `could not read config file ${path}` })
     if (!(yield* fs.exists(path).pipe(Effect.mapError(() => unreadable)))) return undefined
     return yield* fs.readFileString(path).pipe(Effect.mapError(() => unreadable))
   })
+
+/** A key only an older layout of the file has, and where it lives now; none in a current file. */
+const oldKey = (raw: Record<string, unknown>): string | undefined =>
+  Array.isArray(raw.roles) ? "roles as a list (now serve)"
+  : "typesafeApiKey" in raw ? "typesafeApiKey (now TYPESAFE_API_KEY in [env])"
+  : undefined
 
 /** The config file's text as data; the error names the file and never quotes it. */
 const parseConfig = (text: string, path: string): Effect.Effect<Record<string, unknown>, Refused> => {
   const parsed = parseToml(text)
   if (Result.isFailure(parsed)) return Effect.fail(new Refused({ message: `config file ${path} is not TOML` }))
   const version = parsed.success.configVersion
-  return typeof version === "number" && version > configVersion
-    ? Effect.fail(olderThanConfig(path, version))
-    : Effect.succeed(parsed.success)
+  if (typeof version === "number" && version > configVersion) return Effect.fail(olderThanConfig(path, version))
+  const old = oldKey(parsed.success)
+  return old === undefined
+    ? Effect.succeed(parsed.success)
+    : Effect.fail(new Refused({ message: `config file ${path} has ${old}, from an older layout this agent-board no longer reads; move it there` }))
 }
 
-/**
- * The config file as data, with an older `roles` list moved to `serve`; `{}` when there is none.
- * An older config.json beside it is migrated first.
- */
+/** The config file as data; `{}` when there is none. */
 export const readRawConfig = (
   at?: string,
 ): Effect.Effect<Record<string, unknown>, Refused, FileSystem.FileSystem | Path.Path> =>
@@ -289,7 +228,7 @@ export const readRawConfig = (
     const path = yield* pathOr(at)
     const text = yield* readConfigText(path)
     if (text === undefined) return {}
-    return upgrade(yield* parseConfig(text, path)) as Record<string, unknown>
+    return yield* parseConfig(text, path)
   })
 
 /** Counts this process's config writes, so concurrent writes never share a temp file. */
@@ -345,7 +284,7 @@ export const decodeSettings = (
   path: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): Effect.Effect<Settings, Refused> => {
-  const given = upgrade(input)
+  const given = input
   // No machine in the file: this machine's default name.
   const fromHost = typeof given === "object" && given !== null && !("machine" in given)
   const raw = fromHost ? { ...(given as object), machine: defaultMachine() } : given
@@ -378,7 +317,6 @@ export const readSettings = (at?: string): Effect.Effect<Settings, Refused, File
   Effect.gen(function*() {
     const path = yield* pathOr(at)
     const fs = yield* FileSystem.FileSystem
-    yield* migrateJsonConfig(path)
     if (!(yield* fs.exists(path).pipe(Effect.orElseSucceed(() => false)))) {
       return yield* new Refused({ message: `no settings file at ${path}; run agent-board init` })
     }
@@ -668,8 +606,7 @@ export const readSettingsIfAny = (
 
 /**
  * Write the settings into the config file, mode 600, keeping its other keys (the agent settings) as
- * written, comments included. A file this cannot edit in place (an older layout to upgrade) is
- * rewritten whole, without its comments.
+ * written, comments included. A file this cannot edit in place is rewritten whole, without its comments.
  */
 export const writeSettings = (
   settings: Settings,
@@ -679,9 +616,8 @@ export const writeSettings = (
     const path = yield* pathOr(at)
     const text = yield* readConfigText(path)
     const parsed = text === undefined ? {} : yield* parseConfig(text, path)
-    const existing = upgrade(parsed) as Record<string, unknown>
     const owned = [...Object.keys(Settings.fields), ...retired]
-    const others = Object.fromEntries(Object.entries(existing).filter(([key]) => !owned.includes(key)))
+    const others = Object.fromEntries(Object.entries(parsed).filter(([key]) => !owned.includes(key)))
     const plain = yield* Schema.encodeEffect(Settings)(settings).pipe(
       Effect.mapError((cause) => new Refused({ message: `could not write ${path}: ${describeIssue(cause)}` })),
     )
@@ -700,10 +636,7 @@ export const writeSettings = (
     const named = hostName ? rest : plain
     const stamped = configVersion > 1 ? { ...named, configVersion: Math.max(configVersion, named.configVersion ?? 1) } : named
     const encoded = ref === undefined ? stamped : { ...stamped, token: ref }
-    // Edit in place unless the upgrade moved a key (typesafeApiKey into env, a roles list to serve).
-    const inPlace = text !== undefined && !("typesafeApiKey" in parsed) && !Array.isArray(parsed.roles)
-      ? replaceTopLevel(text, owned, encoded)
-      : undefined
+    const inPlace = text !== undefined ? replaceTopLevel(text, owned, encoded) : undefined
     if (inPlace !== undefined) return yield* writeConfigText(inPlace, path)
     yield* writeRawConfig({ ...encoded, ...others }, path)
   })

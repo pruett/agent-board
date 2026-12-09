@@ -15,6 +15,7 @@ import {
   askingIds,
   askingValue,
   failAndRaise,
+  finishWait,
   fits,
   label,
   protocolTasks,
@@ -332,9 +333,11 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       const now = yield* board.task(task)
       const same = now.needs.length === needs.length && needs.every((n) => now.needs.includes(n))
       if (now.state !== "claimed" && same) return
-      if (now.state === "claimed") yield* board.block(task, `waiting on ${needs.map((n) => `#${n}`).join(" ")}`)
-      yield* board.setNeeds(task, needs)
-      if (now.state === "claimed") yield* board.unblock(task)
+      if (now.state !== "claimed") return yield* board.setNeeds(task, needs)
+      // The board takes needs only on a task no one holds: park it, saying on what, then finish.
+      yield* board.addLabels(task, { [label.waitOn]: needs.join(" ") })
+      yield* board.block(task, `waiting on ${needs.map((n) => `#${n}`).join(" ")}`)
+      yield* finishWait(board, yield* board.task(task))
     })
 
     const cancel = Effect.fn("Talk.cancel")(function*(id: TaskId, reason: string) {

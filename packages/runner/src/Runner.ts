@@ -41,11 +41,6 @@ import { sessionEnv, sessionName, sessionPath, workingDirectory } from "./sessio
 export interface RunnerConfig {
   /** This machine's name, e.g. "mac-1". */
   readonly machine: string
-  /**
-   * The name an older version gave this machine by default (its bare host name). A project with
-   * `working_directory.<former>` and none under `machine` gets one hint in the log to set it again.
-   */
-  readonly formerMachine?: string
   /** The roles this runner serves. */
   readonly roles: ReadonlyArray<Role>
   /** The projects it serves; all when absent. A task with no project (the orchestrator's) is always served. */
@@ -305,33 +300,6 @@ const secretsOf = (config: RunnerConfig, role: Role): ReadonlyArray<string> => {
 const redactor = (secrets: ReadonlyArray<string>): Redact => (text) =>
   secrets.reduce((out, secret) => out.split(secret).join("[redacted]"), text)
 
-/** The projects already hinted about, per runner config: the hint shows once per project. */
-const hinted = new WeakMap<RunnerConfig, Set<string>>()
-
-/**
- * When a project's working directory is saved under the machine's former default name and not
- * under its name, say once how to set it again. Not migrated: the old key may be another machine's.
- */
-const hintFormerMachine = (
-  config: RunnerConfig,
-  project: Option.Option<string>,
-  resolved: { readonly workingDirectory: Option.Option<string>; readonly settings: Readonly<Record<string, string | undefined>> },
-) =>
-  Effect.gen(function*() {
-    const former = config.formerMachine
-    if (former === undefined || former === config.machine || Option.isNone(project) || Option.isSome(resolved.workingDirectory)) return
-    const old = resolved.settings[`working_directory.${former}`]
-    if (old === undefined) return
-    const seen = hinted.get(config) ?? new Set<string>()
-    hinted.set(config, seen)
-    if (seen.has(project.value)) return
-    seen.add(project.value)
-    yield* Effect.logWarning(
-      `working_directory.${former} is set but this machine is now named ${config.machine}; ` +
-        `run: agent-board setting set working_directory.${config.machine} ${old} --project ${project.value}`,
-    )
-  })
-
 /**
  * Build the spec, start the session, record it and post the start line; returns the supervision.
  * A host that cannot start the session (a missing working directory, say) fails the task with the
@@ -345,7 +313,6 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     }
     const resolved = yield* Entries.use((e) => e.resolve({ project: task.project, role: task.for, machine: config.machine }))
     const thread = yield* Read.use((r) => r.thread(task.id))
-    yield* hintFormerMachine(config, task.project, resolved)
     const dir = workingDirectory(task, resolved, config.defaultRoot)
     const agents = yield* config.agents()
     const agent = yield* Effect.fromResult(

@@ -4,7 +4,7 @@ import { Board, BoardClaim } from "./Board.ts"
 import { Caller } from "./Caller.ts"
 import type { Role } from "./chain.ts"
 import { Claim, Claims, ClaimState, type NextOptions, Orphan, RecordedSession } from "./Claims.ts"
-import { addressedIn, failAndRaise, label, readyFor, toTask } from "./internal.ts"
+import { addressedIn, failAndRaise, finishWait, label, readyFor, toTask } from "./internal.ts"
 import type { Task } from "./Read.ts"
 
 /** How long `next` looks before it answers none, and how often it looks again meanwhile. */
@@ -68,7 +68,8 @@ export const ClaimsLive = (options: ClaimsOptions = {}): Layer.Layer<Claims, nev
       })
 
       const state = Effect.fn("Claims.state")(function*(claim: Claim) {
-        const task = yield* board.task(claim.task.id)
+        // A wait its session was stopped in the middle of is finished here (see finishWait).
+        const task = yield* board.task(claim.task.id).pipe(Effect.flatMap((t) => finishWait(board, t)))
         const ours = task.labels[label.claim] === claim.lease && claim.lease.startsWith(`${task.epoch}.`)
         return new ClaimState({
           state: task.state,

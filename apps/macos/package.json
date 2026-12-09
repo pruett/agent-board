@@ -1,2 +1,0 @@
-{ "name": "@agent-board/macos", "private": true, "type": "module",
-  "dependencies": { "@agent-board/ui-runtime": "workspace:*", "effect": "4.1.5" } }

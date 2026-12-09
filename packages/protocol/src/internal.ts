@@ -205,3 +205,22 @@ export const failAndRaise = Effect.fnUntraced(function*(board: Board["Service"],
     }),
   })
 })
+
+/**
+ * Finish a wait that parked `task` (blocked, with `ab.wait`): wait on those tasks and let it go.
+ * The session's `wait` calls it after the block; the runner's check calls it too, since a check that
+ * lands after the block stops the session, and the verb with it. Either may run it, or both at once:
+ * each step leaves the task as it finds it when it is done already. Answers the task as it is after.
+ */
+export const finishWait = Effect.fnUntraced(function*(board: Board["Service"], task: BoardTask) {
+  const on = task.labels[label.waitOn]
+  if (task.state !== "blocked" || on === undefined) return task
+  const needs = on.split(" ").filter((id) => id !== "").map((id) => TaskId.make(id))
+  const same = task.needs.length === needs.length && needs.every((n) => task.needs.includes(n))
+  if (!same) yield* board.setNeeds(task.id, needs)
+  // While it is blocked no one can claim it, so the parked claim's label goes before it is let go.
+  yield* board.removeLabels(task.id, [label.claim])
+  yield* board.unblock(task.id)
+  yield* board.removeLabels(task.id, [label.waitOn])
+  return yield* board.task(task.id)
+})
