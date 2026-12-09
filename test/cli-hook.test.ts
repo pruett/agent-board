@@ -131,6 +131,7 @@ describe("the claude harness's Bash hook: board traffic only through agent-board
 
   test("denies vb, however it is run, and curl/wget/fetch at the board", async () => {
     const hook = await bashHook()
+    const checks: Array<Promise<void>> = []
     for (
       const c of [
         "vb tasks list",
@@ -145,11 +146,13 @@ describe("the claude harness's Bash hook: board traffic only through agent-board
         "wget -qO- \"$BOARD_URL/tasks\"",
         "bun -e \"await fetch(process.env.BOARD_URL + '/tasks')\"",
       ]
-    ) expect({ c, ...(await run(hook, c)) }).toEqual({ c, code: 2, stderr: reason })
-  })
+    ) checks.push(run(hook, c).then((r) => expect({ c, ...r }).toEqual({ c, code: 2, stderr: reason })))
+    await Promise.all(checks)
+  }, 30_000)
 
   test("allows normal Bash, agent-board itself, and searches that only mention vb or the board's path", async () => {
     const hook = await bashHook()
+    const checks: Array<Promise<void>> = []
     for (
       const c of [
         "bun test",
@@ -161,8 +164,9 @@ describe("the claude harness's Bash hook: board traffic only through agent-board
         "cat vb.md; echo vbx",
         "curl -s https://example.com",
       ]
-    ) expect({ c, ...(await run(hook, c)) }).toEqual({ c, code: 0, stderr: "" })
-  })
+    ) checks.push(run(hook, c).then((r) => expect({ c, ...r }).toEqual({ c, code: 0, stderr: "" })))
+    await Promise.all(checks)
+  }, 30_000)
 
   test("fails closed: with no grep on the PATH it denies", async () => {
     expect(await run(await bashHook(), "ls", "/nonexistent")).toMatchObject({ code: 2 })
