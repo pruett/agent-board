@@ -1,0 +1,226 @@
+/**
+ * The runner's watch over HQ in Rex, so a question waiting on the owner always shows in "needs you":
+ *
+ * - Every few seconds it reads the owner's questions from the board. On a new one it nudges the map
+ *   (a file the map checks twice a second, so it reads the board again at once), and opens the map
+ *   beside the orchestrator when no map is running.
+ * - After a CLI install (the agent-board binary on disk changed), it restarts a map still running
+ *   the old binary: the map records, when it starts, its pid, its Rex block and its binary's stamp
+ *   (`map.json`); a stamp that no longer matches the binary on disk is a stale map. The new map
+ *   opens in the old one's place (split below it, then the old block closed), so the layout stays.
+ * - The runner itself is stale then too: it says so once, in its log. It keeps running (its sessions
+ *   and claims are its own, and the next `agent-board up` after it ends starts the new one); a stale
+ *   runner hides no question, since the map reads the board itself. board serve is the Board
+ *   library on Postgres and holds no needs-you logic; a new one takes over when its pane restarts.
+ *
+ * Only the binary's stamp is compared (inode, size, mtime): an install writes a new file, so all
+ * three change. Run from source there is no binary to watch, and no map is ever stale.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
+import { Effect, Result } from "effect"
+import { compiled } from "./sessionBin.ts"
+
+type Env = Readonly<Record<string, string | undefined>>
+
+/** What identifies a file's contents on disk cheaply: changes when the file is replaced or rewritten. */
+export interface FileStat {
+  readonly ino: number
+  readonly size: number
+  readonly mtimeMs: number
+}
+
+/** A binary's stamp: `<inode>:<size>:<mtime>`, or none when it cannot be read. */
+export const stampOf = (stat: FileStat | undefined): string | undefined =>
+  stat === undefined ? undefined : `${stat.ino}:${stat.size}:${Math.trunc(stat.mtimeMs)}`
+
+/** The file's stat from disk, or none. */
+export const diskStat = (path: string): FileStat | undefined => {
+  try {
+    const s = statSync(path)
+    return { ino: s.ino, size: s.size, mtimeMs: s.mtimeMs }
+  } catch {
+    return undefined
+  }
+}
+
+/** This process's binary, when it is a compiled agent-board: what an install replaces. */
+export const ownBinary = (): string | undefined => (compiled() ? process.execPath : undefined)
+
+/** Where HQ's processes leave notes for each other: `$XDG_STATE_HOME/agent-board/hq` (default `~/.local/state`). */
+export const hqStateDir = (env: Env = process.env): string =>
+  join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "agent-board", "hq")
+
+/** The running map's record: who it is, where, and which binary it runs. */
+export interface MapRecord {
+  readonly pid: number
+  /** Its Rex block (`REX_BLOCK`), when it runs in Rex. */
+  readonly block?: string
+  readonly cwd: string
+  readonly argv: ReadonlyArray<string>
+  /** The binary it runs and that binary's stamp when the map started; none when run from source. */
+  readonly binary?: string
+  readonly stamp?: string
+}
+
+const mapRecordPath = (env: Env) => join(hqStateDir(env), "map.json")
+const nudgePath = (env: Env) => join(hqStateDir(env), "map-nudge")
+
+const writeAtomic = (path: string, text: string) => {
+  mkdirSync(join(path, ".."), { recursive: true })
+  const tmp = `${path}.${process.pid}.tmp`
+  writeFileSync(tmp, text)
+  renameSync(tmp, path)
+}
+
+/** The map writes this when it starts. */
+export const writeMapRecord = (record: MapRecord, env: Env = process.env) => writeAtomic(mapRecordPath(env), JSON.stringify(record))
+
+export const readMapRecord = (env: Env = process.env): MapRecord | undefined => {
+  try {
+    const r = JSON.parse(readFileSync(mapRecordPath(env), "utf8")) as MapRecord
+    return typeof r.pid === "number" && Array.isArray(r.argv) ? r : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Nudge the map: it reads the board again within half a second. */
+export const nudgeMap = (ids: ReadonlyArray<string>, env: Env = process.env) => writeAtomic(nudgePath(env), `${Date.now()} ${ids.join(",")}\n`)
+
+/** The nudge's stamp, for the map to tell a new nudge from the last one it acted on. */
+export const nudgeStamp = (env: Env = process.env): string | undefined =>
+  existsSync(nudgePath(env)) ? stampOf(diskStat(nudgePath(env))) : undefined
+
+/** Whether a process is alive. */
+export const pidAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return (e as { code?: string }).code === "EPERM"
+  }
+}
+
+// --- The watch ----------------------------------------------------------------------------------
+
+/** What the watch needs from the world; tests give fakes (a fake file system and clock). */
+export interface WatchDeps {
+  /** The agent-board binary installs replace, or none (run from source). */
+  readonly binary: string | undefined
+  readonly stat: (path: string) => FileStat | undefined
+  readonly now: () => number
+  /** The ids of the questions waiting on the owner, or why the board could not be read. */
+  readonly questions: Effect.Effect<Result.Result<ReadonlyArray<string>, string>>
+  readonly mapRecord: () => MapRecord | undefined
+  /** Whether the recorded map is still running (its process, and its block when it has one). */
+  readonly mapAlive: (record: MapRecord) => Effect.Effect<boolean>
+  /** Open a new map in the old one's place and close the old one. */
+  readonly restartMap: (record: MapRecord) => Effect.Effect<void, string>
+  /** Open the map in HQ, beside the orchestrator. */
+  readonly openMap: Effect.Effect<void, string>
+  readonly nudge: (ids: ReadonlyArray<string>) => void
+  readonly log: (level: "info" | "warn", message: string) => Effect.Effect<void>
+}
+
+export interface WatchState {
+  /** The questions seen at the last good read. */
+  readonly seen: ReadonlySet<string>
+  /** The binary's stamp when this runner started. */
+  readonly runnerStamp: string | undefined
+  readonly warnedSelf: boolean
+  /** When the map was last restarted or opened: no second try within `retryMs` of it. */
+  readonly mapActionAt: number | undefined
+  readonly lastError: string | undefined
+}
+
+/** How long after restarting or opening the map before trying again (it may not have written its record yet). */
+export const retryMs = 30_000
+
+export const initialState = (deps: Pick<WatchDeps, "binary" | "stat">): WatchState => ({
+  seen: new Set(),
+  runnerStamp: deps.binary === undefined ? undefined : stampOf(deps.stat(deps.binary)),
+  warnedSelf: false,
+  mapActionAt: undefined,
+  lastError: undefined,
+})
+
+/** Whether a map record is of a map running an older binary than the one now on disk. */
+export const staleMap = (record: MapRecord, current: string | undefined): boolean =>
+  record.stamp !== undefined && current !== undefined && record.stamp !== current
+
+/** One look: the runner's own binary, the map's, then the owner's questions. Never fails. */
+export const tick = (deps: WatchDeps, state: WatchState): Effect.Effect<WatchState> =>
+  Effect.gen(function*() {
+    let next = state
+    const now = deps.now()
+    const current = deps.binary === undefined ? undefined : stampOf(deps.stat(deps.binary))
+    if (!next.warnedSelf && current !== undefined && next.runnerStamp !== undefined && current !== next.runnerStamp) {
+      yield* deps.log("warn", `agent-board changed on disk (${deps.binary}) since this runner started: it runs the old code until it is restarted`)
+      next = { ...next, warnedSelf: true }
+    }
+    const waited = next.mapActionAt === undefined || now - next.mapActionAt >= retryMs
+    const record = deps.mapRecord()
+    const alive = record === undefined ? false : yield* deps.mapAlive(record)
+    if (record !== undefined && alive && waited && staleMap(record, current)) {
+      const done = yield* Effect.result(deps.restartMap(record))
+      yield* Result.isSuccess(done)
+        ? deps.log("info", `restarted the HQ map (pid ${record.pid}): it ran an agent-board older than the one on disk`)
+        : deps.log("warn", `could not restart the stale HQ map: ${done.failure}`)
+      next = { ...next, mapActionAt: now }
+    }
+
+    const read = yield* deps.questions
+    if (Result.isFailure(read)) {
+      if (read.failure !== next.lastError) yield* deps.log("warn", `could not read the owner's questions: ${read.failure}`)
+      return { ...next, lastError: read.failure }
+    }
+    if (next.lastError !== undefined) yield* deps.log("info", "the owner's questions can be read again")
+    next = { ...next, lastError: undefined }
+    const fresh = read.success.filter((id) => !next.seen.has(id))
+    if (fresh.length > 0) {
+      yield* deps.log("info", `new question${fresh.length === 1 ? "" : "s"} for the owner: ${fresh.map((id) => `#${id}`).join(" ")}`)
+      deps.nudge(read.success)
+      if (!alive && (next.mapActionAt === undefined || now - next.mapActionAt >= retryMs)) {
+        const opened = yield* Effect.result(deps.openMap)
+        yield* Result.isSuccess(opened)
+          ? deps.log("info", "opened the HQ map, which was not running, to show it")
+          : deps.log("warn", `no HQ map to show it, and it could not be opened: ${opened.failure}`)
+        next = { ...next, mapActionAt: now }
+      }
+    }
+    return { ...next, seen: new Set(read.success) }
+  })
+
+/** Watch HQ forever, one look every `every` milliseconds. */
+export const watchHq = (deps: WatchDeps, every = 2_000): Effect.Effect<never> =>
+  Effect.gen(function*() {
+    let state = initialState(deps)
+    for (;;) {
+      state = yield* tick(deps, state)
+      yield* Effect.sleep(every)
+    }
+  })
+
+// --- In Rex -------------------------------------------------------------------------------------
+
+/**
+ * Restart a map in Rex in its own place: a new map split below the old block, the old block then
+ * closed so the new one fills its space. The new map runs the recorded argv: the same path, so
+ * the binary now on disk.
+ */
+export const rexRestartMap = (
+  run: (argv: ReadonlyArray<string>) => Effect.Effect<{ readonly exitCode: number; readonly stderr: string; readonly stdout: string }, unknown>,
+  mapName: string,
+) =>
+(record: MapRecord): Effect.Effect<void, string> =>
+  Effect.gen(function*() {
+    if (record.block === undefined) return yield* Effect.fail("the map is not in Rex (it recorded no block)")
+    const opened = yield* run([
+      "rex", "run", "-s", record.block, "-b", record.block, "--split", "below", "--ratio", "50",
+      "--label", mapName, "--focus=false", "-c", record.cwd, "--json", "--", ...record.argv,
+    ]).pipe(Effect.mapError((e) => String((e as { reason?: string }).reason ?? e)))
+    if (opened.exitCode !== 0) return yield* Effect.fail(`rex could not open the new map: ${(opened.stderr || opened.stdout).trim().split("\n")[0]}`)
+    yield* run(["rex", "block", "close", "-s", record.block, record.block]).pipe(Effect.ignore)
+  })

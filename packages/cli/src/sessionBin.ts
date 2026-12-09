@@ -18,7 +18,7 @@ import { basename, dirname, join } from "node:path"
 type Env = Readonly<Record<string, string | undefined>>
 
 /** Whether this process is a compiled binary (its entry point is in bun's embedded file system). */
-const compiled = (): boolean => Bun.main.startsWith("/$bunfs/") || /^[A-Z]:\\~BUN\\/.test(Bun.main)
+export const compiled = (): boolean => Bun.main.startsWith("/$bunfs/") || /^[A-Z]:\\~BUN\\/.test(Bun.main)
 
 const quote = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`
 

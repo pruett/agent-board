@@ -1,6 +1,7 @@
 /**
  * `map`: the HQ map in Rex. Every two seconds it reads HQ and every project session from Rex,
- * and every six the questions waiting on the owner from the board (as the owner). It draws what
+ * and every six the questions waiting on the owner from the board (as the owner), and at once when
+ * the runner nudges it about a new one (hqWatch.ts); a read that fails shows as an error line. It draws what
  * needs the owner first (those questions, then agents whose terminals report blocked or failed),
  * each under a letter: a question's letter opens an answer line, sent as `agent-board answer
  * <task> --response <id>` under a response id shown before it is sent (a failed send keeps the id
@@ -20,6 +21,7 @@ import { printJson } from "../io.ts"
 import { asCaller } from "../who.ts"
 import { newResponseId } from "../answers.ts"
 import { self, sh } from "./up.ts"
+import { diskStat, nudgeStamp, ownBinary, stampOf, writeMapRecord } from "../hqWatch.ts"
 
 /** The questions waiting on the owner, as the map and the palette show them. */
 export const toOwnerAsks = (qs: ReadonlyArray<OwnerQuestion>): ReadonlyArray<OwnerAsk> =>
@@ -191,6 +193,21 @@ export const map = Command.make(
       })
     ).pipe(Effect.catch(() => Effect.void))
 
+    // Who this map is, for the runner's watch: it restarts a map whose binary an install replaced.
+    const binary = ownBinary()
+    const stamp = binary === undefined ? undefined : stampOf(diskStat(binary))
+    yield* Effect.sync(() =>
+      writeMapRecord({
+        pid: process.pid,
+        ...(process.env.REX_BLOCK ? { block: process.env.REX_BLOCK } : {}),
+        cwd: process.cwd(),
+        argv: [...self(), "map"],
+        ...(binary === undefined ? {} : { binary }),
+        ...(stamp === undefined ? {} : { stamp }),
+      })
+    ).pipe(Effect.ignore)
+    let nudged = nudgeStamp()
+
     let frame = 0
     const frameOnce = Effect.gen(function*() {
       if (last === undefined) return
@@ -207,6 +224,12 @@ export const map = Command.make(
 
     const draw = Effect.gen(function*() {
       for (;; frame++) {
+        // A nudge from the runner (a new question for the owner): read the board now.
+        const nudge = nudgeStamp()
+        if (nudge !== nudged) {
+          nudged = nudge
+          yield* readQuestions
+        }
         // Rex every 2 s (4 frames); the spinner turns every half second.
         if (frame % 4 === 0) {
           // The board every 6 s; Rex every 2 s.

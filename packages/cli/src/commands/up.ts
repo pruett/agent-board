@@ -136,7 +136,7 @@ const upRex = Effect.fn(function*(settings: Settings) {
   const mapRunning = yield* run(hq.live(Rex.mapName)).pipe(Effect.mapError(toRefused))
   const map = Option.isSome(mapRunning)
     ? mapRunning.value
-    : yield* run(hq.split(orchestrator.value, "right", 60, Rex.mapName, homedir(), [...self(), "map"])).pipe(Effect.mapError(toRefused))
+    : yield* run(hq.openMap(homedir(), [...self(), "map"])).pipe(Effect.mapError(toRefused))
   yield* Console.log(`map: ${Option.isSome(mapRunning) ? "running" : "started"} (${map})`)
 
   // The logs tab: board serve on top, the Postgres log under it, the runner at the bottom. With a

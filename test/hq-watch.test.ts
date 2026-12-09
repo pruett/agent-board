@@ -1,0 +1,202 @@
+/**
+ * The runner's watch over HQ (packages/cli/src/hqWatch.ts), on a fake file system and clock: a new
+ * owner question nudges the map (and opens one when none runs); a CLI install (the binary's stamp
+ * changes) restarts the map still running the old binary, once, and the runner says it is stale.
+ */
+import { describe, expect, test } from "bun:test"
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Effect, Result } from "effect"
+import {
+  type FileStat,
+  initialState,
+  type MapRecord,
+  nudgeMap,
+  nudgeStamp,
+  readMapRecord,
+  retryMs,
+  rexRestartMap,
+  stampOf,
+  staleMap,
+  tick,
+  type WatchDeps,
+  type WatchState,
+  writeMapRecord,
+} from "../packages/cli/src/hqWatch.ts"
+
+const BIN = "/usr/local/bin/agent-board"
+
+/** A fake world: one binary on a fake disk, a clock, a board's questions, a map; every action logged. */
+const world = () => {
+  const w = {
+    disk: new Map<string, FileStat>([[BIN, { ino: 1, size: 100, mtimeMs: 1_000 }]]),
+    clock: 0,
+    questions: Result.succeed<ReadonlyArray<string>, string>([]) as Result.Result<ReadonlyArray<string>, string>,
+    map: undefined as MapRecord | undefined,
+    mapRunning: true,
+    actions: [] as Array<string>,
+    logs: [] as Array<string>,
+  }
+  const deps: WatchDeps = {
+    binary: BIN,
+    stat: (p) => w.disk.get(p),
+    now: () => w.clock,
+    questions: Effect.sync(() => w.questions),
+    mapRecord: () => w.map,
+    mapAlive: () => Effect.sync(() => w.mapRunning),
+    restartMap: (r) =>
+      Effect.sync(() => {
+        w.actions.push(`restart ${r.pid}`)
+      }),
+    openMap: Effect.sync(() => {
+      w.actions.push("open")
+    }),
+    nudge: (ids) => w.actions.push(`nudge ${ids.join(",")}`),
+    log: (level, m) => Effect.sync(() => void w.logs.push(`${level}: ${m}`)),
+  }
+  /** A map started now, on the binary as it is on disk. */
+  const startMap = (pid: number) => {
+    w.map = { pid, block: "block:m", cwd: "/", argv: [BIN, "map"], binary: BIN, stamp: stampOf(w.disk.get(BIN))! }
+    w.mapRunning = true
+  }
+  /** `bun run build:cli` over the installed binary: a new file. */
+  const install = () => {
+    const old = w.disk.get(BIN)!
+    w.disk.set(BIN, { ino: old.ino + 1, size: old.size + 7, mtimeMs: w.clock + 5_000 })
+  }
+  let state: WatchState = initialState(deps)
+  const step = async () => {
+    state = await Effect.runPromise(tick(deps, state))
+    return state
+  }
+  return { w, deps, startMap, install, step }
+}
+
+describe("the stale-binary detector", () => {
+  test("a map is stale once the binary on disk changes, and not before", () => {
+    const { w, startMap, install } = world()
+    startMap(10)
+    const current = () => stampOf(w.disk.get(BIN))
+    expect(staleMap(w.map!, current())).toBe(false)
+    install()
+    expect(staleMap(w.map!, current())).toBe(true)
+    // From source (no stamp recorded) or no binary to read: never stale.
+    expect(staleMap({ ...w.map!, stamp: undefined } as MapRecord, current())).toBe(false)
+    expect(staleMap(w.map!, undefined)).toBe(false)
+  })
+
+  test("after an install the watch restarts the stale map once, and warns once that the runner is stale too", async () => {
+    const { w, startMap, install, step } = world()
+    startMap(10)
+    await step()
+    expect(w.actions).toEqual([])
+    w.clock += 2_000
+    install()
+    await step()
+    expect(w.actions).toEqual(["restart 10"])
+    expect(w.logs.filter((l) => l.startsWith("warn:"))).toEqual([
+      `warn: agent-board changed on disk (${BIN}) since this runner started: it runs the old code until it is restarted`,
+    ])
+    // The new map has not written its record yet: no second restart before retryMs.
+    w.clock += 2_000
+    await step()
+    expect(w.actions).toEqual(["restart 10"])
+    // The new map starts on the new binary: nothing more to do, even after retryMs.
+    startMap(11)
+    w.clock += retryMs
+    await step()
+    expect(w.actions).toEqual(["restart 10"])
+    expect(w.logs.filter((l) => l.startsWith("warn:"))).toHaveLength(1)
+  })
+
+  test("a map that never came back is restarted again after retryMs", async () => {
+    const { w, startMap, install, step } = world()
+    startMap(10)
+    install()
+    await step()
+    w.clock += retryMs
+    await step()
+    expect(w.actions).toEqual(["restart 10", "restart 10"])
+  })
+
+  test("a map that is not running is not restarted, and a map from source is never stale", async () => {
+    const { w, startMap, install, step } = world()
+    startMap(10)
+    w.mapRunning = false
+    install()
+    await step()
+    startMap(12)
+    w.map = { ...w.map!, stamp: undefined } as MapRecord
+    install()
+    w.clock += retryMs
+    await step()
+    expect(w.actions).toEqual([])
+  })
+})
+
+describe("new owner questions", () => {
+  test("a new question nudges the map with every question waiting; one already seen does not", async () => {
+    const { w, startMap, step } = world()
+    startMap(10)
+    w.questions = Result.succeed(["412"])
+    await step()
+    expect(w.actions).toEqual(["nudge 412"])
+    await step()
+    w.questions = Result.succeed(["412", "415"])
+    await step()
+    expect(w.actions).toEqual(["nudge 412", "nudge 412,415"])
+    expect(w.logs).toContain("info: new question for the owner: #415")
+  })
+
+  test("with no map running, a new question opens one", async () => {
+    const { w, step } = world()
+    w.questions = Result.succeed(["412"])
+    await step()
+    expect(w.actions).toEqual(["nudge 412", "open"])
+  })
+
+  test("a board read error is logged once, and is not taken for 'no questions'", async () => {
+    const { w, startMap, step } = world()
+    startMap(10)
+    w.questions = Result.succeed(["412"])
+    await step()
+    w.questions = Result.fail("connect ECONNREFUSED")
+    await step()
+    await step()
+    expect(w.logs.filter((l) => l.includes("ECONNREFUSED"))).toEqual(["warn: could not read the owner's questions: connect ECONNREFUSED"])
+    // Back again with the same question: it was never forgotten, so no new nudge.
+    w.questions = Result.succeed(["412"])
+    await step()
+    expect(w.actions).toEqual(["nudge 412"])
+    expect(w.logs).toContain("info: the owner's questions can be read again")
+  })
+})
+
+describe("the files HQ shares", () => {
+  test("the map's record and the nudge, under XDG_STATE_HOME", () => {
+    const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "hq-watch-")) }
+    expect(readMapRecord(env)).toBeUndefined()
+    const record: MapRecord = { pid: 42, block: "block:m", cwd: "/tmp", argv: [BIN, "map"], binary: BIN, stamp: "1:2:3" }
+    writeMapRecord(record, env)
+    expect(readMapRecord(env)).toEqual(record)
+    expect(nudgeStamp(env)).toBeUndefined()
+    nudgeMap(["412"], env)
+    const first = nudgeStamp(env)
+    expect(first).toBeDefined()
+    nudgeMap(["412", "415"], env)
+    expect(nudgeStamp(env)).not.toBe(first)
+  })
+
+  test("a Rex restart opens the new map below the old block, then closes the old one", async () => {
+    const calls: Array<ReadonlyArray<string>> = []
+    const run = (argv: ReadonlyArray<string>) => Effect.sync(() => (calls.push(argv), { exitCode: 0, stdout: "{}", stderr: "" }))
+    await Effect.runPromise(rexRestartMap(run, "ab-map")({ pid: 1, block: "block:m", cwd: "/home", argv: [BIN, "map"] }))
+    expect(calls).toEqual([
+      ["rex", "run", "-s", "block:m", "-b", "block:m", "--split", "below", "--ratio", "50", "--label", "ab-map", "--focus=false", "-c", "/home", "--json", "--", BIN, "map"],
+      ["rex", "block", "close", "-s", "block:m", "block:m"],
+    ])
+    const failed = await Effect.runPromise(Effect.result(rexRestartMap(run, "ab-map")({ pid: 1, cwd: "/", argv: [] })))
+    expect(Result.isFailure(failed)).toBe(true)
+  })
+})

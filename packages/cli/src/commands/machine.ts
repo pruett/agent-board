@@ -1,7 +1,9 @@
 /** The machine: init (the settings file) and the runner. */
-import { Console, Duration, Effect, FileSystem, Layer, Logger, Option, Path, Redacted, Schema, Semaphore } from "effect"
+import { homedir } from "node:os"
+import { ChildProcessSpawner } from "effect/process"
+import { Console, Duration, Effect, FileSystem, Layer, Logger, Option, Path, Redacted, Result, Schema, Semaphore } from "effect"
 import { Command, Flag } from "effect/cli"
-import { Entries, protocolLayer, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
+import { Entries, protocolLayer, Read, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
 import { Host, run as runRunner, Runner, type RunnerConfig, SessionSpec, withPreflight } from "@agent-board/runner"
 import * as Headless from "@agent-board/host-headless"
 import * as Herdr from "@agent-board/host-herdr"
@@ -14,6 +16,9 @@ import { Refused, Usage } from "../errors.ts"
 import { json, printJson } from "../io.ts"
 import { machineId } from "../machineId.ts"
 import { sessionBinDir } from "../sessionBin.ts"
+import { diskStat, nudgeMap, ownBinary, pidAlive, readMapRecord, rexRestartMap, watchHq } from "../hqWatch.ts"
+import { reasonOf } from "./map.ts"
+import { self } from "./up.ts"
 import {
   BoardUrl,
   decodeSettings,
@@ -243,7 +248,40 @@ export const runner = Command.make(
         Effect.annotateLogs({ serving: role }),
       )
     )
-    yield* Effect.all(each, { concurrency: "unbounded", discard: true }).pipe(
+    // In Rex, the runner keeps HQ's map showing every question waiting on the owner (hqWatch.ts).
+    const spawner = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>()
+    const rexLayer = Rex.RexCommands.layer.pipe(Layer.provide(Layer.succeedContext(spawner)))
+    const rexRun = (argv: ReadonlyArray<string>) => Rex.RexCommands.use((r) => r.run(argv)).pipe(Effect.provide(rexLayer))
+    const watch = hostName !== "rex" ? [] : [
+      watchHq({
+        binary: ownBinary(),
+        stat: diskStat,
+        now: Date.now,
+        questions: Read.use((r) => r.questions()).pipe(
+          Effect.provide(protocolLayer(boardConfig, caller("owner"))),
+          Effect.map((qs) => Result.succeed(qs.map((q) => String(q.task.id)))),
+          Effect.catch((e) => Effect.succeed(Result.fail(reasonOf(e)))),
+        ),
+        mapRecord: () => readMapRecord(),
+        mapAlive: (record) => Effect.sync(() => pidAlive(record.pid)),
+        restartMap: rexRestartMap(rexRun, Rex.mapName),
+        openMap: Rex.hq.pipe(
+          Effect.flatMap((hq) => hq.openMap(homedir(), [...self(), "map"])),
+          Effect.provide(rexLayer),
+          Effect.mapError((e) => e.reason),
+          Effect.asVoid,
+        ),
+        nudge: (ids) => {
+          try {
+            nudgeMap(ids)
+          } catch {
+            // The map still reads the board every few seconds.
+          }
+        },
+        log: (level, message) => (level === "warn" ? Effect.logWarning(message) : Effect.logInfo(message)).pipe(Effect.annotateLogs({ watching: "hq" })),
+      }),
+    ]
+    yield* Effect.all([...each, ...watch], { concurrency: "unbounded", discard: true }).pipe(
       Effect.provide(host),
       Effect.provide(Logger.layer([o.json ? Logger.consoleJson : Logger.consoleLogFmt])),
     )

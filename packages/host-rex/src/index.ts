@@ -40,7 +40,7 @@ export {
   runnerName,
   standingName,
 } from "./names.ts"
-import { hqLabel, logsOrder, logsTitle, postgresName, projectLabel, projectPrefix, standingName } from "./names.ts"
+import { hqLabel, logsOrder, logsTitle, mapName, postgresName, projectLabel, projectPrefix, standingName } from "./names.ts"
 
 /** Whether a handle id names a standing session (a label) rather than a block (`block:…`). */
 export const isStanding = (id: string): boolean => id.startsWith("ab-")
@@ -408,7 +408,18 @@ export const hq = Effect.gen(function*() {
     yield* rex.rex(["--timeout", "3s", "do", "session.select", `session_id=${session.session_id}`]).pipe(Effect.ignore)
   })
 
-  return { live, split, logs, select }
+  /** The HQ map, `argv`, beside the orchestrator (60% of HQ's tab, on the right); returns its block. */
+  const openMap = (cwd: string, argv: ReadonlyArray<string>) =>
+    Effect.gen(function*() {
+      const orchestrator = yield* live(standingName("orchestrator"))
+      if (Option.isNone(orchestrator)) return yield* fail("map", "no orchestrator in HQ to open the map beside; run agent-board up")
+      return yield* split(orchestrator.value, "right", 60, mapName, cwd, argv)
+    })
+
+  /** Close a block; a block already gone is not a failure. */
+  const close = (blockId: string) => rex.rex(["block", "close", "-s", blockId, blockId]).pipe(Effect.ignore)
+
+  return { live, split, logs, select, openMap, close }
 })
 
 /** The Rex Host over a `RexCommands` the caller provides (tests use a fake). */
