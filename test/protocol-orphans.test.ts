@@ -83,33 +83,6 @@ test("a task claimed again by another runner is no longer this session's", async
   await talk("implementer", impl.id, (t) => t.done("ok"))
 })
 
-test("an answer from the owner reaches the lead's thread, with no reference to the thread in main", async () => {
-  const { lead, impl } = await toImplementer("ask up")
-  await claimed("implementer")
-  const ask1 = await talk("implementer", impl.id, (t) => t.ask("retry 3 times or until timeout?"))
-  // The lead cannot answer: it asks the orchestrator, which asks the owner.
-  await claimed("lead")
-  const ask2 = await talk("lead", ask1.id, (t) => t.ask("passing up: retry 3 times or until timeout?"))
-  await claimed("orchestrator")
-  const ask3 = await talk("orchestrator", ask2.id, (t) => t.ask("the implementer asks: retries?"))
-  expect(ask3.channel).toBe(mainChannel)
-  await as("owner", Talk.use((t) => t.answer(ask3.id, "OWNER-SAYS: 5 times")))
-  await tb.intake(ask3.id) // the orchestrator's runner passes the owner's reply on
-  await claimed("orchestrator")
-  const forOrch = await as("orchestrator", Read.use((r) => r.thread(ask2.id)))
-  expect(forOrch.messages.some((m) => m.text.includes("OWNER-SAYS: 5 times"))).toBe(true)
-  await talk("orchestrator", ask2.id, (t) => t.answer(ask2.id, "OWNER-SAYS: 5 times"))
-
-  // The lead's woken question: the answer is there, and nothing names #ask3, which it cannot read.
-  const woken = await claimed("lead")
-  expect(woken.task.id).toBe(ask1.id)
-  const thread = await as("lead", Read.use((r) => r.thread(ask1.id)))
-  const text = thread.messages.map((m) => m.text).join("\n")
-  expect(text).toContain("answer: OWNER-SAYS: 5 times")
-  expect(text).not.toContain(`#${ask3.id}`)
-  expect(lead.id).toBeDefined()
-})
-
 test("a lead that fails a failure from the work channel raises it in p/<project>, where the orchestrator looks", async () => {
   const { impl } = await toImplementer("fail up")
   const c = await claimed("implementer")

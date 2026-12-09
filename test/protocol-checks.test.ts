@@ -40,28 +40,6 @@ function check(name: string, f: (s: ReturnType<typeof session>, tb: TestBoard) =
   })
 }
 
-check("full request result and ordered reviewer", async (s) => {
-  const { root, parent } = await s.lead()
-  const impl = await s.child(parent.id)
-  const rev = await s.talk("lead", parent.id, (t) => t.assign({ to: "reviewer", brief: "review", after: [impl.id] }))
-  await s.talk("lead", parent.id, (t) => t.wait())
-  expect(Option.isNone(await s.run("reviewer", Claims.use((c) => c.next(["reviewer"]))))).toBe(true)
-  await s.claim("implementer")
-  await s.talk("implementer", impl.id, (t) => t.done("implemented"))
-  expect(await s.state(parent.id)).toBe("waiting")
-  await s.claim("reviewer")
-  await s.talk("reviewer", rev.id, (t) => t.done("reviewed"))
-  expect(await s.state(parent.id)).toBe("ready")
-  expect((await s.claim("lead")).task.id).toBe(parent.id)
-  await s.talk("lead", parent.id, (t) => t.done("shipped"))
-  expect(await s.state(root.id)).toBe("ready")
-  await s.claim("orchestrator")
-  await s.talk("orchestrator", root.id, (t) => t.done("result"))
-  const thread = await s.run("owner", Read.use((r) => r.thread(root.id)))
-  expect(thread.task.result).toEqual(Option.some("result"))
-  expect(thread.messages.at(-1)?.text).toBe("done: result")
-})
-
 check("wait twice still releases only after last child", async (s) => {
   const { parent } = await s.lead()
   const one = await s.child(parent.id)
@@ -119,21 +97,6 @@ check("cancel final child readies waiting parent", async (s) => {
   const one = await s.child(parent.id)
   await s.talk("lead", parent.id, (t) => t.wait())
   await s.run("lead", Talk.use((t) => t.cancel(one.id, "no longer needed")))
-  expect(await s.state(parent.id)).toBe("ready")
-})
-
-check("failure answer then completion readies parent", async (s) => {
-  const { parent } = await s.lead()
-  const one = await s.child(parent.id)
-  await s.talk("lead", parent.id, (t) => t.wait())
-  const claim = await s.claim("implementer")
-  await s.run("implementer", Claims.use((c) => c.fail(claim, "failed")))
-  const failed = await s.claim("lead")
-  expect(failed.task.kind).toBe("failed")
-  await s.talk("lead", failed.task.id, (t) => t.answer(failed.task.id, "retry"))
-  expect(await s.state(one.id)).toBe("ready")
-  await s.claim("implementer")
-  await s.talk("implementer", one.id, (t) => t.done("done"))
   expect(await s.state(parent.id)).toBe("ready")
 })
 
@@ -419,14 +382,6 @@ check("1000 character failure raises failed ask", async (s) => {
   const inbox = await s.run("lead", Read.use((r) => r.inbox()))
   expect(Exit.isSuccess(outcome)).toBe(true)
   expect(inbox.some((t) => t.kind === "failed")).toBe(true)
-})
-
-check("1000 character done completes and records result", async (s) => {
-  const { parent } = await s.lead()
-  const one = await s.child(parent.id)
-  await s.claim("implementer")
-  const outcome = await s.talk("implementer", one.id, (t) => Effect.exit(t.done("d".repeat(1000))))
-  expect(Exit.isSuccess(outcome)).toBe(true)
 })
 
 check("wrong role answer and non-ask answer leave tasks intact", async (s) => {

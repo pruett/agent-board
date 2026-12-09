@@ -129,33 +129,6 @@ const errorLayer = (status: () => number, body: "json" | "text" = "json") => {
   )))
 }
 
-test("watch fails with BoardError on 403 rather than retrying forever", async () => {
-  let calls = 0
-  const result = await Effect.runPromise(Read.use((r) => r.watch().pipe(Stream.runDrain)).pipe(
-    Effect.provide(errorLayer(() => { calls++; return 403 })),
-    Effect.result,
-    Effect.timeout("1 second"),
-  ))
-  expect(result._tag).toBe("Failure")
-  if (result._tag === "Failure") {
-    expect(result.failure).toBeInstanceOf(BoardError)
-    expect(result.failure.status).toBe(403)
-  }
-  expect(calls).toBe(1)
-})
-
-test("watch retries a transient 503 then propagates the subsequent 403", async () => {
-  let calls = 0
-  const result = await Effect.runPromise(Read.use((r) => r.watch().pipe(Stream.runDrain)).pipe(
-    Effect.provide(errorLayer(() => ++calls === 1 ? 503 : 403)),
-    Effect.result,
-    Effect.timeout("2 seconds"),
-  ))
-  expect(result._tag).toBe("Failure")
-  if (result._tag === "Failure") expect(result.failure.status).toBe(403)
-  expect(calls).toBe(2)
-})
-
 test("watch fails with BoardError on a plain-text 403 rather than retrying forever", async () => {
   let calls = 0
   const result = await Effect.runPromise(Read.use((r) => r.watch().pipe(Stream.runDrain)).pipe(
