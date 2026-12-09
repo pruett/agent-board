@@ -1,0 +1,13 @@
+{
+  "name": "@agent-board/gateway",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@agent-board/bot-tokens": "workspace:*",
+    "@agent-board/protocol": "workspace:*",
+    "effect": "4.1.5"
+  }
+}

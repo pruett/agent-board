@@ -1,0 +1,325 @@
+/**
+ * The gateway server: the HTTP API from api.ts, on one HttpRouter, as a fetch handler. Each call:
+ * the bearer token is resolved to its bot (401 when unknown or revoked), the bot's token buckets are
+ * charged (429 when empty), and the verb runs through the protocol's services as the bot, over the
+ * private board with the gateway's own board token. One JSON log line per call: time, token id (never
+ * the token), role, verb, task, status, ms, and the error's tag; never what the bot sent.
+ *
+ * Only `/v1/<verb>` and `/healthz` are served: nothing passes through to the board, so its routes
+ * and inspector stay private.
+ */
+import { Duration, Effect, Layer, Option, Redacted } from "effect"
+import { FetchHttpClient, HttpClient, HttpRouter, HttpServer, HttpServerRequest } from "effect/http"
+import { HttpApiBuilder } from "effect/http-api"
+import * as RateLimiter from "effect/persistence/RateLimiter"
+import {
+  Board,
+  type BoardError,
+  Caller,
+  ClaimsLive,
+  EntriesLive,
+  ReadLive,
+  TalkLive,
+  type TaskId,
+} from "@agent-board/protocol"
+import { BotTokenStore, type ResolvedBot, resolve } from "@agent-board/bot-tokens"
+import { BotAuth, GatewayApi } from "./api.ts"
+import { Conflict, NotFound, RateLimited, Refused, Unauthorized, Unavailable, type VerbError } from "./errors.ts"
+import { type Protocol, Session, verbList } from "./verbs.ts"
+
+/** Calls a token may make: a bucket of `burst` refilled at `perMinute`; posting verbs also draw on a bucket of `postingPerMinute`. */
+export interface RateLimits {
+  readonly perMinute: number
+  readonly burst: number
+  readonly postingPerMinute: number
+}
+
+export const defaultLimits: RateLimits = { perMinute: 60, burst: 20, postingPerMinute: 10 }
+
+/** The largest request body the gateway reads. Every text field is capped well below it. */
+export const MAX_BODY = 64 * 1024
+
+export interface GatewayOptions {
+  /** The private board, and the gateway's own agent token for it (never the owner's). */
+  readonly board: { readonly url: string; readonly token: Redacted.Redacted<string>; readonly lease?: number }
+  readonly limits?: Partial<RateLimits>
+  /** Where a log line goes; stdout by default. */
+  readonly log?: (line: string) => void
+  readonly now?: () => Date
+}
+
+/** What one call's log line says, filled in as the call goes. */
+type CallRecord = { token?: string; role?: string; task?: string }
+
+/** Each request's record, by the web Request it came as. */
+const records = new WeakMap<object, CallRecord>()
+
+const recordOf = (request: HttpServerRequest.HttpServerRequest): CallRecord => {
+  const found = records.get(request.source)
+  if (found !== undefined) return found
+  const made: CallRecord = {}
+  records.set(request.source, made)
+  return made
+}
+
+/** A protocol failure as the verb error a bot sees. */
+export const toVerbError = (e: { readonly _tag: string }): VerbError => {
+  switch (e._tag) {
+    case "Refused":
+    case "NotFound":
+    case "Conflict":
+    case "RateLimited":
+    case "Unavailable":
+      return e as VerbError
+    case "NotAllowed":
+    case "NoCurrentTask":
+      return new Refused({ reason: e._tag, message: (e as unknown as { reason: string }).reason })
+    case "BoardError": {
+      const b = e as BoardError
+      if (b.status === 404 || b.code === "not_found") return new NotFound({ message: b.reason })
+      if (b.status === 401 || b.status === 403) {
+        return new Refused({ reason: "BoardRefused", message: `the board refused the gateway: ${b.reason}` })
+      }
+      if (b.code !== undefined || (b.status !== undefined && b.status < 500)) {
+        return new Conflict({ ...(b.code === undefined ? {} : { code: b.code }), message: b.reason })
+      }
+      return new Unavailable({ message: `the board failed: ${b.reason}` })
+    }
+    default:
+      return new Unavailable({ message: `the gateway failed (${e._tag})` })
+  }
+}
+
+/** The protocol's services for one call, as the bot, with `task` as its current task. */
+const protocolFor = (options: GatewayOptions, bot: ResolvedBot, task: TaskId | undefined, client: HttpClient.HttpClient) =>
+  Layer.mergeAll(TalkLive, ReadLive, EntriesLive, ClaimsLive({ wait: 0 })).pipe(
+    Layer.provideMerge(Layer.merge(
+      Board.layer({
+        url: options.board.url,
+        token: Redacted.value(options.board.token),
+        from: bot.caller.role,
+        ...(options.board.lease === undefined ? {} : { lease: options.board.lease }),
+      }),
+      Caller.layer({ ...bot.caller, task: Option.fromNullishOr(task) }),
+    )),
+    Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+  ) as Layer.Layer<Protocol>
+
+/** Bot-token auth: the Session for the call, or 401. */
+const BotAuthLive = (options: GatewayOptions) =>
+  Layer.effect(
+    BotAuth,
+    Effect.gen(function*() {
+      const store = yield* BotTokenStore
+      const client = yield* HttpClient.HttpClient
+      return BotAuth.of({
+        bearer: (httpEffect, { credential }) =>
+          Effect.gen(function*() {
+            const record = recordOf(yield* HttpServerRequest.HttpServerRequest)
+            const bot = yield* resolve(credential).pipe(
+              Effect.provideService(BotTokenStore, store),
+              Effect.catchTags({
+                BotTokenRefused: (e) => {
+                  if (e.tokenId !== undefined) record.token = e.tokenId
+                  return Effect.fail(new Unauthorized({ message: e.message }))
+                },
+                BotTokenStoreError: (e) => Effect.die(e),
+              }),
+            )
+            record.token = bot.tokenId
+            record.role = bot.caller.role
+            const session = Session.of({
+              bot,
+              as: (effect, task) =>
+                effect.pipe(
+                  Effect.provide(protocolFor(options, bot, task, client)),
+                  Effect.mapError((e) => toVerbError(e as { readonly _tag: string })),
+                ),
+              note: (task) => Effect.sync(() => void (record.task = task)),
+            })
+            return yield* Effect.provideService(httpEffect, Session, session)
+          }),
+      })
+    }),
+  )
+
+/** The verbs' handlers: charge the token's buckets, then run the verb from the table. */
+const VerbsLive = (options: GatewayOptions) =>
+  HttpApiBuilder.group(
+    GatewayApi,
+    "verbs",
+    Effect.fn(function*(handlers) {
+      const limiter = yield* RateLimiter.RateLimiter
+      const limits = { ...defaultLimits, ...options.limits }
+      const charge = (key: string, limit: number, window: Duration.Duration) =>
+        limiter.consume({ algorithm: "token-bucket", onExceeded: "fail", key, limit, window }).pipe(
+          Effect.catchTag("RateLimiterError", (e) =>
+            e.reason._tag === "RateLimitExceeded"
+              ? Effect.fail(
+                new RateLimited({
+                  retryAfterSeconds: Math.max(1, Math.ceil(Duration.toMillis(e.reason.retryAfter) / 1000)),
+                  message: `too many calls from this token; try again in ${Math.max(1, Math.ceil(Duration.toMillis(e.reason.retryAfter) / 1000))}s`,
+                }),
+              )
+              : Effect.die(e)),
+        )
+      // A bucket of `burst` calls refills at `perMinute`: one call every 60/perMinute s.
+      const window = Duration.millis(Math.round((limits.burst * 60_000) / limits.perMinute))
+      // The table holds each verb's types; the group's handlers are made from it, one per verb.
+      const all = Object.fromEntries(verbList.map((v) => [
+        v.name,
+        ({ payload }: { readonly payload: unknown }) =>
+          Effect.gen(function*() {
+            const { bot } = yield* Session
+            yield* charge(`calls:${bot.tokenId}`, limits.burst, window)
+            if (v.posting) yield* charge(`posts:${bot.tokenId}`, limits.postingPerMinute, Duration.minutes(1))
+            return yield* (v.handler as (input: unknown) => Effect.Effect<unknown, VerbError, Session>)(payload)
+          }),
+      ]))
+      return handlers.handleAll(all as Parameters<typeof handlers.handleAll>[0])
+    }),
+  )
+
+const HealthLive = HttpApiBuilder.group(GatewayApi, "health", (handlers) => handlers.handle("healthz", () => Effect.succeed({ ok: true as const })))
+
+/**
+ * The gateway's routes on an HttpRouter: the API and its handlers. Needs the bot token store, an
+ * HttpClient to reach the board, and a RateLimiter.
+ */
+export const gatewayRoutes = (options: GatewayOptions) =>
+  HttpApiBuilder.layer(GatewayApi).pipe(
+    Layer.provide([VerbsLive(options), HealthLive]),
+    Layer.provideMerge(BotAuthLive(options)),
+  )
+
+/** A gateway as a fetch handler, with its log line per call. */
+export interface Gateway {
+  readonly fetch: (request: Request) => Promise<Response>
+  readonly dispose: () => Promise<void>
+}
+
+/** What the bot sent says nothing in the log: only the verb from its path. */
+const verbOf = (url: string): string => {
+  const path = new URL(url).pathname
+  return path.startsWith("/v1/") ? path.slice(4) : path
+}
+
+/** The error's tag from an error answer's JSON body, when it has one. */
+const errorTag = async (response: Response): Promise<string | undefined> => {
+  if (response.status < 400) return undefined
+  try {
+    const body = (await response.clone().json()) as { _tag?: unknown }
+    return typeof body._tag === "string" ? body._tag : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The request's body, read up to `MAX_BODY` bytes; "too large" past that, whatever its content-length says. */
+const readCapped = async (request: Request): Promise<Uint8Array<ArrayBuffer> | undefined | "too large"> => {
+  if (request.body === null) return undefined
+  if (Number(request.headers.get("content-length") ?? "0") > MAX_BODY) return "too large"
+  const reader = request.body.getReader()
+  const chunks: Array<Uint8Array> = []
+  let size = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > MAX_BODY) {
+      await reader.cancel()
+      return "too large"
+    }
+    chunks.push(value)
+  }
+  const all = new Uint8Array(size)
+  let at = 0
+  for (const c of chunks) {
+    all.set(c, at)
+    at += c.byteLength
+  }
+  return all
+}
+
+/**
+ * The gateway as a fetch handler over these services: the bot token store (Postgres in production,
+ * memory in tests), and optionally the HttpClient that reaches the board (fetch by default).
+ */
+export const makeGateway = <E>(
+  options: GatewayOptions,
+  services: Layer.Layer<BotTokenStore, E>,
+  client: Layer.Layer<HttpClient.HttpClient> = FetchHttpClient.layer,
+): Gateway => {
+  const write = options.log ?? ((line: string) => console.log(line))
+  const now = options.now ?? (() => new Date())
+  const app = gatewayRoutes(options).pipe(
+    Layer.provide(Layer.mergeAll(
+      HttpServer.layerServices,
+      services,
+      client,
+      RateLimiter.layer.pipe(Layer.provide(RateLimiter.layerStoreMemory)),
+    )),
+  )
+  const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true })
+  const fetch = async (incoming: Request): Promise<Response> => {
+    const started = performance.now()
+    const record: CallRecord = {}
+    let response: Response
+    const body = await readCapped(incoming)
+    if (body === "too large") {
+      response = Response.json({ _tag: "TooLarge", message: `the body is over ${MAX_BODY} bytes` }, { status: 413 })
+    } else {
+      const request = body === undefined ? incoming : new Request(incoming, { body })
+      records.set(request, record)
+      try {
+        response = await handler(request)
+      } catch {
+        response = Response.json({ _tag: "Unavailable", message: "the gateway failed" }, { status: 500 })
+      }
+    }
+    const tag = await errorTag(response)
+    if (response.status === 429) {
+      const body = (await response.clone().json().catch(() => ({}))) as { retryAfterSeconds?: unknown }
+      if (typeof body.retryAfterSeconds === "number") {
+        const headers = new Headers(response.headers)
+        headers.set("retry-after", String(body.retryAfterSeconds))
+        response = new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+      }
+    }
+    write(JSON.stringify({
+      time: now().toISOString(),
+      token: record.token ?? null,
+      role: record.role ?? null,
+      verb: verbOf(incoming.url),
+      task: record.task ?? null,
+      status: response.status,
+      ms: Math.round(performance.now() - started),
+      ...(tag === undefined ? {} : { error: tag }),
+    }))
+    return response
+  }
+  return { fetch, dispose }
+}
+
+/** Where the gateway listens: loopback by default, so only a tunnel publishes it. */
+export interface Listen {
+  readonly hostname?: string
+  readonly port: number
+}
+
+/** Serve the gateway with Bun until the scope closes. */
+export const serveGateway = (gateway: Gateway, listen: Listen) =>
+  Effect.acquireRelease(
+    Effect.sync(() =>
+      Bun.serve({
+        hostname: listen.hostname ?? "127.0.0.1",
+        port: listen.port,
+        maxRequestBodySize: MAX_BODY,
+        fetch: (request) => gateway.fetch(request),
+      })
+    ),
+    (server) => Effect.promise(async () => {
+      server.stop(true)
+      await gateway.dispose()
+    }),
+  )

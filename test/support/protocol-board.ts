@@ -47,18 +47,26 @@ export interface TestBoard {
   /** Run the orchestrator's intake on one thread of main, as its runner would on the feed. */
   readonly intake: (thread: MessageId) => Promise<void>
   readonly run: <A, E>(effect: Effect.Effect<A, E, never>) => Promise<A>
+  /** The board's URL, and an HttpClient that reaches it (for a client with its own token, like the gateway). */
+  readonly url: string
+  readonly httpClient: Layer.Layer<import("effect/http").HttpClient.HttpClient>
   readonly close: () => void
 }
 
 /** A fresh board. `fetch`, when given, sits between the protocol and the board (to inject faults). */
 export async function startBoard(
   _projects: ReadonlyArray<string> = [],
-  opts: { readonly fetch?: (request: Request, board: (request: Request) => Promise<Response>) => Promise<Response> } = {},
+  opts: {
+    readonly fetch?: (request: Request, board: (request: Request) => Promise<Response>) => Promise<Response>
+    /** More of the board's environment: `BOARD_TOKENS`, for agent tokens. */
+    readonly env?: Record<string, string>
+  } = {},
 ): Promise<TestBoard> {
   const env = {
     BOARD_TOKEN: PERSON,
     BOARD_OWNER_ID: "token:user:person",
     BOARD_OWNER_HANDLE: "person",
+    ...opts.env,
   }
   const authenticate = Effect.runSync(makeTokenAuth.pipe(
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(env)),
@@ -101,6 +109,8 @@ export async function startBoard(
     request,
     intake,
     run: (effect) => Effect.runPromise(effect),
+    url: URL,
+    httpClient: fetchLayer,
     close: () => {
       void backend.close()
     },

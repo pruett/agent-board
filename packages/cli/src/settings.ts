@@ -552,6 +552,95 @@ export const decodeBoardAuth = (
   })
 }
 
+/** The port `gateway serve` listens on when `[gateway]` names none. */
+export const defaultGatewayPort = 8790
+
+const PerMinute = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100_000 }, { message: "must be 1 to 100000" }))
+
+/**
+ * The optional `[gateway]` table: this machine serves the public gateway for cloud bots
+ * (`agent-board gateway serve`), in front of the board at `boardUrl`.
+ */
+export const GatewayTable = Schema.Struct({
+  port: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }, { message: "must be 1 to 65535" })).annotate({
+      description: `The port to listen on; default ${defaultGatewayPort}.`,
+    }),
+  ),
+  hostname: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)).annotate({
+    description: "The address to listen on; default 127.0.0.1, so only a tunnel publishes the gateway.",
+  })),
+  boardUrl: Schema.optionalKey(BoardUrl.annotate({
+    description: "The private board the gateway calls; default the top-level url.",
+  })),
+  boardToken: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1, { message: "must be a token, $NAME or op://" })).annotate({
+    description:
+      "The gateway's own agent token for the board, \"op://vault/item/field\" or \"$NAME\": one of [board] tokens, whose can reaches p/ and context/ but not main (never the owner's token). Never printed.",
+  })),
+  ratePerMinute: Schema.optionalKey(PerMinute.annotate({ description: "Calls a bot token may make per minute; default 60." })),
+  rateBurst: Schema.optionalKey(PerMinute.annotate({ description: "Calls a bot token may make at once before the per-minute rate applies; default 20." })),
+  postingPerMinute: Schema.optionalKey(PerMinute.annotate({
+    description: "Posting calls (done, fail, ask, assign, answer, cancel, remember) a bot token may make per minute; default 10.",
+  })),
+}).annotate({
+  description: "This machine serves the gateway for cloud bots: `agent-board gateway serve`, POST /v1/<verb> with a bot token, in front of the private board.",
+})
+
+/** The `[gateway]` table, decoded: what `gateway serve` needs. */
+export type GatewayConfig = {
+  readonly port: number
+  readonly hostname: string
+  readonly boardUrl: string
+  readonly boardToken: Redacted.Redacted<string>
+  readonly limits: { readonly perMinute: number; readonly burst: number; readonly postingPerMinute: number }
+}
+
+/**
+ * The `[gateway]` table, or none when the file has none. `boardToken` is required, and read from the
+ * environment (`$NAME`) or 1Password (`op://`) when written so; the board's URL defaults to the
+ * top-level url.
+ */
+export const decodeGatewayConfig = (
+  raw: Record<string, unknown>,
+  path: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Effect.Effect<Option.Option<GatewayConfig>, Refused> => {
+  if (raw.gateway === undefined) return Effect.succeed(Option.none())
+  const table = Schema.decodeUnknownResult(GatewayTable)(raw.gateway)
+  if (Result.isFailure(table)) {
+    return Effect.fail(new Refused({ message: `config file ${path}: [gateway] ${describeIssue(table.failure)}` }))
+  }
+  const t = table.success
+  const url = t.boardUrl ?? raw.url
+  const boardUrl = Schema.decodeUnknownResult(BoardUrl)(url)
+  if (Result.isFailure(boardUrl)) {
+    return Effect.fail(new Refused({ message: `config file ${path}: [gateway] calls the board at boardUrl or the top-level url, which ${describeIssue(boardUrl.failure)}` }))
+  }
+  if (t.boardToken === undefined) {
+    return Effect.fail(new Refused({
+      message: `config file ${path}: [gateway] boardToken is missing: give the gateway its own agent token (one of [board] tokens, not reaching main), as "op://vault/item/field" or "$NAME"`,
+    }))
+  }
+  const token = resolveWritten(t.boardToken, env, raw)
+  if (Result.isFailure(token)) return Effect.fail(new Refused({ message: `config file ${path}: [gateway] boardToken: ${token.failure}` }))
+  return Effect.succeed(Option.some({
+    port: t.port ?? defaultGatewayPort,
+    hostname: t.hostname ?? "127.0.0.1",
+    boardUrl: boardUrl.success,
+    boardToken: Redacted.make(token.success),
+    limits: { perMinute: t.ratePerMinute ?? 60, burst: t.rateBurst ?? 20, postingPerMinute: t.postingPerMinute ?? 10 },
+  }))
+}
+
+/** The config file's `[gateway]` table (see `decodeGatewayConfig`). */
+export const readGatewayConfig = (
+  at?: string,
+): Effect.Effect<Option.Option<GatewayConfig>, Refused, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function*() {
+    const path = yield* pathOr(at)
+    return yield* decodeGatewayConfig(yield* readRawConfig(path), path)
+  })
+
 /** The config file's `decodeBoardAuth`. */
 export const readBoardAuth = (at?: string): Effect.Effect<BoardAuth, Refused, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
