@@ -1,6 +1,6 @@
 /**
- * Per-bot tokens: each token stands for one bot with a fixed role, project (none for the
- * orchestrator) and machine name, set when the owner issues it. The gateway resolves a bearer
+ * Per-bot tokens: each token stands for one bot with a fixed role (a lead or a contributor),
+ * project and machine name, set when the owner issues it. The gateway resolves a bearer
  * token to a `Caller` from the record alone, so a bot never claims its own role.
  *
  * A token is `abt_` and 43 base64url characters (256 random bits). Only its sha256 is stored, with
@@ -14,10 +14,30 @@ import { Clock, Context, Effect, Layer, Option, Redacted, Schema } from "effect"
 import * as Crypto from "effect/crypto/Digest"
 import { Caller, type Role } from "@agent-board/protocol"
 
-/** The roles a bot token may carry: every role but the owner's. */
-export const botRoles = ["orchestrator", "lead", "implementer", "reviewer", "researcher"] as const satisfies ReadonlyArray<Role>
-export const BotRole = Schema.Literals(botRoles)
+/**
+ * The roles a stored token record may name: every role but the owner's. Older records may name the
+ * orchestrator; such a token is never issued now, and the gateway refuses it (`isServedRole`).
+ */
+export const storedRoles = ["orchestrator", "lead", "implementer", "reviewer", "researcher"] as const satisfies ReadonlyArray<Role>
+export const BotRole = Schema.Literals(storedRoles)
 export type BotRole = typeof BotRole.Type
+
+/**
+ * The roles a bot token is issued for, and the gateway serves: a lead and the contributors. Cloud
+ * bots never stand for the orchestrator or the owner, whose work is in main, which stays local.
+ */
+export const botRoles = ["lead", "implementer", "reviewer", "researcher"] as const satisfies ReadonlyArray<BotRole>
+
+/** Whether the gateway serves a token with this role: a lead or a contributor. */
+export const isServedRole = (role: Role): boolean => (botRoles as ReadonlyArray<Role>).includes(role)
+
+/** Why a token for this role is never issued nor served, or none when it is. */
+export const unservedReason = (role: string): string | undefined =>
+  role === "owner"
+    ? "a bot token can't be the owner's: the owner signs in with the board's own token"
+    : role === "orchestrator"
+    ? "a bot token can't be the orchestrator's: cloud bots are leads and contributors, and the orchestrator's work is in main, which stays local"
+    : undefined
 
 /** The prefix every bot token starts with, so a scanner (and a person) can tell one apart. */
 export const tokenPrefix = "abt_"
@@ -34,7 +54,7 @@ export type StoredBotToken = {
   readonly hash: string
   readonly label: string
   readonly role: BotRole
-  /** None for the orchestrator, which works across projects. */
+  /** None only on an older orchestrator record; every token issued now has one. */
   readonly project: Option.Option<string>
   readonly machine: string
   readonly created: Date
@@ -160,14 +180,12 @@ const publicOf = ({ hash: _, ...token }: StoredBotToken): BotToken => token
 const checkIssue = (o: IssueOptions): Effect.Effect<{ role: BotRole; project: Option.Option<string>; machine: string; label: string }, InvalidBotToken> =>
   Effect.gen(function*() {
     const invalid = (message: string) => Effect.fail(new InvalidBotToken({ message }))
-    if (o.role === "owner") return yield* invalid("a bot token can't be the owner's: the owner signs in with the board's own token")
+    const unserved = unservedReason(o.role)
+    if (unserved !== undefined) return yield* invalid(unserved)
     if (!(botRoles as ReadonlyArray<string>).includes(o.role)) return yield* invalid(`role must be one of ${botRoles.join(", ")}`)
     const role = o.role as BotRole
     const project = o.project === undefined || o.project === "" ? Option.none<string>() : Option.some(o.project)
-    if (role === "orchestrator" && Option.isSome(project)) {
-      return yield* invalid("the orchestrator works across projects: give no --project")
-    }
-    if (role !== "orchestrator" && Option.isNone(project)) return yield* invalid(`a ${role} works in one project: give --project`)
+    if (Option.isNone(project)) return yield* invalid(`a ${role} works in one project: give --project`)
     if (Option.isSome(project) && !projectShape.test(project.value)) {
       return yield* invalid("project must be lowercase letters, digits and -")
     }

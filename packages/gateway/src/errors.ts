@@ -10,17 +10,12 @@ export class Unauthorized extends Schema.TaggedError<Unauthorized>()("Unauthoriz
   message: Schema.String,
 }, { httpApiStatus: 401 }) {}
 
-/** The bot's role may not do this, or not here (another project, main, a task it doesn't hold). */
+/** The bot's role may not do this, or not here (another project, main, a task it doesn't hold, or one that isn't there). */
 export class Refused extends Schema.TaggedError<Refused>()("Refused", {
   /** NotAllowed, NoCurrentTask, OutOfScope or NotHeld. */
   reason: Schema.String,
   message: Schema.String,
 }, { httpApiStatus: 403 }) {}
-
-/** The task named is not on the board. */
-export class NotFound extends Schema.TaggedError<NotFound>()("NotFound", {
-  message: Schema.String,
-}, { httpApiStatus: 404 }) {}
 
 /** The board refused what was asked (a task in the wrong state, text that doesn't fit). */
 export class Conflict extends Schema.TaggedError<Conflict>()("Conflict", {
@@ -40,5 +35,5 @@ export class Unavailable extends Schema.TaggedError<Unavailable>()("Unavailable"
 }, { httpApiStatus: 502 }) {}
 
 /** Every error a verb's handler can fail with. */
-export const VerbErrors = [Refused, NotFound, Conflict, RateLimited, Unavailable] as const
-export type VerbError = Refused | NotFound | Conflict | RateLimited | Unavailable
+export const VerbErrors = [Refused, Conflict, RateLimited, Unavailable] as const
+export type VerbError = Refused | Conflict | RateLimited | Unavailable

@@ -99,7 +99,7 @@ for (const c of cases) {
     test("list: every token, oldest first, without hashes; revoked ones stay", async () => {
       const tokens = await run(() =>
         Effect.gen(function*() {
-          const a = yield* issue({ role: "orchestrator", machine: "grok-1", label: "grok orchestrator" })
+          const a = yield* issue({ role: "lead", project: "suppco", machine: "grok-1", label: "grok lead" })
           yield* Effect.sleep("5 millis")
           yield* issue({ role: "reviewer", project: "suppco", machine: "devin-2" })
           yield* revoke(a.token.id)
@@ -107,7 +107,7 @@ for (const c of cases) {
         })
       )
       expect(tokens.map((t) => [t.role, Option.getOrNull(t.project), t.machine, t.label, Option.isSome(t.revoked)])).toEqual([
-        ["orchestrator", null, "grok-1", "grok orchestrator", true],
+        ["lead", "suppco", "grok-1", "grok lead", true],
         ["reviewer", "suppco", "devin-2", "reviewer suppco on devin-2", false],
       ])
       for (const t of tokens) expect("hash" in t).toBe(false)
@@ -196,15 +196,16 @@ describe("issue checks the scope", () => {
       ),
     )
 
-  test("no owner tokens; the orchestrator has no project; every other role has one; names are checked", async () => {
+  test("no owner or orchestrator tokens (main stays local); a lead or contributor has a project; names are checked", async () => {
     expect(await reason({ role: "owner", machine: "m" })).toContain("can't be the owner's")
-    expect(await reason({ role: "boss", project: "p", machine: "m" })).toContain("role must be one of")
-    expect(await reason({ role: "orchestrator", project: "p", machine: "m" })).toContain("give no --project")
+    expect(await reason({ role: "orchestrator", machine: "m" })).toContain("can't be the orchestrator's")
+    expect(await reason({ role: "orchestrator", project: "p", machine: "m" })).toContain("can't be the orchestrator's")
+    expect(await reason({ role: "boss", project: "p", machine: "m" })).toContain("role must be one of lead, implementer, reviewer, researcher")
     expect(await reason({ role: "implementer", machine: "m" })).toContain("give --project")
     expect(await reason({ role: "lead", project: "Bad Name", machine: "m" })).toContain("project must be")
     expect(await reason({ role: "lead", project: "p", machine: "Devin 1" })).toContain("machine must be")
     expect(await reason({ role: "lead", project: "p", machine: "m", label: "two\nlines" })).toContain("label must be")
-    expect(await reason({ role: "orchestrator", machine: "m" })).toBe("ok")
+    expect(await reason({ role: "lead", project: "p", machine: "m" })).toBe("ok")
   })
 })
 
@@ -264,6 +265,19 @@ describe("agent-board token (CLI bodies, memory store, fake op)", () => {
     expect(out).not.toContain(hash)
     expect(out).toMatch(/bt_[0-9a-f]{12} {2}implementer in agent-board on devin-1 {2}"implementer agent-board on devin-1" {2}created .*, never used/)
     expect(out).toContain(`"project": "agent-board"`)
+  })
+
+  test("new --role orchestrator (or owner) is refused, and stores nothing", async () => {
+    for (const role of ["orchestrator", "owner"]) {
+      const { exit } = await cli(Effect.gen(function*() {
+        const tried = yield* Effect.exit(tokenNew({ ...newOpts, role, project: Option.none() }, {}, owner))
+        return { tried, rows: yield* (yield* BotTokenStore).list }
+      }))
+      const { tried, rows } = (exit as Exit.Success<{ tried: Exit.Exit<unknown, unknown>; rows: ReadonlyArray<unknown> }>).value
+      expect(Exit.isFailure(tried)).toBe(true)
+      expect(JSON.stringify(tried)).toContain(`can't be the ${role}'s`)
+      expect(rows).toHaveLength(0)
+    }
   })
 
   test("new --op writes the token to 1Password on stdin, never in argv, and does not print it", async () => {

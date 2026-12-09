@@ -22,6 +22,7 @@ import {
   heldBy,
   holderOf,
   mainChannel,
+  parentOf,
   projectChannel,
   type Read,
   Read as ReadService,
@@ -112,28 +113,29 @@ const verb = <const Name extends string, P extends Schema.Top, S extends Schema.
 
 const refuse = (reason: string, message: string) => Effect.fail(new Refused({ reason, message }))
 
-/** The channels the bot's token reaches: its project's two (one for a contributor), or every project for the orchestrator. Never main. */
-const inScope = (bot: ResolvedBot, channel: string): boolean => {
+/** The channels the bot's token reaches: its project's two (one for a contributor). Never main. */
+export const inScope = (bot: ResolvedBot, channel: string): boolean => {
   const { role, project } = bot.caller
   if (channel === mainChannel) return false
-  if (role === "orchestrator") return channel.startsWith("p/")
   if (Option.isNone(project)) return false
   const mine = role === "lead" ? [projectChannel(project.value), workChannel(project.value)] : [workChannel(project.value)]
   return mine.includes(channel)
 }
 
-const scopeWords = (bot: ResolvedBot) =>
-  Option.match(bot.caller.project, { onNone: () => "the projects", onSome: (p) => `project ${p}` })
+export const scopeWords = (bot: ResolvedBot) =>
+  Option.match(bot.caller.project, { onNone: () => "no project", onSome: (p) => `project ${p}` })
 
 /** The task, when it is in the bot's reach; refused otherwise, as if it were elsewhere. */
 const visible = (id: TaskId) =>
   Effect.gen(function*() {
     const session = yield* Session
     yield* session.note(id)
-    const task: BoardTask = yield* session.as(Board.use((b) => b.task(id)))
-    if (!inScope(session.bot, task.channel)) {
-      return yield* refuse("OutOfScope", `#${id} is outside ${scopeWords(session.bot)}, which this token works in`)
-    }
+    const outside = refuse("OutOfScope", `#${id} is not a task in ${scopeWords(session.bot)}, which this token works in`)
+    // A task the gateway's board token can't see (main) is as missing as one that isn't there.
+    const task: BoardTask = yield* session.as(Board.use((b) => b.task(id))).pipe(
+      Effect.catchIf((e) => e._tag === "Refused" && e.reason === "OutOfScope", () => outside),
+    )
+    if (!inScope(session.bot, task.channel)) return yield* outside
     return task
   })
 
@@ -162,15 +164,12 @@ const asBot = <A, E extends BoardError | { readonly _tag: string }>(effect: Effe
     return yield* (yield* Session).as(effect)
   })
 
-/** The project a project-bound verb works in: the token's; the orchestrator names one. */
+/** The project a project-bound verb works in: the token's; naming another is refused. */
 const projectFor = (named: string | undefined, verbName: string) =>
   Effect.gen(function*() {
     const { bot } = yield* Session
     const own = bot.caller.project
-    if (Option.isNone(own)) {
-      if (named === undefined) return yield* refuse("NotAllowed", `${verbName}: the orchestrator names a project`)
-      return named
-    }
+    if (Option.isNone(own)) return yield* refuse("NotAllowed", `${verbName}: this token has no project`)
     if (named !== undefined && named !== own.value) {
       return yield* refuse("OutOfScope", `${verbName}: this token works in project ${own.value}, not ${named}`)
     }
@@ -208,7 +207,7 @@ const thread = verb({
 
 const tree = verb({
   name: "tree",
-  description: "Every task in this token's project (the orchestrator names one), oldest first; each names its parent.",
+  description: "Every task in this token's project, oldest first; each names its parent.",
   payload: Schema.Struct({ project: Schema.optionalKey(ProjectIn) }),
   success: Schema.Array(Task),
   posting: false,
@@ -283,10 +282,6 @@ const ask = verb({
   posting: true,
   handler: ({ task, question, ownerCall }) =>
     Effect.gen(function*() {
-      const { bot } = yield* Session
-      if (bot.caller.role === "orchestrator") {
-        return yield* refuse("OutOfScope", "the orchestrator asks the owner in main, which the gateway never touches")
-      }
       return yield* onHeld(task, TalkService.use((t) => t.ask(question, ownerCall === undefined ? {} : { ownerCall })))
     }),
 })
@@ -353,17 +348,33 @@ const cancel = verb({
   handler: ({ task, reason }) => visible(task).pipe(Effect.andThen(asBot(TalkService.use((t) => t.cancel(task, reason)))), Effect.as(ok)),
 })
 
+/** Whether `role` sits above `of` in the chain: its parent, or its parent's, up to the owner. */
+export const isAbove = (role: Role, of: Role): boolean => {
+  for (let up = parentOf(of); Option.isSome(up); up = parentOf(up.value)) {
+    if (up.value === role) return true
+  }
+  return false
+}
+
 const remember = verb({
   name: "remember",
-  description: "A note for later sessions in this token's project (the org, for the orchestrator), for every role or one.",
+  description:
+    "A note for later sessions in this token's project, for every role or aimed at one: this token's own role or one below it, never a role above.",
   payload: Schema.Struct({ text: Text, role: Schema.optionalKey(Role) }),
   success: Ok,
   posting: true,
   handler: ({ text, role }) =>
     Effect.gen(function*() {
       const { bot } = yield* Session
-      const scope = Option.match(bot.caller.project, { onNone: () => "org" as const, onSome: (project) => ({ project }) })
-      yield* asBot(Entries.use((e) => e.remember(scope, text, role)))
+      const project = bot.caller.project
+      // Notes go into later sessions' prompts: a bot's text never becomes instructions for a role above it, nor org-wide.
+      if (Option.isNone(project)) {
+        return yield* refuse("OutOfScope", "remember: a bot's notes are for its own project; this token has none, and org-wide notes are the owner's")
+      }
+      if (role !== undefined && isAbove(role, bot.caller.role)) {
+        return yield* refuse("NotAllowed", `remember: a ${bot.caller.role}'s note can't be aimed at the ${role}, a role above it`)
+      }
+      yield* asBot(Entries.use((e) => e.remember({ project: project.value }, text, role)))
       return ok
     }),
 })

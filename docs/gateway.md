@@ -3,13 +3,15 @@
 `agent-board gateway serve` (`packages/gateway`) lets a cloud bot (Devin, Grok, …) work on the board
 while the board stays private. A bot calls `POST /v1/<verb>` with its bot token
 (`agent-board token new`); the gateway signs it in as the role, project and machine that token was
-issued for, checks the call against the token's project and the chain's rules, and runs the verb
+issued for (a lead or a contributor: never the orchestrator or the owner, whose work is in `main`,
+which stays local), checks the call against the token's project and the chain's rules, and runs the verb
 on the board with **its own** agent token. Only `/v1/*` and `GET /healthz` are served: no board
 route, no inspector.
 
 ```
 bot ──Bearer abt_…──▶ gateway :8790 ──gateway's agent token──▶ board :8788 (loopback)
-        POST /v1/<verb>     │ token → Caller (role, project, machine)
+        POST /v1/<verb>     │ too many failed sign-ins from this address → 429 (no token lookup)
+                            │ token → Caller (role, project, machine); orchestrator → 403
                             │ token bucket per token id → 429
                             │ in the token's project? holds the task? → 403
                             │ Talk / Read / Claims / Entries (chain.ts rules) → 403
@@ -50,6 +52,8 @@ Bot token records live in the board's Postgres, so the gateway runs where `[boar
    port only, docs/research/gateway.md §1) is the owner's call.
 
 4. **Issue a bot token:** `agent-board token new --role implementer --project agent-board --machine devin-1 --op op://…`.
+   Roles: `lead`, `implementer`, `reviewer`, `researcher`. `--role orchestrator` and `--role owner`
+   are refused, and the gateway refuses (403) any orchestrator token issued before that: revoke it.
 
 ## The verbs
 
@@ -61,17 +65,17 @@ PR 3 turns the same table into an MCP Toolkit.
 |---|---|---|---|
 | `inbox` | `{}` | `Task[]` | open tasks for the token's role in its project |
 | `thread` | `{task}` | `Thread` | task in the token's project |
-| `tree` | `{project?}` | `Task[]` (each names its parent) | own project; the orchestrator names one |
+| `tree` | `{project?}` | `Task[]` (each names its parent) | own project |
 | `claim` | `{}` | `{task: Task \| null}` | takes the oldest ready task for the role in the project, held for this token |
 | `renew` | `{task}` | `{ok}` | held by this token |
 | `done` | `{task, result}` | `{ok}` | held |
 | `fail` | `{task, reason}` | `{ok}` | held |
-| `ask` | `{task, question, ownerCall?}` | `TaskRef` | held; the claim ends until answered, then `claim` again. Not the orchestrator (main) |
-| `wait` | `{task}` | `{ok}` | held; lead/orchestrator |
-| `assign` | `{task, to, brief, after?, project?}` | `TaskRef` | held; lead/orchestrator; a lead only in its project |
+| `ask` | `{task, question, ownerCall?}` | `TaskRef` | held; the claim ends until answered, then `claim` again |
+| `wait` | `{task}` | `{ok}` | held; lead |
+| `assign` | `{task, to, brief, after?, project?}` | `TaskRef` | held; lead, only in its project |
 | `answer` | `{ask, text, response?}` | `{ok}` | a question for the role, in the project, not claimed by someone else |
 | `cancel` | `{task, reason}` | `{ok}` | in the project; assigned by the role |
-| `remember` | `{text, role?}` | `{ok}` | a note in the project's context (the org's, for the orchestrator) |
+| `remember` | `{text, role?}` | `{ok}` | a note in the project's context only, never the org's; `role` is the bot's own or one below it (a contributor can't aim at the lead, a lead can't aim at the orchestrator) |
 
 Not exposed: `request`, `relay`, `triage`, `questions`, settings and role edits, and anything in
 `main`.
@@ -82,9 +86,16 @@ claim still holds the task. A claim lapses as a runner's does unless renewed (`r
 the board's lease); then the task is ready again for anyone.
 
 **Errors** (JSON, `_tag` and `message`): 400 bad input; 401 `Unauthorized` (no, unknown or revoked
-token); 403 `Refused` with `reason` `NotAllowed` (chain rules), `OutOfScope` (another project, main),
-`NotHeld`; 404 `NotFound`; 409 `Conflict` (the board refused: wrong state, text too long); 413 body
-over 64 KiB; 429 `RateLimited` with `Retry-After`; 502 `Unavailable`.
+token); 403 `Refused` with `reason` `NotAllowed` (chain rules, an orchestrator token), `OutOfScope`
+(another project, main, or a task that isn't there: the gateway's token can't tell them apart, and
+never passes on the board's own message), `NotHeld`; 409 `Conflict` (the board refused: wrong state, text too long); 413 body
+over 64 KiB; 429 `RateLimited` with `Retry-After` (per token, or per client address after too many failed
+sign-ins); 502 `Unavailable`.
+
+**Failed sign-ins.** Each 401 on `/v1/*` spends one from an in-memory bucket per client address
+(10, refilled at 10/min). While it is empty, that address gets 429 before its token is looked up,
+so guessing tokens costs no database lookups. The address is the socket's peer; when the peer is
+loopback (cloudflared, behind the tunnel), it is the `CF-Connecting-IP` the tunnel sets.
 
 **Untrusted text.** Every text field is 1–10,000 characters of plain text (no control characters but
 tab and newline), checked in the schema before the board is called, and stored as written: never

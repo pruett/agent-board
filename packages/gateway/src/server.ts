@@ -22,19 +22,65 @@ import {
   TalkLive,
   type TaskId,
 } from "@agent-board/protocol"
-import { BotTokenStore, type ResolvedBot, resolve } from "@agent-board/bot-tokens"
+import { BotTokenStore, isServedRole, type ResolvedBot, resolve, unservedReason } from "@agent-board/bot-tokens"
 import { BotAuth, GatewayApi } from "./api.ts"
-import { Conflict, NotFound, RateLimited, Refused, Unauthorized, Unavailable, type VerbError } from "./errors.ts"
-import { type Protocol, Session, verbList } from "./verbs.ts"
+import { Conflict, RateLimited, Refused, Unauthorized, Unavailable, type VerbError } from "./errors.ts"
+import { type Protocol, scopeWords, Session, verbList } from "./verbs.ts"
 
-/** Calls a token may make: a bucket of `burst` refilled at `perMinute`; posting verbs also draw on a bucket of `postingPerMinute`. */
+/**
+ * Calls a token may make: a bucket of `burst` refilled at `perMinute`; posting verbs also draw on a
+ * bucket of `postingPerMinute`. Failed sign-ins (401) from one client address draw on a bucket of
+ * `failedAuthBurst` refilled at `failedAuthPerMinute`; while it is empty, that address gets 429
+ * before its token is looked up.
+ */
 export interface RateLimits {
   readonly perMinute: number
   readonly burst: number
   readonly postingPerMinute: number
+  readonly failedAuthPerMinute: number
+  readonly failedAuthBurst: number
 }
 
-export const defaultLimits: RateLimits = { perMinute: 60, burst: 20, postingPerMinute: 10 }
+export const defaultLimits: RateLimits = { perMinute: 60, burst: 20, postingPerMinute: 10, failedAuthPerMinute: 10, failedAuthBurst: 10 }
+
+/** The most client addresses the failed sign-in buckets remember; the least recent goes first. */
+const MAX_ADDRESSES = 10_000
+
+/**
+ * Token buckets by key, in memory: cheap enough to check before the token lookup. `wait` is how many
+ * seconds until the key may try again (none while it has a token left); `spend` takes one.
+ */
+export const makeBuckets = (burst: number, perMinute: number, nowMs: () => number) => {
+  const buckets = new Map<string, { tokens: number; at: number }>()
+  const level = (key: string): number => {
+    const b = buckets.get(key)
+    return b === undefined ? burst : Math.min(burst, b.tokens + ((nowMs() - b.at) * perMinute) / 60_000)
+  }
+  return {
+    wait: (key: string): number | undefined => {
+      const l = level(key)
+      return l >= 1 ? undefined : Math.max(1, Math.ceil(((1 - l) * 60) / perMinute))
+    },
+    spend: (key: string): void => {
+      const l = level(key)
+      buckets.delete(key)
+      if (buckets.size >= MAX_ADDRESSES) buckets.delete(buckets.keys().next().value!)
+      buckets.set(key, { tokens: Math.max(0, l - 1), at: nowMs() })
+    },
+  }
+}
+
+const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"])
+
+/**
+ * Who a request comes from, for the failed sign-in buckets: the peer's address, or, when the peer is
+ * this machine (a Cloudflare Tunnel's cloudflared), the client address the tunnel puts in
+ * CF-Connecting-IP. A header from anywhere else is not trusted.
+ */
+export const clientAddress = (request: Request, peer: string | undefined): string => {
+  if (peer === undefined || loopback.has(peer)) return request.headers.get("cf-connecting-ip")?.trim() || (peer ?? "unknown")
+  return peer
+}
 
 /** The largest request body the gateway reads. Every text field is capped well below it. */
 export const MAX_BODY = 64 * 1024
@@ -62,11 +108,14 @@ const recordOf = (request: HttpServerRequest.HttpServerRequest): CallRecord => {
   return made
 }
 
-/** A protocol failure as the verb error a bot sees. */
-export const toVerbError = (e: { readonly _tag: string }): VerbError => {
+/**
+ * A protocol failure as the verb error a bot sees. The board answers 404 (or 403) for what the
+ * gateway's own token can't reach, main above all, so those are the token's scope, said without the
+ * board's message, which names internal message ids.
+ */
+export const toVerbError = (e: { readonly _tag: string }, bot?: ResolvedBot): VerbError => {
   switch (e._tag) {
     case "Refused":
-    case "NotFound":
     case "Conflict":
     case "RateLimited":
     case "Unavailable":
@@ -76,10 +125,14 @@ export const toVerbError = (e: { readonly _tag: string }): VerbError => {
       return new Refused({ reason: e._tag, message: (e as unknown as { reason: string }).reason })
     case "BoardError": {
       const b = e as BoardError
-      if (b.status === 404 || b.code === "not_found") return new NotFound({ message: b.reason })
-      if (b.status === 401 || b.status === 403) {
-        return new Refused({ reason: "BoardRefused", message: `the board refused the gateway: ${b.reason}` })
+      if (b.status === 404 || b.code === "not_found" || b.status === 403) {
+        const scope = bot === undefined ? "this token's project" : scopeWords(bot)
+        return new Refused({
+          reason: "OutOfScope",
+          message: `this call reaches outside ${scope}, which this token works in (main is never served), or names something that isn't there`,
+        })
       }
+      if (b.status === 401) return new Unavailable({ message: "the board refused the gateway's own token" })
       if (b.code !== undefined || (b.status !== undefined && b.status < 500)) {
         return new Conflict({ ...(b.code === undefined ? {} : { code: b.code }), message: b.reason })
       }
@@ -133,7 +186,7 @@ const BotAuthLive = (options: GatewayOptions) =>
               as: (effect, task) =>
                 effect.pipe(
                   Effect.provide(protocolFor(options, bot, task, client)),
-                  Effect.mapError((e) => toVerbError(e as { readonly _tag: string })),
+                  Effect.mapError((e) => toVerbError(e as { readonly _tag: string }, bot)),
                 ),
               note: (task) => Effect.sync(() => void (record.task = task)),
             })
@@ -171,6 +224,13 @@ const VerbsLive = (options: GatewayOptions) =>
         ({ payload }: { readonly payload: unknown }) =>
           Effect.gen(function*() {
             const { bot } = yield* Session
+            // Main stays local: a token for a role above the lead (an older orchestrator record) is never served.
+            if (!isServedRole(bot.caller.role)) {
+              return yield* new Refused({
+                reason: "NotAllowed",
+                message: `${unservedReason(bot.caller.role) ?? `the gateway doesn't serve the ${bot.caller.role}`}; revoke ${bot.tokenId}`,
+              })
+            }
             yield* charge(`calls:${bot.tokenId}`, limits.burst, window)
             if (v.posting) yield* charge(`posts:${bot.tokenId}`, limits.postingPerMinute, Duration.minutes(1))
             return yield* (v.handler as (input: unknown) => Effect.Effect<unknown, VerbError, Session>)(payload)
@@ -194,7 +254,8 @@ export const gatewayRoutes = (options: GatewayOptions) =>
 
 /** A gateway as a fetch handler, with its log line per call. */
 export interface Gateway {
-  readonly fetch: (request: Request) => Promise<Response>
+  /** Serve one request; `peer` is the address it came from (the server's view of the socket). */
+  readonly fetch: (request: Request, peer?: string) => Promise<Response>
   readonly dispose: () => Promise<void>
 }
 
@@ -261,12 +322,22 @@ export const makeGateway = <E>(
     )),
   )
   const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true })
-  const fetch = async (incoming: Request): Promise<Response> => {
+  const limits = { ...defaultLimits, ...options.limits }
+  const failedAuth = makeBuckets(limits.failedAuthBurst, limits.failedAuthPerMinute, () => now().getTime())
+  const fetch = async (incoming: Request, peer?: string): Promise<Response> => {
     const started = performance.now()
     const record: CallRecord = {}
     let response: Response
-    const body = await readCapped(incoming)
-    if (body === "too large") {
+    const address = clientAddress(incoming, peer)
+    const verbCall = new URL(incoming.url).pathname.startsWith("/v1/")
+    const wait = verbCall ? failedAuth.wait(address) : undefined
+    const body = wait === undefined ? await readCapped(incoming) : undefined
+    if (wait !== undefined) {
+      response = Response.json(
+        { _tag: "RateLimited", retryAfterSeconds: wait, message: `too many failed sign-ins from this address; try again in ${wait}s` },
+        { status: 429 },
+      )
+    } else if (body === "too large") {
       response = Response.json({ _tag: "TooLarge", message: `the body is over ${MAX_BODY} bytes` }, { status: 413 })
     } else {
       const request = body === undefined ? incoming : new Request(incoming, { body })
@@ -277,6 +348,7 @@ export const makeGateway = <E>(
         response = Response.json({ _tag: "Unavailable", message: "the gateway failed" }, { status: 500 })
       }
     }
+    if (verbCall && response.status === 401) failedAuth.spend(address)
     const tag = await errorTag(response)
     if (response.status === 429) {
       const body = (await response.clone().json().catch(() => ({}))) as { retryAfterSeconds?: unknown }
@@ -315,7 +387,7 @@ export const serveGateway = (gateway: Gateway, listen: Listen) =>
         hostname: listen.hostname ?? "127.0.0.1",
         port: listen.port,
         maxRequestBodySize: MAX_BODY,
-        fetch: (request) => gateway.fetch(request),
+        fetch: (request, server) => gateway.fetch(request, server.requestIP(request)?.address),
       })
     ),
     (server) => Effect.promise(async () => {
