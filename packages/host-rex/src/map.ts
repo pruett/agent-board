@@ -31,6 +31,8 @@ export interface OwnerAsk {
   readonly project?: string
   readonly question: string
   readonly at: Date
+  /** The role whose question it is: a lead or contributor's ask passed up, else the orchestrator's own. */
+  readonly asker?: string
 }
 
 export interface Snapshot {
@@ -260,7 +262,7 @@ export const render = (
       lines.push(`${bold(`answer #${task} ›`)} ${text}\x1b[7m \x1b[0m`)
       lines.push(dim(clip(`  response ${response} · enter send · esc cancel`, width)))
     } else {
-      lines.push(dim(clip("  [a-z] answer a question, or show a blocked agent", width)))
+      lines.push(dim(clip("  [a-z] read and answer a question, or show a blocked agent", width)))
     }
     lines.push(dim("─".repeat(Math.max(0, width))))
   } else if (snap.questionsError !== undefined) {
