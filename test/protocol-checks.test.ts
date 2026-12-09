@@ -523,3 +523,38 @@ check("restart after the session limit: one line and one count per session, read
   await s.run("implementer", Claims.use((c) => c.resetRestarts(thread.task)))
   expect((await labels(impl.id))["ab.restarts"]).toBeUndefined()
 })
+
+check("a lead's ask ends with the lead's task blocked; passed up to the owner, the question is blocked and in the owner's questions", async (s) => {
+  const { root, parent, held } = await s.lead()
+  const questions = async () => (await s.run("owner", Read.use((r) => r.questions()))).map((q) => q.task.id)
+
+  // lead → orchestrator: the lead's own task is blocked, not waiting or claimed.
+  const q1 = await s.talk("lead", held.task.id, (t) => t.ask("which region?"))
+  expect(await s.state(parent.id)).toBe("blocked")
+  // orchestrator → owner, about the lead's question: the question it holds is blocked, and the owner has it.
+  expect((await s.claim("orchestrator")).task.id).toBe(q1.id)
+  await s.talk("orchestrator", q1.id, (t) => t.ask("which region for a?"))
+  expect(await s.state(q1.id)).toBe("blocked")
+  expect(await questions()).toEqual([q1.id])
+
+  // The request above them is not a question: it waits on its lead through needs.
+  expect(await s.state(root.id)).toBe("waiting")
+})
+
+check("owner-call ask: the lead's task is blocked and the question reaches the owner", async (s) => {
+  const { parent, held } = await s.lead()
+  const q = await s.talk("lead", held.task.id, (t) => t.ask("ship it?", { ownerCall: true }))
+  expect(await s.state(parent.id)).toBe("blocked")
+  expect((await s.claim("orchestrator")).task.id).toBe(q.id)
+  await s.talk("orchestrator", q.id, (t) => t.ask("ship it? (the lead's owner call)"))
+  expect(await s.state(q.id)).toBe("blocked")
+  expect((await s.run("owner", Read.use((r) => r.questions()))).map((x) => x.task.id)).toEqual([q.id])
+})
+
+check("an orchestrator's own question to the owner blocks its request", async (s, tb) => {
+  const root = await tb.request("owner request")
+  expect((await s.claim("orchestrator")).task.id).toBe(root.id)
+  await s.talk("orchestrator", root.id, (t) => t.ask("which project is this for?"))
+  expect(await s.state(root.id)).toBe("blocked")
+  expect((await s.run("owner", Read.use((r) => r.questions()))).map((x) => x.task.id)).toEqual([root.id])
+})
