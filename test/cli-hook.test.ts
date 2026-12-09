@@ -14,6 +14,7 @@ import { preToolUse } from "../packages/cli/src/commands/hook.ts"
 import { loadAgents } from "../packages/cli/src/agentsConfig.ts"
 import { platformLayer } from "../packages/cli/src/settings.ts"
 import { orchestratorEnv } from "../packages/cli/src/commands/up.ts"
+import { awkPath, hookSettings } from "../packages/cli/scripts/bash-hook.ts"
 
 const deny = {
   hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "escalate with agent-board ask" },
@@ -115,12 +116,12 @@ describe("the claude harness's Bash hook: board traffic only through agent-board
     }
     return settings.hooks.PreToolUse.find((h) => h.matcher === "Bash")!.hooks[0]!.command
   }
-  const bash = (command: string) =>
-    JSON.stringify({ session_id: "s", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command, description: "x" } })
-  const run = async (hook: string, command: string, path = "/usr/bin:/bin") => {
+  const bash = (command: string, description = "x") =>
+    JSON.stringify({ session_id: "s", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command, description } })
+  const run = async (hook: string, command: string, path = "/usr/bin:/bin", description = "x") => {
     const p = Bun.spawn(["/bin/sh", "-c", hook], {
       env: { PATH: path, HOME: tempDir("cli-hook") },
-      stdin: new TextEncoder().encode(bash(command)),
+      stdin: new TextEncoder().encode(bash(command, description)),
       stdout: "pipe",
       stderr: "pipe",
     })
@@ -150,6 +151,65 @@ describe("the claude harness's Bash hook: board traffic only through agent-board
     await Promise.all(checks)
   }, 30_000)
 
+  test("denies vb and curl however a command starts: NAME=value words, env/command/time/exec/nohup/sudo, sh -c, braces, a tab (#12574 finding 1)", async () => {
+    const hook = await bashHook()
+    const checks: Array<Promise<void>> = []
+    for (
+      const c of [
+        "BOARD_URL=http://localhost:8788/api/board BOARD_TOKEN=$T vb threads list",
+        "BOARD_TOKEN=$T curl -H \"authorization: Bearer $BOARD_TOKEN\" http://localhost:8788/api/board/threads",
+        "env vb threads list",
+        "env -i BOARD_TOKEN=$T vb whoami",
+        "time vb whoami",
+        "command curl -s http://localhost:8788/api/board/threads",
+        "exec vb whoami",
+        "nohup vb whoami",
+        "sudo -u me vb whoami",
+        "bash -c 'vb whoami'",
+        "sh -c \"curl -s http://localhost:8788/api/board/threads\"",
+        "bash -lc 'cd /tmp && BOARD_TOKEN=x vb whoami'",
+        "{ vb whoami; }",
+        "\tvb whoami",
+        "ls 2>&1 | vb post main x",
+        "echo \"$(vb whoami)\"",
+        "echo `vb whoami`",
+        "eval \"vb whoami\"",
+        "\"vb\" whoami",
+        "if true; then vb whoami; fi",
+        "bash <<EOF\nvb whoami\nEOF",
+        "pnpm dlx vb whoami",
+      ]
+    ) checks.push(run(hook, c).then((r) => expect({ c, ...r }).toEqual({ c, code: 2, stderr: reason })))
+    await Promise.all(checks)
+  }, 30_000)
+
+  test("allows quoted text, heredoc bodies, search patterns and descriptions that mention vb or the board (#12574 finding 4)", async () => {
+    const hook = await bashHook()
+    const checks: Array<Promise<void>> = []
+    for (
+      const c of [
+        "git commit -m \"Bash hook: denies fetch( with /api/board\"",
+        "git commit -m 'docs (vb is Vercel Board)'",
+        "git commit -F - <<'EOF'\nBash hook\n\ncurl -s http://localhost:8788/api/board/threads\nvb whoami\nEOF",
+        "git commit -m \"$(cat <<'EOF'\nIt's the hook: curl … /api/board (vb)\nEOF\n)\"",
+        "rg 'fetch(' packages/api/board.ts",
+        "grep -n 'BOARD_TOKEN=$T vb' test/cli-hook.test.ts",
+        "echo 'bash -c vb'",
+      ]
+    ) checks.push(run(hook, c).then((r) => expect({ c, ...r }).toEqual({ c, code: 0, stderr: "" })))
+    // The description is not the command: only tool_input.command is read.
+    checks.push(run(hook, "ls", "/usr/bin:/bin", "List files (vb notes, curl /api/board)").then((r) => expect(r).toEqual({ code: 0, stderr: "" })))
+    await Promise.all(checks)
+  }, 30_000)
+
+  test("config.defaults.toml carries packages/cli/hooks/bash-board.awk as it is (bun packages/cli/scripts/bash-hook.ts writes it)", async () => {
+    const loaded = await Effect.runPromise(
+      loadAgents({ env: { XDG_CONFIG_HOME: join(tempDir("cli-hook"), "cfg") } }).pipe(Effect.provide(platformLayer)),
+    )
+    const command = Result.getOrThrow(resolveAgent(loaded, "implementer")).command
+    expect(command[command.indexOf("--settings") + 1]).toBe(hookSettings(await Bun.file(awkPath).text()))
+  })
+
   test("allows normal Bash, agent-board itself, and searches that only mention vb or the board's path", async () => {
     const hook = await bashHook()
     const checks: Array<Promise<void>> = []
@@ -168,8 +228,15 @@ describe("the claude harness's Bash hook: board traffic only through agent-board
     await Promise.all(checks)
   }, 30_000)
 
-  test("fails closed: with no grep on the PATH it denies", async () => {
-    expect(await run(await bashHook(), "ls", "/nonexistent")).toMatchObject({ code: 2 })
+  test("fails closed: with no awk on the PATH it denies; so does input with no tool_input.command", async () => {
+    const hook = await bashHook()
+    expect(await run(hook, "ls", "/nonexistent")).toEqual({ code: 2, stderr: expect.stringContaining(reason) })
+    const p = Bun.spawn(["/bin/sh", "-c", hook], {
+      env: { PATH: "/usr/bin:/bin" },
+      stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: {} })),
+      stderr: "pipe",
+    })
+    expect(await p.exited).toBe(2)
   })
 })
 
