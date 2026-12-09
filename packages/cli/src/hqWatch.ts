@@ -8,6 +8,9 @@
  *   the old binary: the map records, when it starts, its pid, its Rex block and its binary's stamp
  *   (`map.json`); a stamp that no longer matches the binary on disk is a stale map. The new map
  *   opens in the old one's place (split below it, then the old block closed), so the layout stays.
+ * - A map in HQ (`ab-map`) that writes no record within `graceMs` runs an agent-board from before
+ *   records (older than this runner), so it is restarted the same way. A new question while HQ has
+ *   a map, recorded or not, never opens a second one.
  * - The runner itself is stale then too: it says so once, in its log. It keeps running (its sessions
  *   and claims are its own, and the next `agent-board up` after it ends starts the new one); a stale
  *   runner hides no question, since the map reads the board itself. board serve is the Board
@@ -127,6 +130,10 @@ export interface WatchDeps {
   readonly mapAlive: (record: MapRecord) => Effect.Effect<boolean>
   /** Open a new map in the old one's place and close the old one. */
   readonly restartMap: (record: MapRecord) => Effect.Effect<void, string>
+  /** HQ's live map block (`ab-map` in HQ's Rex session), if any: a map that may predate records. */
+  readonly hqMap: Effect.Effect<string | undefined>
+  /** The record to restart HQ's map from when it wrote none (it runs an agent-board from before records). */
+  readonly unrecorded: (block: string) => MapRecord
   /** Open the map in HQ, beside the orchestrator. */
   readonly openMap: Effect.Effect<void, string>
   readonly nudge: (ids: ReadonlyArray<string>) => void
@@ -141,17 +148,26 @@ export interface WatchState {
   readonly warnedSelf: boolean
   /** When the map was last restarted or opened: no second try within `retryMs` of it. */
   readonly mapActionAt: number | undefined
+  /** HQ's map block seen with no live record, and since when. */
+  readonly unrecordedSince: { readonly block: string; readonly at: number } | undefined
   readonly lastError: string | undefined
 }
 
 /** How long after restarting or opening the map before trying again (it may not have written its record yet). */
 export const retryMs = 30_000
 
+/**
+ * How long HQ's map may run with no record before it is taken for one from before records (a
+ * starting map writes its record within a second or two) and restarted.
+ */
+export const graceMs = 10_000
+
 export const initialState = (deps: Pick<WatchDeps, "binary" | "stat">): WatchState => ({
   seen: new Set(),
   runnerStamp: deps.binary === undefined ? undefined : stampOf(deps.stat(deps.binary)),
   warnedSelf: false,
   mapActionAt: undefined,
+  unrecordedSince: undefined,
   lastError: undefined,
 })
 
@@ -169,15 +185,34 @@ export const tick = (deps: WatchDeps, state: WatchState): Effect.Effect<WatchSta
       yield* deps.log("warn", `agent-board changed on disk (${deps.binary}) since this runner started: it runs the old code until it is restarted`)
       next = { ...next, warnedSelf: true }
     }
-    const waited = next.mapActionAt === undefined || now - next.mapActionAt >= retryMs
+    const waited = () => next.mapActionAt === undefined || now - next.mapActionAt >= retryMs
+    const restart = (record: MapRecord, why: string) =>
+      Effect.gen(function*() {
+        const done = yield* Effect.result(deps.restartMap(record))
+        yield* Result.isSuccess(done)
+          ? deps.log("info", `restarted the HQ map (${record.block ?? `pid ${record.pid}`}): ${why}`)
+          : deps.log("warn", `could not restart the HQ map: ${done.failure}`)
+        next = { ...next, mapActionAt: now }
+      })
+    // A map that recorded itself: restart it when its binary is not the one on disk.
     const record = deps.mapRecord()
-    const alive = record === undefined ? false : yield* deps.mapAlive(record)
-    if (record !== undefined && alive && waited && staleMap(record, current)) {
-      const done = yield* Effect.result(deps.restartMap(record))
-      yield* Result.isSuccess(done)
-        ? deps.log("info", `restarted the HQ map (pid ${record.pid}): it ran an agent-board older than the one on disk`)
-        : deps.log("warn", `could not restart the stale HQ map: ${done.failure}`)
-      next = { ...next, mapActionAt: now }
+    let shown = record === undefined ? false : yield* deps.mapAlive(record)
+    if (shown) {
+      next = { ...next, unrecordedSince: undefined }
+      if (waited() && staleMap(record!, current)) yield* restart(record!, "it ran an agent-board older than the one on disk")
+    } else {
+      // Else HQ's map, if any: one that never writes a record runs an agent-board from before them.
+      const block = yield* deps.hqMap
+      if (block === undefined) next = { ...next, unrecordedSince: undefined }
+      else {
+        shown = true
+        const at = next.unrecordedSince?.block === block ? next.unrecordedSince.at : now
+        next = { ...next, unrecordedSince: { block, at } }
+        if (now - at >= graceMs && waited()) {
+          yield* restart(deps.unrecorded(block), "it wrote no record, so it runs an agent-board from before this one")
+          next = { ...next, unrecordedSince: undefined }
+        }
+      }
     }
 
     const read = yield* deps.questions
@@ -191,7 +226,7 @@ export const tick = (deps: WatchDeps, state: WatchState): Effect.Effect<WatchSta
     if (fresh.length > 0) {
       yield* deps.log("info", `new question${fresh.length === 1 ? "" : "s"} for the owner: ${fresh.map((id) => `#${id}`).join(" ")}`)
       deps.nudge(read.success)
-      if (!alive && (next.mapActionAt === undefined || now - next.mapActionAt >= retryMs)) {
+      if (!shown && waited()) {
         const opened = yield* Effect.result(deps.openMap)
         yield* Result.isSuccess(opened)
           ? deps.log("info", "opened the HQ map, which was not running, to show it")

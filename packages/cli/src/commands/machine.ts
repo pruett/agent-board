@@ -265,6 +265,13 @@ export const runner = Command.make(
         mapRecord: () => readMapRecord(),
         mapAlive: (record) => Effect.sync(() => pidAlive(record.pid)),
         restartMap: rexRestartMap(rexRun, Rex.mapName),
+        hqMap: Rex.hq.pipe(
+          Effect.flatMap((hq) => hq.live(Rex.mapName)),
+          Effect.provide(rexLayer),
+          Effect.map(Option.getOrUndefined),
+          Effect.orElseSucceed(() => undefined),
+        ),
+        unrecorded: (block) => ({ pid: 0, block, cwd: homedir(), argv: [...self(), "map"] }),
         openMap: Rex.hq.pipe(
           Effect.flatMap((hq) => hq.openMap(homedir(), [...self(), "map"])),
           Effect.provide(rexLayer),

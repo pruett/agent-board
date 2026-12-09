@@ -10,6 +10,7 @@ import { join } from "node:path"
 import { Effect, Result } from "effect"
 import {
   type FileStat,
+  graceMs,
   initialState,
   mapEnv,
   type MapRecord,
@@ -36,6 +37,8 @@ const world = () => {
     questions: Result.succeed<ReadonlyArray<string>, string>([]) as Result.Result<ReadonlyArray<string>, string>,
     map: undefined as MapRecord | undefined,
     mapRunning: true,
+    /** HQ's live ab-map block, as Rex shows it. */
+    hqMap: undefined as string | undefined,
     actions: [] as Array<string>,
     logs: [] as Array<string>,
   }
@@ -48,8 +51,10 @@ const world = () => {
     mapAlive: () => Effect.sync(() => w.mapRunning),
     restartMap: (r) =>
       Effect.sync(() => {
-        w.actions.push(`restart ${r.pid}`)
+        w.actions.push(r.pid === 0 ? `restart ${r.block}` : `restart ${r.pid}`)
       }),
+    hqMap: Effect.sync(() => w.hqMap),
+    unrecorded: (block) => ({ pid: 0, block, cwd: "/home", argv: [BIN, "map"] }),
     openMap: Effect.sync(() => {
       w.actions.push("open")
     }),
@@ -133,6 +138,41 @@ describe("the stale-binary detector", () => {
     w.clock += retryMs
     await step()
     expect(w.actions).toEqual([])
+  })
+})
+
+describe("HQ's map from before records (the 2026-12-08 map that hid #12481)", () => {
+  test("HQ's map with no record is restarted once it has gone graceMs without one", async () => {
+    const { w, step } = world()
+    w.hqMap = "block:old"
+    await step()
+    w.clock += graceMs - 2_000
+    await step()
+    expect(w.actions).toEqual([])
+    w.clock += 2_000
+    await step()
+    expect(w.actions).toEqual(["restart block:old"])
+    expect(w.logs).toContain("info: restarted the HQ map (block:old): it wrote no record, so it runs an agent-board from before this one")
+  })
+
+  test("a map that writes its record within the grace is left alone", async () => {
+    const { w, startMap, step } = world()
+    w.hqMap = "block:m"
+    await step()
+    w.clock += 2_000
+    startMap(10)
+    await step()
+    w.clock += graceMs
+    await step()
+    expect(w.actions).toEqual([])
+  })
+
+  test("a new question with HQ's map running (no record yet) opens no second map", async () => {
+    const { w, step } = world()
+    w.hqMap = "block:m"
+    w.questions = Result.succeed(["412"])
+    await step()
+    expect(w.actions).toEqual(["nudge 412"])
   })
 })
 
