@@ -71,14 +71,10 @@ describe("runner: one task", () => {
     const spec = host.starts[0]!
     expect(spec.name).toBe("suppco-412-implementer")
     expect(spec.cwd).toBe("/srv/suppco")
-    // The built-in claude harness's args: the PreToolUse hook that denies AskUserQuestion.
-    expect(spec.command).toEqual([
-      "claude",
-      "--model",
-      "opus",
-      "--settings",
-      '{"hooks":{"PreToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"echo \\"escalate with agent-board ask\\" >&2; exit 2"}]}]}}',
-    ])
+    // The built-in claude harness's args: the PreToolUse hooks that deny AskUserQuestion and vb or HTTP to the board.
+    expect(spec.command.slice(0, 4)).toEqual(["claude", "--model", "opus", "--settings"])
+    expect(spec.command).toHaveLength(5)
+    expect(JSON.parse(spec.command[4]!).hooks.PreToolUse.map((h: { matcher: string }) => h.matcher)).toEqual(["AskUserQuestion", "Bash"])
     expect(spec.env).toEqual({
       AGENT_BOARD_ROLE: "implementer",
       AGENT_BOARD_PROJECT: "suppco",
