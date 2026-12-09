@@ -38,7 +38,8 @@ const comments: Record<string, string> = {
   defaultHarness: "The harness a role uses when nothing else names one.",
   harnesses: [
     "The agent programs and how to invoke them: command, the flag that picks a model (modelFlag),",
-    "what a headless run puts before the prompt (printArgs), and env for every session it runs.",
+    "args every session gets (claude: --settings with the hook that denies AskUserQuestion), what a",
+    "headless run puts before the prompt (printArgs), and env for every session it runs.",
   ].join("\n"),
   models: "Short names for models, each tied to the harness that runs it; `id` is what modelFlag passes.",
   roles: [

@@ -15,6 +15,12 @@ import { encodeToml, parseToml } from "../packages/cli/src/toml.ts"
 const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) =>
   Effect.runPromise(effect.pipe(Effect.provide(platformLayer)))
 
+/** What the built-in claude harness adds to every session: the hook that denies AskUserQuestion. */
+const hookArgs = [
+  "--settings",
+  '{"hooks":{"PreToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"agent-board hook pre-tool-use"}]}]}}',
+]
+
 const config = (file: AgentsConfig["file"], prompts: AgentsConfig["prompts"] = {}): AgentsConfig => ({ file, prompts })
 
 const base = config({
@@ -113,11 +119,30 @@ describe("loadAgents", () => {
       roles: { lead: { model: "opus", promptFile: "prompts/lead.md" } },
     }))
     const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
-    expect(loaded.file.harnesses?.claude).toEqual({ command: ["claude", "--verbose"], modelFlag: "--model" })
+    expect(loaded.file.harnesses?.claude).toMatchObject({ command: ["claude", "--verbose"], modelFlag: "--model" })
     expect(loaded.file.harnesses?.codex).toBeDefined()
     expect(loaded.prompts).toEqual({ lead: "Lead well.\n" })
     expect(loaded.template).toBe("T {{task}}")
-    expect(Result.getOrThrow(resolveAgent(loaded, "lead")).command).toEqual(["claude", "--verbose", "--model", "claude-opus-5-5"])
+    expect(Result.getOrThrow(resolveAgent(loaded, "lead")).command).toEqual(["claude", "--verbose", "--model", "claude-opus-5-5", ...hookArgs])
+  })
+
+  test("every claude session gets the PreToolUse hook that denies AskUserQuestion, standing sessions included, over a machine's own claude command", async () => {
+    const dir = home()
+    writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({
+      harnesses: { claude: { command: ["claude", "--permission-mode", "auto"] } },
+      roles: { implementer: { args: ["--verbose"] } },
+    }))
+    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+    for (const role of ["orchestrator", "lead", "implementer", "reviewer", "researcher"] as const) {
+      const command = Result.getOrThrow(resolveAgent(loaded, role)).command
+      const at = command.indexOf("--settings")
+      expect(at).toBeGreaterThan(0)
+      const settings = JSON.parse(command[at + 1]!)
+      expect(settings.hooks.PreToolUse).toEqual([
+        { matcher: "AskUserQuestion", hooks: [{ type: "command", command: "agent-board hook pre-tool-use" }] },
+      ])
+    }
+    expect(Result.getOrThrow(resolveAgent(loaded, "implementer")).command.slice(-1)).toEqual(["--verbose"])
   })
 
   test("the old commands still apply, under the config's own agent settings", async () => {
@@ -125,6 +150,7 @@ describe("loadAgents", () => {
     const dir = home()
     writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({ roles: { lead: { command: ["mine"] } } }))
     const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir }, settings }))
+    // A role's own command drops the harness's args: --settings is claude's, not codex's.
     expect(Result.getOrThrow(resolveAgent(loaded, "reviewer")).command).toEqual(["codex"])
     expect(Result.getOrThrow(resolveAgent(loaded, "lead")).command).toEqual(["mine"])
   })

@@ -7,6 +7,13 @@ defaultHarness = "claude"
 [harnesses.claude]
 command = ["claude"]
 modelFlag = "--model"
+# Every session's questions go through the board: a PreToolUse hook denies AskUserQuestion with
+# "escalate with agent-board ask" (agent-board hook pre-tool-use; the session's PATH has the
+# runner's agent-board first).
+args = [
+  "--settings",
+  '{"hooks":{"PreToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"agent-board hook pre-tool-use"}]}]}}',
+]
 
 [harnesses.codex]
 command = ["codex"]

@@ -3,7 +3,8 @@
  * parts of a session that used to live in code or in scattered files:
  *
  * - `harnesses`: the agent programs and how to invoke them (`claude`, `codex`): the command, the
- *   flag that picks a model, the arguments a headless run puts before the prompt, extra env.
+ *   flag that picks a model, arguments every session gets (claude: `--settings` with the hook that
+ *   denies AskUserQuestion), the arguments a headless run puts before the prompt, extra env.
  * - `models`: short names for models, each tied to the harness that runs it (`fable` → claude,
  *   `claude-fable-5-2`).
  * - `roles`: per role, its model (or harness), extra arguments, env, and prompt (inline or a file).
@@ -46,6 +47,10 @@ export const Harness = Schema.Struct({
   model: Schema.optionalKey(Schema.String.annotate({ description: "The model id a session gets when its role, the board and its model name give none, e.g. \"fusion\" for devin." })),
   /** The flag before a model id; default `--model`. Empty: this harness takes no model. */
   modelFlag: Schema.optionalKey(Schema.String.annotate({ description: "The flag before a model id; default `--model`. Empty: this harness takes no model." })),
+  /** Arguments every session of this harness gets, after the command and model flag, before the role's args; a role's `command` drops them. */
+  args: Schema.optionalKey(Schema.Array(Schema.String).annotate({
+    description: "Arguments every session of this harness gets, after the command and model flag, before the role's args (claude: --settings with the hook that denies AskUserQuestion). A role's command replaces them with the harness's command.",
+  })),
   /** The arguments a headless run puts before the prompt (claude: ["-p"], codex: ["exec"]); the host's default when absent. */
   printArgs: Schema.optionalKey(Schema.Array(Schema.String).annotate({ description: "The arguments a headless run puts before the prompt (claude: [\"-p\"], codex: [\"exec\"]); the host's default when absent." })),
   /** The arguments an interactive run puts right before the prompt (devin: ["--"]); none when absent. */
@@ -70,8 +75,8 @@ export const RoleAgent = Schema.Struct({
   model: Schema.optionalKey(Schema.String.annotate({ description: "A key of `models`, or a raw model id for the role's harness. Wins over the board's `<role>.model`." })),
   /** The harness when `model` does not name one; default `defaultHarness`. */
   harness: Schema.optionalKey(Schema.String.annotate({ description: "The harness when `model` does not name one; default `defaultHarness`." })),
-  /** Replaces the harness's command for this role. */
-  command: Schema.optionalKey(Command.annotate({ description: "Replaces the harness's command for this role." })),
+  /** Replaces the harness's command, and its args, for this role. */
+  command: Schema.optionalKey(Command.annotate({ description: "Replaces the harness's command, and its args, for this role." })),
   /** Added after the command (and model flag). */
   args: Schema.optionalKey(Schema.Array(Schema.String).annotate({ description: "Added after the command (and model flag)." })),
   /** Variables for this role's sessions; win over the harness's and the file's. */
@@ -284,6 +289,8 @@ export const resolveAgent = (
   const command = [
     ...(own.command ?? harness.command),
     ...(id === undefined || flag === "" ? [] : [flag, id]),
+    // A role's own command is a different program line: the harness's args may not fit it.
+    ...(own.command === undefined ? harness.args ?? [] : []),
     ...(own.args ?? []),
   ]
   const env = expand({ ...file.env, ...harness.env, ...own.env }, from, resolveRef)

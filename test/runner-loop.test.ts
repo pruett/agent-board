@@ -71,7 +71,14 @@ describe("runner: one task", () => {
     const spec = host.starts[0]!
     expect(spec.name).toBe("suppco-412-implementer")
     expect(spec.cwd).toBe("/srv/suppco")
-    expect(spec.command).toEqual(["claude", "--model", "opus"])
+    // The built-in claude harness's args: the PreToolUse hook that denies AskUserQuestion.
+    expect(spec.command).toEqual([
+      "claude",
+      "--model",
+      "opus",
+      "--settings",
+      '{"hooks":{"PreToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"agent-board hook pre-tool-use"}]}]}}',
+    ])
     expect(spec.env).toEqual({
       AGENT_BOARD_ROLE: "implementer",
       AGENT_BOARD_PROJECT: "suppco",
