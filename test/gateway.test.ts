@@ -477,6 +477,33 @@ describe("gateway: remember from a bot", () => {
     }
     await gw.dispose()
   })
+
+  test("remember answers where the note went (the project, the role); naming another project is OutOfScope", async () => {
+    const gw = gateway({ postingPerMinute: 100 })
+    const impl = await token("implementer", P)
+    const r = await call(gw, "remember", impl.plaintext, { text: "where it went", project: P })
+    expect(r).toMatchObject({ status: 200, body: { ok: true, project: P, role: "implementer" } })
+    const other = await call(gw, "remember", impl.plaintext, { text: "elsewhere", project: OTHER })
+    expect(other.status).toBe(403)
+    expect(other.body).toMatchObject({ reason: "OutOfScope", message: `remember: this token works in project ${P}, not ${OTHER}` })
+    await gw.dispose()
+  })
+})
+
+describe("gateway: context from a bot", () => {
+  test("context reads the token's project's entries, as context show does; another project's is OutOfScope", async () => {
+    const gw = gateway({ postingPerMinute: 100 })
+    const impl = await token("implementer", P)
+    expect((await call(gw, "remember", impl.plaintext, { text: "a note context shows" })).status).toBe(200)
+    const r = await call(gw, "context", impl.plaintext)
+    expect(r.status).toBe(200)
+    expect(r.body).toContainEqual(expect.objectContaining({ kind: "note", text: "a note context shows", role: "implementer", from: { project: P } }))
+    expect((await call(gw, "context", impl.plaintext, { project: P })).status).toBe(200)
+    const other = await call(gw, "context", impl.plaintext, { project: OTHER })
+    expect(other.status).toBe(403)
+    expect(other.body.reason).toBe("OutOfScope")
+    await gw.dispose()
+  })
 })
 
 describe("[gateway] in config.toml", () => {

@@ -55,6 +55,8 @@ export interface WorldOptions {
   readonly init?: ReadonlyArray<string>
   /** Skip init/mint/project new. */
   readonly bare?: boolean
+  /** More of the board's environment: `BOARD_TOKENS`, for agent tokens. */
+  readonly boardEnv?: Record<string, string>
 }
 
 export class World {
@@ -67,7 +69,7 @@ export class World {
   runners: Array<{ proc: ReturnType<typeof Bun.spawn>; logs: Promise<[string, string]> }> = []
 
   constructor(readonly name: string, readonly opts: WorldOptions = {}) {
-    this.board = serveBoard()
+    this.board = serveBoard(opts.boardEnv)
     this.dir = realpathSync(tempDir(`ab-${name}`))
     this.out = join(this.dir, "out")
     mkdirSync(this.out)

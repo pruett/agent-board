@@ -151,7 +151,7 @@ describe("gateway MCP: the tools are the verb table", () => {
     expect(tools.map((t) => t.name)).toEqual(table)
     expect(http).toEqual(table)
     expect(Object.keys(McpTools.tools)).toEqual(table)
-    expect(table).toEqual(["inbox", "thread", "tree", "claim", "renew", "done", "fail", "ask", "wait", "assign", "answer", "cancel", "remember"])
+    expect(table).toEqual(["inbox", "thread", "tree", "claim", "renew", "done", "fail", "ask", "wait", "assign", "answer", "cancel", "remember", "context"])
 
     for (const v of verbList) {
       const listed = tools.find((t) => t.name === v.name)!
@@ -352,7 +352,7 @@ describe("gateway MCP: the same limits, caps and log as the HTTP API", () => {
   test("posting tools draw on the posting bucket too", async () => {
     const gw = gateway({ postingPerMinute: 1 })
     const client = await connect(gw, (await token("implementer", P)).plaintext)
-    expect((await tool(client, "remember", { text: "first note" })).body).toEqual({ ok: true })
+    expect((await tool(client, "remember", { text: "first note" })).body).toEqual({ ok: true, project: P, role: "implementer" })
     expect(await tool(client, "remember", { text: "second note" })).toMatchObject({ isError: true, body: { _tag: "RateLimited" } })
     expect((await tool(client, "inbox")).isError).toBe(false)
     await client.close()
