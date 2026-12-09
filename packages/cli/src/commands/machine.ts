@@ -216,6 +216,9 @@ export const runner = Command.make(
       ...(settings.lease !== undefined ? { lease: settings.lease } : {}),
     }
     const caller = (role: Role) => ({ role, machine: settings.machine, project: Option.none(), task: Option.none() })
+    // How long each claim looks for a ready task before it looks again (default 20 s); the tests shorten it.
+    const claimWait = Number(process.env.AGENT_BOARD_CLAIM_WAIT)
+    const claims = claimWait > 0 ? { wait: Duration.millis(claimWait * 1000) } : {}
     // Jev proposes each owner request's intent, when this machine has a TypeSafe key.
     // The key: TYPESAFE_API_KEY in the config's env (a literal, or "$NAME" read from this process), else this process's.
     const agents = yield* loadAgents({ settings }).pipe(Effect.mapError((e) => new Refused({ message: e.reason })))
@@ -242,7 +245,7 @@ export const runner = Command.make(
       runRunner.pipe(
         Effect.provide(Runner.layer({ ...config, roles: [role] })),
         Effect.provide(
-          protocolLayer(boardConfig, caller(role), {}, role === "orchestrator" ? classifier : undefined),
+          protocolLayer(boardConfig, caller(role), claims, role === "orchestrator" ? classifier : undefined),
         ),
         Effect.annotateLogs({ serving: role }),
       )

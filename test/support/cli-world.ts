@@ -8,7 +8,7 @@ import { join, resolve } from "node:path"
 import { Effect, Layer, Option } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { Board, Intake, MessageId, protocolLayer, TaskId } from "@agent-board/protocol"
-import { MAIN, type ServedBoard, serveBoard, tempDir, until } from "./cli-board.ts"
+import { MAIN, runCliHere, type ServedBoard, serveBoard, tempDir, until } from "./cli-board.ts"
 import { defaultMachine } from "../../packages/cli/src/settings.ts"
 
 export { until }
@@ -80,6 +80,8 @@ export class World {
       TMPDIR: this.dir,
       XDG_CONFIG_HOME: join(this.dir, "cfg"),
       AGENT_BOARD_HOST: "headless",
+      // Each claim looks for 1 s, not 20: a task a session gives back is claimed again at once.
+      AGENT_BOARD_CLAIM_WAIT: "1",
     }
   }
 
@@ -196,12 +198,23 @@ export class World {
     return thread
   }
 
+  /**
+   * `agent-board <args>` run in this process, as the owner: for the reads a test polls, so polling
+   * does not start a bun process every 100 ms beside the sessions it waits on.
+   */
+  async read(args: ReadonlyArray<string>): Promise<string> {
+    const r = await runCliHere(args, { env: this.env, cwd: this.dir })
+    this.outputs.push(r.stdout, r.stderr)
+    if (r.code !== 0) throw new Error(`agent-board ${args.join(" ")} exited ${r.code}: ${r.stderr}`)
+    return r.stdout
+  }
+
   async thread(id: string): Promise<ThreadJson> {
-    return JSON.parse(await this.ok(["thread", id, "--json"])) as ThreadJson
+    return JSON.parse(await this.read(["thread", id, "--json"])) as ThreadJson
   }
 
   async tree(project: string): Promise<ReadonlyArray<TreeJson>> {
-    return JSON.parse(await this.ok(["tree", project, "--json"])) as ReadonlyArray<TreeJson>
+    return JSON.parse(await this.read(["tree", project, "--json"])) as ReadonlyArray<TreeJson>
   }
 
   async flat(project: string): Promise<ReadonlyArray<TaskJson>> {
