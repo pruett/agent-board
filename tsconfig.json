@@ -1,2 +1,1 @@
-{ "extends": "./tsconfig.base.json", "compilerOptions": { "resolveJsonModule": true }, "include": ["packages/*/src", "adapters/*/src", "apps/macos/core"],
-  "references": [{ "path": "apps/web" }] }
+{ "extends": "./tsconfig.base.json", "compilerOptions": { "resolveJsonModule": true }, "include": ["packages/*/src", "adapters/*/src"] }

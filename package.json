@@ -4,8 +4,7 @@
   "type": "module",
   "workspaces": [
     "packages/*",
-    "adapters/*",
-    "apps/*"
+    "adapters/*"
   ],
   "scripts": {
     "test": "bun test",
@@ -28,8 +27,6 @@
     "@agent-board/host-herdr": "workspace:*",
     "@agent-board/host-rex": "workspace:*",
     "@agent-board/cli": "workspace:*",
-    "@agent-board/ui-app": "workspace:*",
-    "@agent-board/ui-runtime": "workspace:*",
     "@agent-board/bot-tokens": "workspace:*",
     "@agent-board/gateway": "workspace:*"
   },

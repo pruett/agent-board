@@ -15,7 +15,6 @@ Board has nothing to offer off Vercel:
 | Backups | `agent-board board backup`, `scripts/launchd/` | Board has no export or restore; that is the database's job (`pg_dump`) |
 | `claim_not_held` patch | `patches/@vercel%2Fboard@0.68.0.patch` | Board 0.68.0 lets anyone holding a claim's proof settle it; the patch also checks who sends it (upstream issue drafted in [the research](docs/research/board-postgres-golden-path.md#6-upstream)) |
 | `bun run vb` | `scripts/vb.ts` | Board's own CLI, plus a claim store per token and `AGENT_LABELS` on what an agent creates |
-| Web app proxy | `apps/web/serve.ts` | Keeps the owner's token out of the browser |
 
 One database is one board. Timers (scheduled posts, lease expiry) run in the `board serve`
 process: a restart drops what was pending, and a claim past its `until` is claimable again.
