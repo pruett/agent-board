@@ -157,7 +157,7 @@ export const Settings = Schema.Struct({
   lease: Schema.optionalKey(
     Schema.Int.check(Schema.makeFilter((n: number) => (n >= 30 && n <= 3600) || "must be 30 to 3600 seconds")),
   ),
-  /** Minutes a session may run before it is stopped and its task failed; 120 when absent. */
+  /** Minutes a session may run before it is stopped and its task given to the next session; 120 when absent. */
   sessionLimit: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0, { message: "must be above 0" }))),
   /** Seconds between checks on a running session; 15 when absent. */
   checkEvery: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0, { message: "must be above 0" }))),

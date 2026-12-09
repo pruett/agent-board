@@ -5,8 +5,8 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Fiber, Layer, Option, Semaphore } from "effect"
 import { TestClock } from "effect/testing"
-import { BoardError, Orphan, RecordedSession } from "@agent-board/protocol"
-import { HostError, run, Runner, type RunnerConfig } from "@agent-board/runner"
+import { BoardError, Orphan, RecordedSession, Task, TaskId } from "@agent-board/protocol"
+import { type Host, HostError, run, Runner, type RunnerConfig } from "@agent-board/runner"
 import { baseConfig, captureLogs, defaultAgents, FakeBoard, FakeHost, layers, makeTask, note, type Overrides } from "./support/runner/fakes.ts"
 
 /** Start the runner, run the body, then interrupt the runner. Returns the captured log lines. */
@@ -472,15 +472,117 @@ describe("runner: many tasks", () => {
 })
 
 describe("runner: time limits, lapsed leases and sessions left by an earlier runner", () => {
-  test("a session past the time limit is stopped and its task failed, saying how long it ran", async () => {
+  test("a session past the time limit is stopped and its task given back, not failed: a line in its thread, and the next session takes it", async () => {
     const board = new FakeBoard()
     const host = new FakeHost()
     board.add(makeTask("1", "implementer", "p"))
     const lines = await withRunner(board, host, seconds(100), { sessionLimit: "60 seconds" })
     expect(host.stops).toEqual(["p-1-implementer"])
+    expect(board.calls.fail).toEqual([])
+    expect(board.calls.restart).toHaveLength(1)
+    const line = board.calls.restart[0]!.line
+    expect(line).toMatch(/^restarted · session stopped after running \d+ seconds, past the limit of 60 seconds; the task is ready again for the next session \(restart 1 of 3\)$/)
+    expect(board.tasks.get("1")!.messages.map((m) => m.text)).toContain(line)
+    expect(host.starts).toHaveLength(2)
+    expect(host.starts[1]!.name).toBe("p-1-implementer")
+    expect(board.state("1")).toBe("claimed")
+    expect(lines.some((l) => l.message === "restarted")).toBe(true)
+  })
+
+  test("a standing session past the limit (its stop leaves it running) gets its task again, not failed", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("1", "lead", "p"))
+    // A standing session outlives each of its tasks: stopping it leaves it running.
+    const standing = (s: Host["Service"]): Host["Service"] => ({ ...s, stop: (h) => Effect.sync(() => void host.stops.push(h.id)) })
+    await withRunner(board, host, seconds(100), { roles: ["lead"], sessionLimit: "60 seconds" }, { host: standing })
+    expect(board.calls.fail).toEqual([])
+    expect(board.calls.restart.map((r) => r.task)).toEqual(["1"])
+    expect(host.starts.map((spec) => spec.name)).toEqual(["p-1-lead", "p-1-lead"])
+    expect(host.running()).toEqual(["p-1-lead"])
+    expect(board.state("1")).toBe("claimed")
+  })
+
+  test("an ask survives the limit: the asker stays waiting, and the ask its answerer ran out on is ready for the next answerer", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("1", "implementer", "p"))
+    board.set("1", "waiting") // its session asked, and ended
+    board.add(new Task({ ...makeTask("2", "lead", "p"), kind: "ask", from: "implementer", parent: Option.some(TaskId.make("1")) }))
+    await withRunner(board, host, Effect.gen(function*() {
+      yield* seconds(80)
+      expect(board.calls.restart.map((r) => r.task)).toEqual(["2"])
+      expect(board.state("1")).toBe("waiting")
+      yield* seconds(20)
+    }), { roles: ["implementer", "lead"], sessionLimit: "60 seconds" })
+    expect(board.calls.fail).toEqual([])
+    expect(board.state("1")).toBe("waiting")
+    expect(board.state("2")).toBe("claimed")
+    expect(host.starts.map((spec) => spec.name)).toEqual(["p-2-lead", "p-2-lead"])
+  })
+
+  test("after 3 limit restarts in a row, the next session past the limit fails the task with the reason", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("1", "implementer", "p"))
+    const lines = await withRunner(board, host, seconds(600), { sessionLimit: "60 seconds" })
+    expect(board.calls.restart.map((r) => r.line.match(/restart \d of 3/)![0])).toEqual(["restart 1 of 3", "restart 2 of 3", "restart 3 of 3"])
+    expect(host.starts).toHaveLength(4)
     expect(board.calls.fail).toHaveLength(1)
-    expect(board.calls.fail[0]!.reason).toMatch(/session stopped after running \d+ seconds, past the limit of 60 seconds/)
+    expect(board.calls.fail[0]!.reason).toMatch(
+      /^session stopped after running \d+ seconds, past the limit of 60 seconds, after 3 restarts in a row past the limit$/,
+    )
+    expect(board.state("1")).toBe("failed")
     expect(lines.some((l) => l.message === "failed")).toBe(true)
+  })
+
+  test("limitRestarts sets how many: with 1, the second session past the limit fails the task", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("1", "implementer", "p"))
+    await withRunner(board, host, seconds(300), { sessionLimit: "60 seconds", limitRestarts: 1 })
+    expect(board.calls.restart).toHaveLength(1)
+    expect(board.calls.fail).toHaveLength(1)
+    expect(host.starts).toHaveLength(2)
+  })
+
+  test("a session that parks the task (ask) starts the count of restarts in a row again", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("1", "implementer", "p"))
+    await withRunner(board, host, Effect.gen(function*() {
+      yield* seconds(80)
+      expect(board.restarts.get("1")).toBe(1)
+      board.set("1", "waiting") // the second session asks
+      yield* seconds(20)
+      expect(board.calls.resetRestarts).toEqual(["1"])
+      expect(board.restarts.get("1")).toBeUndefined()
+    }), { sessionLimit: "60 seconds" })
+    expect(board.calls.fail).toEqual([])
+  })
+
+  test("a restart whose claim lapsed meanwhile claims the task again and restarts it once", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(makeTask("1", "implementer", "p"))
+    let refused = 0
+    const lines = await withRunner(board, host, Effect.gen(function*() {
+      yield* seconds(62) // past the check at 60 s, before the one at 75 s that finds the limit
+      board.expired.add("1") // the board says the claim is over, but the task still shows as claimed
+      yield* seconds(14)
+    }), { sessionLimit: "60 seconds" }, {
+      claims: (s) => ({
+        ...s,
+        restart: (claim, line) =>
+          board.expired.has(claim.task.id)
+            ? Effect.sync(() => refused++).pipe(Effect.andThen(Effect.fail(new BoardError({ operation: "release", reason: "this claim is over", code: "claim_lost" }))))
+            : s.restart(claim, line),
+      }),
+    })
+    expect(refused).toBe(1)
+    expect(lines.some((l) => l.message === "reclaimed")).toBe(true)
+    expect(board.calls.restart).toHaveLength(1)
+    expect(board.calls.fail).toEqual([])
   })
 
   test("a lease that lapses while the session runs is claimed again for it: the session is neither stopped nor started twice", async () => {

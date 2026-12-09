@@ -135,7 +135,8 @@ it). Stopping the runner leaves sessions running; the next runner started on the
 adopts them: it keeps renewing their claims, claims a task again for its session if the lease
 lapsed meanwhile, and fails the task of a session that died while no runner watched, so the
 parent hears. A session that cannot start (say its working directory does not exist) fails its
-task with the reason. A session that runs past `--session-limit` is stopped and its task failed.
+task with the reason. A session that runs past `--session-limit` is stopped and its task given back, ready for the next
+session, with a line in its thread; after 3 such restarts in a row the next one fails the task.
 `runner --json` logs one JSON object per line.
 
 In Herdr, `agent-board up` opens HQ, like `fleet up`: the orchestrator, standing and idle so you

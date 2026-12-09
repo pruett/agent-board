@@ -66,7 +66,7 @@ export const init = Command.make(
     checkEvery: Flag.Finite("check-every").pipe(Flag.withDescription("Seconds between checks on a running session, default 15"), Flag.optional),
     lease: Flag.Int("lease").pipe(Flag.withDescription("Seconds a claim lasts between renewals, 30 to 3600; default the board's"), Flag.optional),
     sessionLimit: Flag.Finite("session-limit").pipe(
-      Flag.withDescription("Minutes a session may run before it is stopped and its task failed, default 120"),
+      Flag.withDescription("Minutes a session may run before it is stopped and its task given to the next session, default 120"),
       Flag.optional,
     ),
     force: Flag.Boolean("force").pipe(Flag.withDescription("Replace the board settings in an existing config file"), Flag.withDefault(false)),
@@ -162,7 +162,7 @@ export const runner = Command.make(
     ),
     max: Flag.Int("max").pipe(Flag.withDescription("Sessions at once; default the settings file's"), Flag.optional),
     sessionLimit: Flag.Finite("session-limit").pipe(
-      Flag.withDescription("Minutes a session may run before it is stopped and its task failed; default the settings file's, else 120"),
+      Flag.withDescription("Minutes a session may run before it is stopped and its task given to the next session; default the settings file's, else 120"),
       Flag.optional,
     ),
     json: Flag.Boolean("json").pipe(Flag.withDescription("Log one JSON object per line"), Flag.withDefault(false)),

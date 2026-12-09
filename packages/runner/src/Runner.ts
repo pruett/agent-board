@@ -59,8 +59,16 @@ export interface RunnerConfig {
   readonly slots?: Semaphore.Semaphore
   /** How often to check a running session. Default 15 seconds. */
   readonly checkEvery?: Duration.Input
-  /** How long a session may run before it is stopped and its task failed. Default 120 minutes. */
+  /**
+   * How long a session may run before it is stopped and its task given back, ready for the next
+   * session. Default 120 minutes.
+   */
   readonly sessionLimit?: Duration.Input
+  /**
+   * How many sessions in a row may be restarted on one task after running past the limit; the next
+   * one to run past it fails the task. Default 3.
+   */
+  readonly limitRestarts?: number
   /** Where a project with no `working_directory.<machine>` runs: `<defaultRoot>/<project>`. */
   readonly defaultRoot: string
   /** The CLI's manual for agents; in the prompt only where the template asks for `{{manual}}`. */
@@ -115,6 +123,9 @@ const idle = Duration.seconds(1)
 /** The default session time limit. */
 const defaultLimit = Duration.minutes(120)
 
+/** The default number of limit restarts in a row before a task is failed. */
+const defaultLimitRestarts = 3
+
 /** Replaces each secret in a text, so nothing the runner logs or posts can carry it. */
 type Redact = (text: string) => string
 
@@ -164,7 +175,11 @@ const claimNext = (config: RunnerConfig, supervising: Supervising) =>
  *
  * - The task closed or was handed on (done, ask, wait, fail): stop the session.
  * - The session exited still holding the task: fail it, so the parent hears.
- * - The session ran past the time limit: stop it and fail the task, saying how long it ran.
+ * - The session ran past the time limit: stop it and give the task back, ready for the next session,
+ *   with a line in its thread saying so. An ask it was answering goes back to the answerers; a task
+ *   waiting on an ask is not held, so it stays waiting. After `limitRestarts` restarts in a row,
+ *   the next session past the limit fails the task instead. A session that parks the task (ask,
+ *   wait) starts the count again.
  * - The lease lapsed while the session still runs: claim the task again and carry on, so it never
  *   runs twice. (The claim loop leaves a supervised task alone, so only this can win it back here.)
  */
@@ -181,6 +196,7 @@ const supervise = (
     const host = yield* Host
     const current = yield* Ref.make(first)
     const limit = Duration.toMillis(Duration.fromInputUnsafe(config.sessionLimit ?? defaultLimit))
+    const maxRestarts = config.limitRestarts ?? defaultLimitRestarts
     supervising.add(first.task.id)
 
     const stop = (state: string) =>
@@ -206,23 +222,34 @@ const supervise = (
       if (!now.held) {
         if (now.lapsed && running && (yield* reclaim)) return false
         yield* stop(now.state)
+        // The session parked the task (ask, wait): its next session starts the count of restarts again.
+        if (now.restarts > 0 && !now.lapsed && (now.state === "waiting" || now.state === "blocked" || now.state === "ready")) {
+          yield* claims.resetRestarts(claim.task).pipe(
+            Effect.catchTag("BoardError", (e) => Effect.logWarning("restarts not reset", { reason: redact(e.reason) })),
+          )
+        }
         return true
       }
       if (Result.isFailure(status)) return yield* status.failure
       /**
-       * Fail the task so its parent hears. A claim that lapsed meanwhile is claimed again first;
-       * when someone else holds the task by then, it is theirs and nothing is failed.
+       * Act on the task under this claim. A claim that lapsed meanwhile is claimed again first;
+       * when someone else holds the task by then, it is theirs and nothing is done (false).
        */
-      const failTask = (reason: string) =>
+      const holding = (act: (held: Claim) => Effect.Effect<void, BoardError>) =>
         Effect.gen(function*() {
-          const failed = yield* Effect.result(claims.fail(claim, reason))
-          if (Result.isFailure(failed)) {
-            if (failed.failure.code !== "claim_not_held" && failed.failure.code !== "claim_lost") return yield* failed.failure
-            if (!(yield* reclaim)) return
-            yield* claims.fail(yield* Ref.get(current), reason)
+          const acted = yield* Effect.result(act(claim))
+          if (Result.isFailure(acted)) {
+            if (acted.failure.code !== "claim_not_held" && acted.failure.code !== "claim_lost") return yield* acted.failure
+            if (!(yield* reclaim)) return false
+            yield* act(yield* Ref.get(current))
           }
-          yield* Effect.logWarning("failed").pipe(Effect.annotateLogs({ reason }))
+          return true
         })
+      /** Fail the task so its parent hears. */
+      const failTask = (reason: string) =>
+        holding((held) => claims.fail(held, reason)).pipe(
+          Effect.tap((failed) => failed ? Effect.logWarning("failed").pipe(Effect.annotateLogs({ reason })) : Effect.void),
+        )
       if (status.success._tag === "Exited") {
         yield* failTask(`session exited with code ${status.success.code} while still holding the task`)
         return true
@@ -233,7 +260,14 @@ const supervise = (
         yield* host.stop(handle).pipe(
           Effect.catchTag("HostError", (e) => Effect.logWarning("stop failed", { reason: redact(e.reason) })),
         )
-        yield* failTask(reason)
+        if (now.restarts >= maxRestarts) {
+          yield* failTask(`${reason}, after ${now.restarts} restarts in a row past the limit`)
+          return true
+        }
+        const line = `restarted · ${reason}; the task is ready again for the next session ` +
+          `(restart ${now.restarts + 1} of ${maxRestarts})`
+        const restarted = yield* holding((held) => claims.restart(held, line))
+        if (restarted) yield* Effect.logWarning("restarted").pipe(Effect.annotateLogs({ reason, restarts: now.restarts + 1 }))
         return true
       }
       // The board keeps a lapsed claim as claimed until someone acts; renewing it says so.

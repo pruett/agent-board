@@ -21,9 +21,9 @@ const implOf = async (request: string, project: string): Promise<TaskJson | unde
 }
 
 /** Wait until the lead in `project` has heard of a failed task and handled it. */
-const leadHeard = (project: string) =>
+const leadHeard = (project: string, ms = 60_000) =>
   until(async () => (await w.flat(project)).some((t) => t.kind === "failed" && t.for === "lead" && t.state === "completed"),
-    60_000, `the lead in ${project} to hear of the failure`)
+    ms, `the lead in ${project} to hear of the failure`)
 
 /** Wait until the implementer under `request` has started a session; returns its task id. */
 const implStarted = async (request: string, project: string) => {
@@ -52,30 +52,34 @@ describe("runner: sessions that cannot start or never finish", () => {
     expect(starts.every((e) => e.cwd.endsWith("/bad"))).toBe(true)
   }, 150_000)
 
-  test("a session that hangs past the time limit is stopped and its task failed, saying how long it ran", async () => {
+  test("a session that hangs past the time limit is stopped and its task restarted, 3 times in a row; the 4th fails it, saying how long it ran", async () => {
     const id = await w.request("hang [hang] [projects:ph]")
     const r = w.startRunner(["--session-limit", "0.05"])
     try {
-      await leadHeard("ph")
+      // Four sessions; each restarted task waits out the claim loop's current look (up to 20 s).
+      await leadHeard("ph", 150_000)
     } finally {
       await w.stopRunner(r)
     }
     const impl = (await implOf(id, "ph"))!
     expect(impl.state).toBe("failed")
     const text = (await w.thread(impl.id)).messages.map((m) => m.text).join("\n")
-    expect(text).toMatch(/failed: session stopped after running \d+ seconds, past the limit of 3 seconds/)
-    // The lead heard of it (a failed task for it), and the hung process is gone.
+    expect(text.match(/^restarted · session stopped after running \d+ seconds, past the limit of 3 seconds/gm)).toHaveLength(3)
+    expect(text).toMatch(/failed: session stopped after running \d+ seconds, past the limit of 3 seconds, after 3 restarts in a row/)
+    // The lead heard of it (a failed task for it), and every hung process is gone.
     expect((await w.flat("ph")).some((t) => t.kind === "failed" && t.for === "lead")).toBe(true)
-    const hung = w.events().find((e) => e.task === impl.id && e.what === "hanging")!
-    await until(() => {
-      try {
-        process.kill(hung.pid, 0)
-        return false
-      } catch {
-        return true
-      }
-    }, 15_000, "the hung session to be stopped")
-  }, 120_000)
+    const hung = w.events().filter((e) => e.task === impl.id && e.what === "hanging")
+    expect(hung).toHaveLength(4)
+    await until(() =>
+      hung.every((h) => {
+        try {
+          process.kill(h.pid, 0)
+          return false
+        } catch {
+          return true
+        }
+      }), 15_000, "the hung sessions to be stopped")
+  }, 200_000)
 })
 
 describe("runner: restarts", () => {
