@@ -13,9 +13,10 @@
 -- Every command, one action each ("Agent Board: project new", ...), from `agent-board palette`
 -- when the config loads; see M.commands. Then two of its own:
 --   Agent Board: Needs You…  picks from the questions waiting on you and the agents
---                            whose terminals are blocked or failed. A question asks for
---                            your answer and sends it with `agent-board answer`, which
---                            logs it under a response id and posts it to the board once;
+--                            whose terminals are blocked or failed. A question opens in
+--                            full in a new tab (`agent-board question <task>`: who asks,
+--                            the whole question and its thread, scrollable), where `a`
+--                            answers it under a response id, posted to the board once;
 --                            an agent shows its terminal.
 --   Agent Board: Open Map    focuses the HQ map, opening HQ first when the map is gone.
 --
@@ -69,30 +70,23 @@ function M.setup(opts)
     run(120, "needs-you", "--map")
   end
 
-  -- The picked answer as text, or nil when the prompt was dismissed.
-  local function picked_text(answer)
-    if type(answer) == "table" then answer = answer.text or answer.value end
-    if type(answer) ~= "string" then return nil end
-    answer = trim(answer)
-    if answer == "" then return nil end
-    return answer
-  end
-
-  local function answer_question(task, question)
-    local text = picked_text(rex.ui.input{
-      title = "Answer #" .. task,
-      placeholder = question or "Your answer",
-    })
-    if text == nil then return end
-    local out = run(60, "answer", task, text)
-    rex.log("info", "agent-board: " .. trim(out))
+  -- Runs `agent-board <words>` in a new tab that stays open: a question's detail, read and answered there.
+  local function open_tab(label, words)
+    local made, err = rex.session.new_window{
+      window_label = label,
+      layout = rex.layout.block{
+        flavor = "com.superlogical.terminal.shell",
+        options = { command = argv((table.unpack or unpack)(words)), cwd = HOME, exit = { on_completion = false } },
+      },
+    }
+    if made == nil then error("agent-board: couldn't open a tab for " .. label .. ": " .. tostring(err), 0) end
   end
 
   rex.action{
     name = "agent_board_needs_you",
     title = "Agent Board: Needs You…",
     description = "The questions waiting on you and the agents blocked on you. Pick a question to"
-      .. " answer it (logged under a response id, posted to the board once), or an agent to show its terminal.",
+      .. " read it in full and answer it (under a response id, posted to the board once), or an agent to show its terminal.",
     category = "Agent Board",
     keywords = "agent board needs you attention blocked question answer inbox owner waiting",
     run = function()
@@ -100,7 +94,7 @@ function M.setup(opts)
       if not ok or type(rows) ~= "table" then error("agent-board: needs-you printed something that isn't a list", 0) end
       local picked = rex.ui.pick{
         title = "Needs you",
-        placeholder = "Pick a question to answer, or an agent to show",
+        placeholder = "Pick a question to read and answer, or an agent to show",
         items = rows,
       }
       if type(picked) == "table" then picked = picked.id end
@@ -108,11 +102,11 @@ function M.setup(opts)
       if picked == "map" then return open_map() end
       local kind, id = picked:match("^(%a):(.+)$")
       if kind == "q" then
-        local question
+        local words = { "question", id }
         for _, row in ipairs(rows) do
-          if row.id == picked then question = row.subtitle end
+          if row.id == picked and type(row.open) == "table" then words = row.open end
         end
-        return answer_question(id, question)
+        return open_tab("❓ #" .. id, words)
       end
       if kind == "a" then
         run(15, "needs-you", "--show", id)
