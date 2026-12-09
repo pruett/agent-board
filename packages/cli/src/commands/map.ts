@@ -3,9 +3,10 @@
  * and every six the questions waiting on the owner from the board (as the owner), and at once when
  * the runner nudges it about a new one (hqWatch.ts); a read that fails shows as an error line. It draws what
  * needs the owner first (those questions, then agents whose terminals report blocked or failed),
- * each under a letter: a question's letter opens an answer line, sent as `agent-board answer
- * <task> --response <id>` under a response id shown before it is sent (a failed send keeps the id
- * and text, so the same letter retries without posting twice); an agent's letter shows its
+ * each under a letter: a question's letter shows it in full (who asks, its task and project, and
+ * the thread it came from, scrollable; questionView.ts), where `a` opens an answer line, sent as
+ * `agent-board answer <task> --response <id>` under a response id shown before it is sent (a failed
+ * send keeps the id and text, so `a` retries without posting twice); an agent's letter shows its
  * terminal. Then the tree (orchestrator → projects → lead and contributors, each with the
  * status its Claude reports), and reports OSC 7501 records (one per project, plus the board's own),
  * so HQ's tab in Rex shows when a question waits on the owner, or any project is working or blocked. Keys 1-9 switch the Rex app to a project's
@@ -16,10 +17,11 @@ import { type OwnerQuestion, Read } from "@agent-board/protocol"
 import { Command, Flag } from "effect/cli"
 import * as Rex from "@agent-board/host-rex"
 import { type Answering, type AttentionItem, changedReports, itemKeys, items, jump, nothingSent, type OwnerAsk, render, snapshot, type Snapshot } from "@agent-board/host-rex/map"
+import { type QuestionDetail, renderQuestion } from "@agent-board/host-rex/question"
+import { type QuestionView, readDetail, viewKey } from "../questionView.ts"
 import { Refused } from "../errors.ts"
 import { printJson } from "../io.ts"
 import { asCaller } from "../who.ts"
-import { newResponseId } from "../answers.ts"
 import { self, sh } from "./up.ts"
 import { diskStat, mapEnv, nudgeStamp, ownBinary, stampOf, writeMapRecord } from "../hqWatch.ts"
 
@@ -30,6 +32,7 @@ export const toOwnerAsks = (qs: ReadonlyArray<OwnerQuestion>): ReadonlyArray<Own
     ...(Option.isSome(q.task.project) ? { project: q.task.project.value } : {}),
     question: q.question,
     at: new Date(DateTime.toEpochMillis(q.at)),
+    asker: q.task.kind === "ask" ? q.task.from : q.task.for,
   }))
 
 /** Why a read failed, in one line: a board error's reason, or the error's message. */
@@ -115,12 +118,20 @@ export const map = Command.make(
       questions = read.questions
       questionsError = read.questionsError
       if (last !== undefined) last = withQuestions(last)
+      // A question no longer waiting (answered here or elsewhere) is closed, back to the map.
+      if (viewing !== undefined && questionsError === undefined && !questions.some((q) => q.task === viewing!.task)) {
+        viewing = undefined
+        detail = undefined
+      }
     })
     const withQuestions = (snap: Snapshot): Snapshot => {
       const { questionsError: _, ...rest } = snap
       return { ...rest, questions, ...(questionsError === undefined ? {} : { questionsError }) }
     }
-    let answering: Answering | undefined
+    /** The question shown in full, when one is picked, and its thread once read. */
+    let viewing: QuestionView | undefined
+    let detail: QuestionDetail | undefined
+    let page = 10
     let pasting = false
     /** Answers that did not reach the board, by task: the same letter reopens them under the same response id. */
     const unsent = new Map<string, Answering>()
@@ -136,14 +147,14 @@ export const map = Command.make(
           note = `answered #${a.task} (${a.response})`
         } else {
           unsent.set(a.task, a)
-          note = `could not answer #${a.task}: ${sent.stderr.trim().split("\n")[0] || sent.exitCode} · its letter retries as ${a.response}`
+          note = `could not answer #${a.task}: ${sent.stderr.trim().split("\n")[0] || sent.exitCode} · a retries it as ${a.response}`
         }
         yield* readQuestions
         yield* drawNow
       })
 
     // Keys: digits jump between sessions, letters pick what needs you; q or ctrl-c ends the map.
-    // While answering, keys type the answer; a paste arrives between paste-start and paste-end.
+    // A question shown in full takes the keys (viewKey); a paste arrives between paste-start and paste-end.
     const keys = readKeys((key) =>
       Effect.gen(function*() {
         const name = key.key.name
@@ -152,18 +163,13 @@ export const map = Command.make(
           pasting = name === "paste-start"
           return
         }
-        if (answering !== undefined) {
-          const clean = text.replace(/[\x00-\x1f]/g, " ")
-          if (pasting) answering = { ...answering, text: answering.text + clean }
-          else if (name === "escape") {
-            if (answering.text.trim() !== "") unsent.set(answering.task, answering)
-            answering = undefined
-          } else if (name === "return" || name === "enter") {
-            const a = { ...answering, text: answering.text.trim() }
-            answering = undefined
-            if (a.text !== "") yield* Effect.forkChild(send(a).pipe(Effect.ignore))
-          } else if (name === "backspace") answering = { ...answering, text: answering.text.slice(0, -1) }
-          else if (!text.startsWith("\x1b")) answering = { ...answering, text: answering.text + clean }
+        // A question shown in full takes every key: scroll, answer, esc back to the map.
+        if (viewing !== undefined) {
+          const step = viewKey(viewing, { name, text, pasting }, page, unsent)
+          viewing = step.view
+          if (viewing === undefined) detail = undefined
+          else note = undefined
+          if (step.send !== undefined) yield* Effect.forkChild(send(step.send).pipe(Effect.ignore))
           yield* drawNow
           return
         }
@@ -174,9 +180,17 @@ export const map = Command.make(
           const item = items(last)[pick]
           if (item === undefined) return
           if (item._tag === "Question") {
-            answering = unsent.get(item.ask.task) ?? { task: item.ask.task, response: newResponseId(), text: "" }
+            const ask = item.ask
+            viewing = { task: ask.task, scroll: 0 }
+            detail = { ask }
             note = undefined
             yield* drawNow
+            yield* Effect.forkChild(readDetail(ask).pipe(Effect.flatMap((read) =>
+              Effect.suspend(() => {
+                if (viewing?.task === ask.task) detail = read
+                return drawNow
+              })
+            )))
           } else {
             yield* Effect.forkChild(jump(item.agent.blockId).pipe(Effect.map((complaint) => {
               note = complaint === undefined ? undefined : `could not show it: ${complaint}`
@@ -213,12 +227,25 @@ export const map = Command.make(
     const frameOnce = Effect.gen(function*() {
       if (last === undefined) return
       const width = (yield* terminal.columns) || 80
+      if (viewing !== undefined && detail !== undefined) {
+        const height = (yield* terminal.rows) || 24
+        const out = renderQuestion(detail, {
+          width,
+          height,
+          now: new Date(),
+          scroll: viewing.scroll,
+          ...(viewing.answering === undefined ? {} : { answering: viewing.answering }),
+          ...(note === undefined ? {} : { note }),
+        })
+        viewing = { ...viewing, scroll: out.scroll }
+        page = Math.max(1, height - 6)
+        return yield* show(`\x1b[H\x1b[2J${out.lines.join("\n")}`)
+      }
       const lines = render(last, {
         width,
         frame,
         now: new Date(),
         ...(note === undefined ? {} : { note }),
-        ...(answering === undefined ? {} : { answering }),
       })
       yield* show(`\x1b[H\x1b[2J${lines.join("\n")}`)
     })
@@ -243,8 +270,6 @@ export const map = Command.make(
             sent = out.sent
             if (out.send !== "") yield* show(out.send)
           }
-          // An answer for a question no longer waiting is closed.
-          if (answering !== undefined && !questions.some((q) => q.task === answering!.task)) answering = undefined
         }
         if (last !== undefined) yield* frameOnce
         else if (frame === 0) yield* Console.log("reading Rex…")
@@ -254,7 +279,7 @@ export const map = Command.make(
 
     yield* Effect.scoped(cursorHidden.pipe(Effect.andThen(Effect.raceFirst(draw, keys))))
   }, Effect.provide(Rex.RexCommands.layer)),
-).pipe(Command.withDescription("The HQ map in Rex: every project session and its agents, live; keys 1-9 jump to a project, a-z answer or show what needs you"))
+).pipe(Command.withDescription("The HQ map in Rex: every project session and its agents, live; keys 1-9 jump to a project, a-z show what needs you: a question in full, to answer, or a blocked agent"))
 
 /** A row of Rex's palette picker (`rex.ui.pick`): what `needs-you` prints, one per item. */
 interface PickRow {
@@ -262,6 +287,8 @@ interface PickRow {
   readonly title: string
   readonly subtitle?: string
   readonly icon?: string
+  /** What the palette runs in a new tab when this row is picked: `agent-board` and these words. */
+  readonly open?: ReadonlyArray<string>
 }
 
 const ago = (now: Date, at: Date) => {
@@ -269,13 +296,17 @@ const ago = (now: Date, at: Date) => {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`
 }
 
-/** A "needs you" item as a palette row: `q:<task>` answers a question, `a:<block>` shows an agent. */
+/**
+ * A "needs you" item as a palette row: `q:<task>` opens the question in full (`question <task>`, in
+ * a new tab, where it is answered), `a:<block>` shows an agent. The subtitle is the question's start.
+ */
 export const pickRow = (item: AttentionItem, now: Date): PickRow =>
   item._tag === "Question"
     ? {
       id: `q:${item.ask.task}`,
       title: `❓ #${item.ask.task} ${item.ask.project === undefined ? "HQ" : `📁 ${item.ask.project}`} · ${ago(now, item.ask.at)}`,
       subtitle: item.ask.question.replace(/\s+/g, " ").slice(0, 300),
+      open: ["question", item.ask.task],
     }
     : {
       id: `a:${item.agent.blockId}`,
