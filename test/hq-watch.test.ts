@@ -11,6 +11,7 @@ import { Effect, Result } from "effect"
 import {
   type FileStat,
   initialState,
+  mapEnv,
   type MapRecord,
   nudgeMap,
   nudgeStamp,
@@ -188,7 +189,7 @@ describe("the files HQ shares", () => {
     expect(nudgeStamp(env)).not.toBe(first)
   })
 
-  test("a Rex restart opens the new map below the old block, under its label, then closes the old one", async () => {
+  test("a Rex restart opens the new map below the old block, under its label and with its config and state, then closes the old one", async () => {
     const calls: Array<ReadonlyArray<string>> = []
     let inspect = JSON.stringify({ block: { label: "demo-map" } })
     const run = (argv: ReadonlyArray<string>) =>
@@ -199,6 +200,11 @@ describe("the files HQ shares", () => {
       ["rex", "run", "-s", "block:m", "-b", "block:m", "--split", "below", "--ratio", "50", "--label", "demo-map", "--focus=false", "-c", "/home", "--json", "--", BIN, "map"],
       ["rex", "block", "close", "-s", "block:m", "block:m"],
     ])
+    // The map's config and state go with it to the new map.
+    calls.length = 0
+    await Effect.runPromise(rexRestartMap(run, "ab-map")({ pid: 1, block: "block:m", cwd: "/", argv: [BIN, "map"], env: { XDG_CONFIG_HOME: "/c", XDG_STATE_HOME: "/s" } }))
+    expect(calls[1]!.slice(-5)).toEqual(["/usr/bin/env", "XDG_CONFIG_HOME=/c", "XDG_STATE_HOME=/s", BIN, "map"])
+    expect(mapEnv({ XDG_CONFIG_HOME: "/c", HOME: "/h", AGENT_BOARD_HOST: "rex", XDG_STATE_HOME: "" })).toEqual({ XDG_CONFIG_HOME: "/c", AGENT_BOARD_HOST: "rex" })
     // Rex cannot say: HQ's map label.
     calls.length = 0
     inspect = "not json"

@@ -59,10 +59,19 @@ export interface MapRecord {
   readonly block?: string
   readonly cwd: string
   readonly argv: ReadonlyArray<string>
+  /** The settings it was started with (`mapEnvKeys`), so a restarted map reads the same board and state. */
+  readonly env?: Readonly<Record<string, string>>
   /** The binary it runs and that binary's stamp when the map started; none when run from source. */
   readonly binary?: string
   readonly stamp?: string
 }
+
+/** The environment a map passes on to the map that replaces it: where its config and state are, and its host. */
+export const mapEnvKeys = ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "AGENT_BOARD_HOST"] as const
+
+/** Those of `mapEnvKeys` set in `env`. */
+export const mapEnv = (env: Env = process.env): Record<string, string> =>
+  Object.fromEntries(mapEnvKeys.flatMap((k) => (env[k] ? [[k, env[k]!]] : [])))
 
 const mapRecordPath = (env: Env) => join(hqStateDir(env), "map.json")
 const nudgePath = (env: Env) => join(hqStateDir(env), "map-nudge")
@@ -229,7 +238,11 @@ export const rexRestartMap = (
     }
     const opened = yield* run([
       "rex", "run", "-s", record.block, "-b", record.block, "--split", "below", "--ratio", "50",
-      "--label", label, "--focus=false", "-c", record.cwd, "--json", "--", ...record.argv,
+      "--label", label, "--focus=false", "-c", record.cwd, "--json", "--",
+      ...(record.env !== undefined && Object.keys(record.env).length > 0
+        ? ["/usr/bin/env", ...Object.entries(record.env).map(([k, v]) => `${k}=${v}`)]
+        : []),
+      ...record.argv,
     ]).pipe(Effect.mapError((e) => String((e as { reason?: string }).reason ?? e)))
     if (opened.exitCode !== 0) return yield* Effect.fail(`rex could not open the new map: ${(opened.stderr || opened.stdout).trim().split("\n")[0]}`)
     yield* run(["rex", "block", "close", "-s", record.block, record.block]).pipe(Effect.ignore)

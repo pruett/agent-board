@@ -21,7 +21,7 @@ import { printJson } from "../io.ts"
 import { asCaller } from "../who.ts"
 import { newResponseId } from "../answers.ts"
 import { self, sh } from "./up.ts"
-import { diskStat, nudgeStamp, ownBinary, stampOf, writeMapRecord } from "../hqWatch.ts"
+import { diskStat, mapEnv, nudgeStamp, ownBinary, stampOf, writeMapRecord } from "../hqWatch.ts"
 
 /** The questions waiting on the owner, as the map and the palette show them. */
 export const toOwnerAsks = (qs: ReadonlyArray<OwnerQuestion>): ReadonlyArray<OwnerAsk> =>
@@ -202,6 +202,7 @@ export const map = Command.make(
         ...(process.env.REX_BLOCK ? { block: process.env.REX_BLOCK } : {}),
         cwd: process.cwd(),
         argv: [...self(), "map"],
+        env: mapEnv(),
         ...(binary === undefined ? {} : { binary }),
         ...(stamp === undefined ? {} : { stamp }),
       })
