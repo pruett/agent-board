@@ -13,10 +13,14 @@ export const standingName = (role: "orchestrator" | "lead", project?: string): s
 /** The fixed block labels of HQ's other panes, opened by `up`. */
 export const mapName = "ab-map"
 export const runnerName = "ab-runner"
-/** The local board server's pane (`agent-board board serve`), in HQ's logs tab beside the runner; `up` opens it when config.toml has `[board]`. */
+/** The local board server's pane (`agent-board board serve`), at the top of HQ's logs tab; `up` opens it when config.toml has `[board]`. */
 export const boardName = "ab-board"
-/** The pane tailing the brew Postgres log, beside `ab-board`; `up` opens it with the board. */
+/** The pane tailing the brew Postgres log, under `ab-board` in the logs tab; `up` opens it with the board. */
 export const postgresName = "ab-postgres"
+
+/** HQ's logs tab: its title, and its panes top to bottom. */
+export const logsTitle = "logs"
+export const logsOrder: ReadonlyArray<string> = [boardName, postgresName, runnerName]
 
 /** The blocks that mark a session as HQ, whatever it is called now. */
 export const hqMarkers: ReadonlySet<string> = new Set([standingName("orchestrator"), mapName, runnerName])

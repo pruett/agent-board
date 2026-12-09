@@ -6,10 +6,11 @@
  * machine's runner as a tab there (`ab-runner`); Herdr switched to HQ.
  *
  * Rex: one Rex session, `🧭 agent-board`, whose HQ tab holds the orchestrator on the left and, on
- * the right, the HQ map (every project session and its agents, live); the runner in the logs tab,
- * with `board serve` beside it when config.toml has a `[board]` table, after `up` has the board's
- * Postgres running (brew services start postgresql@17) with its database (createdb), and the brew
- * Postgres log tailed under it (`ab-postgres`). The runner opens each
+ * the right, the HQ map (every project session and its agents, live); one logs tab holding, top to
+ * bottom, `board serve` (`ab-board`) and the brew Postgres log tailed (`ab-postgres`) when
+ * config.toml has a `[board]` table, after `up` has the board's Postgres running (brew services
+ * start postgresql@17) with its database (createdb), and the runner (`ab-runner`). `up` adds only
+ * the missing panes, in their slots, and never opens a second logs tab. The runner opens each
  * project as its own Rex session after HQ.
  */
 import { mkdirSync } from "node:fs"
@@ -96,7 +97,7 @@ export const self = (): ReadonlyArray<string> =>
     ? [process.execPath, "--no-env-file", process.argv[1]]
     : [process.execPath]
 
-/** HQ in Rex: the orchestrator on the left, the HQ map on the right, the runner in its own tab. */
+/** HQ in Rex: the orchestrator on the left, the HQ map on the right, the service panes in one logs tab. */
 const upRex = Effect.fn(function*(settings: Settings) {
   if (!Bun.which("rex")) return yield* new Refused({ message: "rex is not on the PATH; agent-board up --host rex needs Rex" })
   const toRefused = (e: { readonly reason: string }) => new Refused({ message: e.reason })
@@ -117,57 +118,35 @@ const upRex = Effect.fn(function*(settings: Settings) {
   }
   if (Option.isNone(orchestrator)) return yield* new Refused({ message: "the orchestrator did not stay up in Rex" })
 
-  // The orchestrator on the left, the map filling the right (60%); the runner in the "logs" tab.
+  // The orchestrator on the left, the map filling the right (60%).
   const mapRunning = yield* run(hq.live(Rex.mapName)).pipe(Effect.mapError(toRefused))
   const map = Option.isSome(mapRunning)
     ? mapRunning.value
     : yield* run(hq.split(orchestrator.value, "right", 60, Rex.mapName, homedir(), [...self(), "map"])).pipe(Effect.mapError(toRefused))
   yield* Console.log(`map: ${Option.isSome(mapRunning) ? "running" : "started"} (${map})`)
 
-  const running = yield* run(hq.live(Rex.runnerName)).pipe(Effect.mapError(toRefused))
-  let runner: string
-  if (Option.isSome(running)) {
-    runner = running.value
-    yield* Console.log(`runner: running (${runner})`)
-  } else {
-    runner = yield* run(hq.tab(orchestrator.value, "logs", Rex.runnerName, homedir(), [...self(), "runner", "--host", "rex"]))
-      .pipe(Effect.mapError(toRefused))
-    yield* Console.log(`runner: started in the logs tab (${runner})`)
-  }
-
-  // With a [board] table, this machine serves the board: its Postgres first, then `board serve`
-  // beside the runner and the Postgres log under it. A Postgres that will not come up stops serve.
+  // The logs tab: board serve on top, the Postgres log under it, the runner at the bottom. With a
+  // [board] table, this machine serves the board: its Postgres first; one that will not come up
+  // stops serve.
+  const wanted: Array<Rex.LogsPane> = [{ name: Rex.runnerName, cwd: homedir(), argv: [...self(), "runner", "--host", "rex"] }]
   let postgresFailed: string | undefined
   const board = yield* readBoardConfig()
   if (Option.isSome(board)) {
     const serving = yield* run(hq.live(Rex.boardName)).pipe(Effect.mapError(toRefused))
     const check = yield* ensurePostgres(Redacted.value(board.value.databaseUrl))
     yield* Console.log(describeCheck(check))
-    let boardBlock: string | undefined
-    if (Option.isSome(serving)) {
-      boardBlock = serving.value
-      yield* Console.log(`board: running (${serving.value})`)
-    } else if (check.state === "failed") {
+    if (Option.isNone(serving) && check.state === "failed") {
       postgresFailed = check.reason
       yield* Console.log("board: not started (Postgres is not ready)")
     } else {
-      boardBlock = yield* run(hq.split(runner, "right", 50, Rex.boardName, homedir(), [...self(), "board", "serve"]))
-        .pipe(Effect.mapError(toRefused))
-      yield* Console.log(`board: started beside the runner (${boardBlock})`)
+      wanted.push({ name: Rex.boardName, cwd: homedir(), argv: [...self(), "board", "serve"] })
     }
     const log = brewLogPath()
-    if (log !== undefined) {
-      const tailing = yield* run(hq.live(Rex.postgresName)).pipe(Effect.mapError(toRefused))
-      if (Option.isSome(tailing)) yield* Console.log(`postgres log: running (${tailing.value})`)
-      else {
-        const block = yield* run(
-          hq.split(boardBlock ?? runner, boardBlock === undefined ? "right" : "below", 35, Rex.postgresName, homedir(), [
-            "tail", "-n", "50", "-F", log,
-          ]),
-        ).pipe(Effect.mapError(toRefused))
-        yield* Console.log(`postgres log: started (${block}, ${log})`)
-      }
-    }
+    if (log !== undefined) wanted.push({ name: Rex.postgresName, cwd: homedir(), argv: ["tail", "-n", "50", "-F", log] })
+  }
+  const what: Record<string, string> = { [Rex.runnerName]: "runner", [Rex.boardName]: "board", [Rex.postgresName]: "postgres log" }
+  for (const pane of yield* run(hq.logs(orchestrator.value, wanted)).pipe(Effect.mapError(toRefused))) {
+    yield* Console.log(`${what[pane.name]}: ${pane.started ? "started in the logs tab" : "running"} (${pane.blockId})`)
   }
 
   yield* run(hq.select).pipe(Effect.ignore)

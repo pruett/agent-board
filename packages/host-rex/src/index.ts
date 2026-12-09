@@ -14,7 +14,7 @@
  */
 import { Effect, Layer, Option, Semaphore } from "effect"
 import { Host, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
-import { ambientSpawner, blocksOf, Created, decodeJson, describe, fail, host, makeClient, RexCommands } from "./rex.ts"
+import { ambientSpawner, blocksOf, type PlacedBlock, Created, decodeJson, describe, fail, host, makeClient, RexCommands } from "./rex.ts"
 
 export { collect, RexCommands } from "./rex.ts"
 export type { CommandResult } from "./rex.ts"
@@ -31,6 +31,8 @@ export {
   expectedLabel,
   hqLabel,
   boardName,
+  logsOrder,
+  logsTitle,
   mapName,
   postgresName,
   projectLabel,
@@ -38,7 +40,7 @@ export {
   runnerName,
   standingName,
 } from "./names.ts"
-import { hqLabel, projectLabel, projectPrefix, standingName } from "./names.ts"
+import { hqLabel, logsOrder, logsTitle, postgresName, projectLabel, projectPrefix, standingName } from "./names.ts"
 
 /** Whether a handle id names a standing session (a label) rather than a block (`block:…`). */
 export const isStanding = (id: string): boolean => id.startsWith("ab-")
@@ -284,7 +286,14 @@ export const make = (config: RexConfig = {}) =>
     return Host.of({ start, status, stop, show, projects, closeProject })
   })
 
-/** What `up` needs beyond the host: find HQ's panes, open the map beside the orchestrator and the runner in its own tab. */
+/** A pane of HQ's logs tab: its label, and what it runs. */
+export interface LogsPane {
+  readonly name: string
+  readonly cwd: string
+  readonly argv: ReadonlyArray<string>
+}
+
+/** What `up` needs beyond the host: find HQ's panes, open the map beside the orchestrator and the logs tab's panes. */
 export const hq = Effect.gen(function*() {
   const rex = yield* makeClient
 
@@ -313,18 +322,71 @@ export const hq = Effect.gen(function*() {
       return block.value
     })
 
-  /** Open `argv` in a new tab of `anchor`'s session, the tab titled `title`, the block labelled `name`; returns its block. */
-  const tab = (anchor: string, title: string, name: string, cwd: string, argv: ReadonlyArray<string>) =>
+  /** Open `argv` in a new tab of the session, the tab titled `title`, the block labelled `name`; returns its block. */
+  const newTab = (sessionId: string, title: string, name: string, cwd: string, argv: ReadonlyArray<string>) =>
     Effect.gen(function*() {
-      const holder = yield* rex.sessionOf("up", anchor)
-      if (Option.isNone(holder)) return yield* fail("up", `no session holds ${anchor}`)
-      const sessionId = holder.value.sessionId
       const result = yield* rex.rex(["window", "new", title, "-s", sessionId, "-c", cwd, "--focus=false", "--json", "--", ...argv])
       if (result.exitCode !== 0) return yield* fail("up", `rex could not open ${name}: ${describe(result)}`)
       const block = decodeJson(Created, result.stdout).pipe(Option.flatMap((o) => Option.fromNullishOr(o.block_ids?.[0])))
       if (Option.isNone(block)) return yield* fail("up", `rex printed no block for ${name}`)
       yield* rex.setBlockLabel("up", sessionId, block.value, name).pipe(Effect.ignore)
       return block.value
+    })
+
+  /**
+   * HQ's one logs tab: `wanted` (any of ab-board, ab-postgres, ab-runner) stacked top to bottom in
+   * that order. The tab is the window titled "logs" (the one holding our panes, when several are),
+   * else the window holding any of them; only when there is neither is a new tab opened. A pane
+   * live anywhere in HQ is left where it is; a missing one is split above the next pane of its tab
+   * below its slot, else below the one above it. Returns each wanted pane's block and whether it
+   * was started.
+   */
+  const logs = (anchor: string, wanted: ReadonlyArray<LogsPane>) =>
+    Effect.gen(function*() {
+      const holder = yield* rex.sessionOf("up", anchor)
+      if (Option.isNone(holder)) return yield* fail("up", `no session holds ${anchor}`)
+      const { sessionId, view } = holder.value
+      const slot = (name: string) => logsOrder.indexOf(name)
+
+      // Our live panes anywhere in HQ (the first of each label); dead ones are closed.
+      const live = new Map<string, PlacedBlock>()
+      for (const b of blocksOf(view)) {
+        if (slot(b.label) === -1 || live.has(b.label)) continue
+        if (yield* rex.isAlive(b.blockId)) live.set(b.label, b)
+        else yield* rex.rex(["block", "close", "-s", b.blockId, b.blockId]).pipe(Effect.ignore)
+      }
+      const ours = [...live.values()]
+      const named = (view.windows ?? []).filter((w) => w.label === logsTitle).map((w) => w.window_id)
+      const windowId = named.find((id) => ours.some((b) => b.windowId === id)) ?? named[0] ??
+        logsOrder.map((name) => live.get(name)?.windowId).find((id) => id !== undefined)
+      // The tab's column: our live panes in it, in slot order; and any block in it, for a tab with none of ours.
+      const column = ours.filter((b) => b.windowId === windowId).map((b) => ({ name: b.label, blockId: b.blockId }))
+      column.sort((a, b) => slot(a.name) - slot(b.name))
+      let other = blocksOf(view).find((b) => b.windowId === windowId)?.blockId
+
+      const out: Array<{ readonly name: string; readonly blockId: string; readonly started: boolean }> = []
+      for (const pane of [...wanted].sort((a, b) => slot(a.name) - slot(b.name))) {
+        const found = live.get(pane.name)
+        if (found !== undefined) {
+          out.push({ name: pane.name, blockId: found.blockId, started: false })
+          continue
+        }
+        const below = column.find((c) => slot(c.name) > slot(pane.name))
+        const above = column.findLast((c) => slot(c.name) < slot(pane.name))
+        const ratio = pane.name === postgresName ? 35 : 50
+        const blockId = below !== undefined
+          ? yield* split(below.blockId, "above", ratio, pane.name, pane.cwd, pane.argv)
+          : above !== undefined
+          ? yield* split(above.blockId, "below", ratio, pane.name, pane.cwd, pane.argv)
+          : other !== undefined
+          ? yield* split(other, "below", ratio, pane.name, pane.cwd, pane.argv)
+          : yield* newTab(sessionId, logsTitle, pane.name, pane.cwd, pane.argv)
+        other ??= blockId
+        column.push({ name: pane.name, blockId })
+        column.sort((a, b) => slot(a.name) - slot(b.name))
+        out.push({ name: pane.name, blockId, started: true })
+      }
+      return out
     })
 
   /** Put HQ first in Rex's session list and ask the app to show it (needs Remote Control; best effort). */
@@ -339,7 +401,7 @@ export const hq = Effect.gen(function*() {
     yield* rex.rex(["--timeout", "3s", "do", "session.select", `session_id=${session.session_id}`]).pipe(Effect.ignore)
   })
 
-  return { live, split, tab, select }
+  return { live, split, logs, select }
 })
 
 /** The Rex Host over a `RexCommands` the caller provides (tests use a fake). */

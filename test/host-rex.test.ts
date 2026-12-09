@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Host, SessionHandle, SessionSpec } from "@agent-board/runner"
-import { hqLabel, layerNoDeps, projectLabel, RexCommands, type CommandResult } from "@agent-board/host-rex"
+import { boardName, hq, hqLabel, layerNoDeps, postgresName, runnerName, projectLabel, RexCommands, type CommandResult } from "@agent-board/host-rex"
 import { changedReports, items, nothingSent, render, snapshot, statusReports, worst } from "@agent-board/host-rex/map"
 
 interface FakeBlock { id: string; label: string; window: string; exit: number | null; status?: string }
@@ -63,6 +63,16 @@ const fakeRex = (sessions: Array<FakeSession> = []) => {
       const id = `block:${++n}`
       s.blocks.push({ id, label: "", window: a[2]!, exit: null })
       return ok({ window_id: `window:${n}`, block_ids: [id] })
+    }
+    if (a[0] === "run" && a.includes("--split")) {
+      const anchor = a[a.indexOf("-b") + 1]!
+      const s = sessions.find((x) => x.blocks.some((b) => b.id === anchor))
+      if (!s) return bad
+      const at = s.blocks.findIndex((b) => b.id === anchor)
+      const id = `block:${++n}`
+      const block = { id, label: a[a.indexOf("--label") + 1]!, window: s.blocks[at]!.window, exit: null }
+      s.blocks.splice(a[a.indexOf("--split") + 1] === "above" ? at : at + 1, 0, block)
+      return ok({ block_ids: [id] })
     }
     if (a[0] === "block" && a[1] === "call") {
       const b = blockById(a[a.indexOf("-b") + 1]!)
@@ -304,5 +314,63 @@ describe("hq map", () => {
     expect(worst(["idle", "working", "blocked"])).toBe("blocked")
     expect(worst(["idle", "done"])).toBe("done")
     expect(worst([])).toBe("idle")
+  })
+})
+
+describe("HQ's logs tab (#11028)", () => {
+  const panes = [runnerName, boardName, postgresName].map((name) => ({ name, cwd: "/home", argv: ["run", name] }))
+  const orchestrator = { id: "block:o", label: "ab-orchestrator", window: "🧭 HQ", exit: null }
+  const logs = (fake: ReturnType<typeof fakeRex>) =>
+    Effect.runPromise(Effect.gen(function*() {
+      const h = yield* hq
+      return yield* h.logs("block:o", panes)
+    }).pipe(Effect.provide(fake.layer)))
+  const tabOf = (fake: ReturnType<typeof fakeRex>, window: string) =>
+    fake.sessions[0]!.blocks.filter((b) => b.window === window).map((b) => b.label)
+  const creates = (fake: ReturnType<typeof fakeRex>) =>
+    fake.calls.filter((c) => c[1] === "run" || (c[1] === "window" && c[2] === "new"))
+
+  test("no logs tab: one tab with ab-board, ab-postgres, ab-runner top to bottom", async () => {
+    const fake = fakeRex([{ id: "session:hq", label: hqLabel, blocks: [{ ...orchestrator }] }])
+    const out = await logs(fake)
+    expect(tabOf(fake, "logs")).toEqual([boardName, postgresName, runnerName])
+    expect(fake.calls.filter((c) => c[1] === "window" && c[2] === "new")).toHaveLength(1)
+    expect(out.every((p) => p.started)).toBe(true)
+  })
+
+  test("a logs tab with only ab-runner: board and postgres are added above it, no second tab", async () => {
+    const fake = fakeRex([{ id: "session:hq", label: hqLabel, blocks: [
+      { ...orchestrator },
+      { id: "block:r", label: runnerName, window: "logs", exit: null },
+    ] }])
+    const out = await logs(fake)
+    expect(tabOf(fake, "logs")).toEqual([boardName, postgresName, runnerName])
+    expect(fake.calls.some((c) => c[1] === "window" && c[2] === "new")).toBe(false)
+    expect(out.find((p) => p.name === runnerName)).toEqual({ name: runnerName, blockId: "block:r", started: false })
+  })
+
+  test("all three live: up creates no pane", async () => {
+    const fake = fakeRex([{ id: "session:hq", label: hqLabel, blocks: [
+      { ...orchestrator },
+      { id: "block:b", label: boardName, window: "logs", exit: null },
+      { id: "block:p", label: postgresName, window: "logs", exit: null },
+      { id: "block:r", label: runnerName, window: "logs", exit: null },
+    ] }])
+    const out = await logs(fake)
+    expect(creates(fake)).toEqual([])
+    expect(out.map((p) => p.started)).toEqual([false, false, false])
+  })
+
+  test("an ab-runner in a different tab is left alone and not duplicated", async () => {
+    const fake = fakeRex([{ id: "session:hq", label: hqLabel, blocks: [
+      { ...orchestrator },
+      { id: "block:r", label: runnerName, window: "old", exit: null },
+      { id: "block:b", label: boardName, window: "logs", exit: null },
+    ] }])
+    await logs(fake)
+    expect(tabOf(fake, "old")).toEqual([runnerName])
+    expect(tabOf(fake, "logs")).toEqual([boardName, postgresName])
+    expect(fake.sessions[0]!.blocks.filter((b) => b.label === runnerName)).toHaveLength(1)
+    expect(fake.calls.some((c) => c[1] === "window" && c[2] === "new")).toBe(false)
   })
 })
