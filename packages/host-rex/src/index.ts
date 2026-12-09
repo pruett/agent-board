@@ -345,16 +345,23 @@ export const hq = Effect.gen(function*() {
     Effect.gen(function*() {
       const holder = yield* rex.sessionOf("up", anchor)
       if (Option.isNone(holder)) return yield* fail("up", `no session holds ${anchor}`)
-      const { sessionId, view } = holder.value
+      const { sessionId } = holder.value
+      let view = holder.value.view
       const slot = (name: string) => logsOrder.indexOf(name)
 
       // Our live panes anywhere in HQ (the first of each label); dead ones are closed.
       const live = new Map<string, PlacedBlock>()
+      const closed = new Set<string>()
       for (const b of blocksOf(view)) {
         if (slot(b.label) === -1 || live.has(b.label)) continue
         if (yield* rex.isAlive(b.blockId)) live.set(b.label, b)
-        else yield* rex.rex(["block", "close", "-s", b.blockId, b.blockId]).pipe(Effect.ignore)
+        else {
+          yield* rex.rex(["block", "close", "-s", b.blockId, b.blockId]).pipe(Effect.ignore)
+          closed.add(b.blockId)
+        }
       }
+      // Closing a tab's last block removes the tab: look again, so no pane is split against a closed block.
+      if (closed.size > 0) view = yield* rex.view("up", sessionId)
       const ours = [...live.values()]
       const named = (view.windows ?? []).filter((w) => w.label === logsTitle).map((w) => w.window_id)
       const windowId = named.find((id) => ours.some((b) => b.windowId === id)) ?? named[0] ??
@@ -362,7 +369,7 @@ export const hq = Effect.gen(function*() {
       // The tab's column: our live panes in it, in slot order; and any block in it, for a tab with none of ours.
       const column = ours.filter((b) => b.windowId === windowId).map((b) => ({ name: b.label, blockId: b.blockId }))
       column.sort((a, b) => slot(a.name) - slot(b.name))
-      let other = blocksOf(view).find((b) => b.windowId === windowId)?.blockId
+      let other = blocksOf(view).find((b) => b.windowId === windowId && !closed.has(b.blockId))?.blockId
 
       const out: Array<{ readonly name: string; readonly blockId: string; readonly started: boolean }> = []
       for (const pane of [...wanted].sort((a, b) => slot(a.name) - slot(b.name))) {

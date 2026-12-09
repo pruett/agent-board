@@ -373,4 +373,47 @@ describe("HQ's logs tab (#11028)", () => {
     expect(fake.sessions[0]!.blocks.filter((b) => b.label === runnerName)).toHaveLength(1)
     expect(fake.calls.some((c) => c[1] === "window" && c[2] === "new")).toBe(false)
   })
+
+  test("dead ab-runner alone in the logs tab: up restarts all three in one logs tab", async () => {
+    const fake = fakeRex([{ id: "session:hq", label: hqLabel, blocks: [
+      { ...orchestrator },
+      { id: "block:r", label: runnerName, window: "logs", exit: 1 },
+    ] }])
+    const out = await logs(fake)
+    expect(tabOf(fake, "logs")).toEqual([boardName, postgresName, runnerName])
+    expect(fake.sessions[0]!.blocks.some((b) => b.id === "block:r")).toBe(false)
+    expect(fake.calls.filter((c) => c[1] === "window" && c[2] === "new")).toHaveLength(1)
+    expect(out.every((p) => p.started)).toBe(true)
+  })
+
+  test("all three dead: restarted in one logs tab", async () => {
+    const fake = fakeRex([{ id: "session:hq", label: hqLabel, blocks: [
+      { ...orchestrator },
+      { id: "block:b", label: boardName, window: "logs", exit: 1 },
+      { id: "block:p", label: postgresName, window: "logs", exit: 1 },
+      { id: "block:r", label: runnerName, window: "logs", exit: 1 },
+    ] }])
+    const out = await logs(fake)
+    expect(tabOf(fake, "logs")).toEqual([boardName, postgresName, runnerName])
+    expect(fake.sessions[0]!.blocks.filter((b) => ["block:b", "block:p", "block:r"].includes(b.id))).toEqual([])
+    expect(fake.calls.filter((c) => c[1] === "window" && c[2] === "new")).toHaveLength(1)
+    expect(out.every((p) => p.started)).toBe(true)
+  })
+
+  test("dead ab-runner beside a live ab-board: only the runner is restarted, below ab-postgres", async () => {
+    const fake = fakeRex([{ id: "session:hq", label: hqLabel, blocks: [
+      { ...orchestrator },
+      { id: "block:b", label: boardName, window: "logs", exit: null },
+      { id: "block:p", label: postgresName, window: "logs", exit: null },
+      { id: "block:r", label: runnerName, window: "logs", exit: 1 },
+    ] }])
+    const out = await logs(fake)
+    expect(tabOf(fake, "logs")).toEqual([boardName, postgresName, runnerName])
+    expect(fake.sessions[0]!.blocks.some((b) => b.id === "block:r")).toBe(false)
+    expect(out.map((p) => [p.name, p.started])).toEqual([[boardName, false], [postgresName, false], [runnerName, true]])
+    const split = creates(fake)
+    expect(split).toHaveLength(1)
+    expect(split[0]!.slice(1, 7)).toEqual(["run", "-s", "block:p", "-b", "block:p", "--split"])
+    expect(split[0]![7]).toBe("below")
+  })
 })
