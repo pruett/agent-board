@@ -236,7 +236,7 @@ describe("the files HQ shares", () => {
       Effect.sync(() => (calls.push(argv), { exitCode: 0, stdout: argv[2] === "inspect" ? inspect : "{}", stderr: "" }))
     await Effect.runPromise(rexRestartMap(run, "ab-map")({ pid: 1, block: "block:m", cwd: "/home", argv: [BIN, "map"] }))
     expect(calls).toEqual([
-      ["rex", "block", "inspect", "block:m", "--json"],
+      ["rex", "block", "inspect", "-s", "block:m", "block:m", "--json"],
       ["rex", "run", "-s", "block:m", "-b", "block:m", "--split", "below", "--ratio", "50", "--label", "demo-map", "--focus=false", "-c", "/home", "--json", "--", BIN, "map"],
       ["rex", "block", "close", "-s", "block:m", "block:m"],
     ])

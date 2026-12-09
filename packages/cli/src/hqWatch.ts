@@ -261,7 +261,7 @@ export const rexRestartMap = (
 (record: MapRecord): Effect.Effect<void, string> =>
   Effect.gen(function*() {
     if (record.block === undefined) return yield* Effect.fail("the map is not in Rex (it recorded no block)")
-    const inspected = yield* run(["rex", "block", "inspect", record.block, "--json"]).pipe(Effect.option)
+    const inspected = yield* run(["rex", "block", "inspect", "-s", record.block, record.block, "--json"]).pipe(Effect.option)
     let label = mapName
     if (inspected._tag === "Some" && inspected.value.exitCode === 0) {
       try {
