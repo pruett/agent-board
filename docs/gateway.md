@@ -75,7 +75,7 @@ PR 3 turns the same table into an MCP Toolkit.
 | `assign` | `{task, to, brief, after?, project?}` | `TaskRef` | held; lead, only in its project |
 | `answer` | `{ask, text, response?}` | `{ok}` | a question for the role, in the project, not claimed by someone else |
 | `cancel` | `{task, reason}` | `{ok}` | in the project; assigned by the role |
-| `remember` | `{text, role?}` | `{ok}` | a note in the project's context only, never the org's; `role` is the bot's own or one below it (a contributor can't aim at the lead, a lead can't aim at the orchestrator) |
+| `remember` | `{text, role?}` | `{ok}` | a note in the project's context only, never the org's, always aimed at one role: the bot's own when `role` is absent, or one below it (a contributor can't aim at the lead, a lead can't aim at the orchestrator); never for every role |
 
 Not exposed: `request`, `relay`, `triage`, `questions`, settings and role edits, and anything in
 `main`.

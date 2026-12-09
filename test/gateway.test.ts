@@ -421,8 +421,11 @@ describe("gateway: failed sign-ins per client address", () => {
 describe("gateway: remember from a bot", () => {
   const notes = async () =>
     (await as("owner", Entries.use((e) => e.show({ project: P })))).filter((e: any) => e.kind === "note") as Array<{ text: string; role?: string }>
+  /** The notes a session of this role in the project gets in its prompt. */
+  const resolved = async (role: Role) =>
+    (await as("owner", Entries.use((e) => e.resolve({ project: Option.some(P), role, machine: "mac-1" })))).notes.map((n) => n.text)
 
-  test("a contributor's note goes in its project, for every role or a contributor; never aimed at the lead, orchestrator or owner", async () => {
+  test("a contributor's note goes in its project, for its own role unless aimed at another contributor; never for every role, nor aimed at the lead, orchestrator or owner", async () => {
     const gw = gateway({ postingPerMinute: 100 })
     const impl = await token("implementer", P)
     for (const role of ["lead", "orchestrator", "owner"]) {
@@ -431,14 +434,19 @@ describe("gateway: remember from a bot", () => {
       expect(r.body).toMatchObject({ _tag: "Refused", reason: "NotAllowed" })
       expect(r.body.message).toContain(`can't be aimed at the ${role}`)
     }
-    expect((await call(gw, "remember", impl.plaintext, { text: "impl note for all" })).status).toBe(200)
+    expect((await call(gw, "remember", impl.plaintext, { text: "impl untargeted note" })).status).toBe(200)
     expect((await call(gw, "remember", impl.plaintext, { text: "impl note for reviewers", role: "reviewer" })).status).toBe(200)
     expect((await call(gw, "remember", impl.plaintext, { text: "impl note for implementers", role: "implementer" })).status).toBe(200)
     const texts = (await notes()).map((n) => n.text)
-    expect(texts).toEqual(expect.arrayContaining(["impl note for all", "impl note for reviewers", "impl note for implementers"]))
+    expect(texts).toEqual(expect.arrayContaining(["impl untargeted note", "impl note for reviewers", "impl note for implementers"]))
+    // No role given: the note is the implementer's own, so it never reaches a role above it.
+    expect(await resolved("implementer")).toContain("impl untargeted note")
+    for (const role of ["lead", "orchestrator", "reviewer"] as const) {
+      expect(await resolved(role)).not.toContain("impl untargeted note")
+    }
     expect(texts.some((t) => t.startsWith("aimed up"))).toBe(false)
     const org = await as("owner", Entries.use((e) => e.show("org")))
-    expect(JSON.stringify(org)).not.toContain("impl note")
+    expect(JSON.stringify(org)).not.toContain("impl ")
     await gw.dispose()
   })
 
@@ -455,6 +463,18 @@ describe("gateway: remember from a bot", () => {
     }
     const mine = (await notes()).filter((n) => n.text.startsWith("lead "))
     expect(mine.map((n) => n.role).sort()).toEqual(["implementer", "lead", "researcher"])
+    await gw.dispose()
+  })
+
+  test("a lead's note with no role is the lead's own: later leads get it, the orchestrator and contributors don't", async () => {
+    const gw = gateway({ postingPerMinute: 100 })
+    const lead = await token("lead", P)
+    expect((await call(gw, "remember", lead.plaintext, { text: "lead untargeted note" })).status).toBe(200)
+    expect((await notes()).find((n) => n.text === "lead untargeted note")?.role).toBe("lead")
+    expect(await resolved("lead")).toContain("lead untargeted note")
+    for (const role of ["orchestrator", "implementer"] as const) {
+      expect(await resolved(role)).not.toContain("lead untargeted note")
+    }
     await gw.dispose()
   })
 })

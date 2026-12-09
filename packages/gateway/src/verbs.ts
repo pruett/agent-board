@@ -359,7 +359,7 @@ export const isAbove = (role: Role, of: Role): boolean => {
 const remember = verb({
   name: "remember",
   description:
-    "A note for later sessions in this token's project, for every role or aimed at one: this token's own role or one below it, never a role above.",
+    "A note for later sessions in this token's project, aimed at one role: this token's own role unless `role` names one below it, never a role above.",
   payload: Schema.Struct({ text: Text, role: Schema.optionalKey(Role) }),
   success: Ok,
   posting: true,
@@ -374,7 +374,8 @@ const remember = verb({
       if (role !== undefined && isAbove(role, bot.caller.role)) {
         return yield* refuse("NotAllowed", `remember: a ${bot.caller.role}'s note can't be aimed at the ${role}, a role above it`)
       }
-      yield* asBot(Entries.use((e) => e.remember({ project: project.value }, text, role)))
+      // No role: the bot's own, never "every role", which would reach the lead and the orchestrator too.
+      yield* asBot(Entries.use((e) => e.remember({ project: project.value }, text, role ?? bot.caller.role)))
       return ok
     }),
 })
