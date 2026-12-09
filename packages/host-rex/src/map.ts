@@ -42,6 +42,11 @@ export interface Snapshot {
   readonly projects: ReadonlyArray<ProjectNode>
   /** The questions waiting on the owner; the map shows them first. */
   readonly questions?: ReadonlyArray<OwnerAsk>
+  /**
+   * Why the last read of the owner's questions failed, when it did: the map then shows an error
+   * line, never "nothing needs you", and `questions` are the last ones it could read.
+   */
+  readonly questionsError?: string
 }
 
 /** `🔨 implementer 412` → role and task. */
@@ -229,6 +234,10 @@ export const render = (
   lines.push(dim("─".repeat(Math.max(0, width))))
   const questions = snap.questions ?? []
   const list = items(snap)
+  if (snap.questionsError !== undefined) {
+    lines.push(red(bold(clip(`⚠ the board could not be read: ${snap.questionsError}`, width))))
+    lines.push(dim(clip("  questions for you may be missing until it can; trying again", width)))
+  }
   if (list.length > 0) {
     lines.push(red(bold(`📥 needs you (${list.length})`)))
     list.forEach((item, i) => {
@@ -253,6 +262,8 @@ export const render = (
     } else {
       lines.push(dim(clip("  [a-z] answer a question, or show a blocked agent", width)))
     }
+    lines.push(dim("─".repeat(Math.max(0, width))))
+  } else if (snap.questionsError !== undefined) {
     lines.push(dim("─".repeat(Math.max(0, width))))
   } else {
     lines.push(`${green("📥 nothing needs you")}${dim(clip("  · ⌘K Agent Board: Needs You…", width - 21))}`)

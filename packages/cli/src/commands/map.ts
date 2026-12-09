@@ -10,8 +10,8 @@
  * so HQ's tab in Rex shows when a question waits on the owner, or any project is working or blocked. Keys 1-9 switch the Rex app to a project's
  * session, 0 back to HQ (needs Rex's Remote Control).
  */
-import { Console, DateTime, Effect, Option, Queue, Stdio, Terminal } from "effect"
-import { Read } from "@agent-board/protocol"
+import { Console, DateTime, Effect, type FileSystem, Option, type Path, Queue, Result, Stdio, Terminal } from "effect"
+import { type OwnerQuestion, Read } from "@agent-board/protocol"
 import { Command, Flag } from "effect/cli"
 import * as Rex from "@agent-board/host-rex"
 import { type Answering, type AttentionItem, changedReports, itemKeys, items, jump, nothingSent, type OwnerAsk, render, snapshot, type Snapshot } from "@agent-board/host-rex/map"
@@ -21,18 +21,38 @@ import { asCaller } from "../who.ts"
 import { newResponseId } from "../answers.ts"
 import { self, sh } from "./up.ts"
 
-/** The questions waiting on the owner, from the board; none when the board cannot be read. */
-export const ownerQuestions = asCaller(() => Read.use((r) => r.questions())).pipe(
-  Effect.map((qs) =>
-    qs.map((q): OwnerAsk => ({
-      task: q.task.id,
-      ...(Option.isSome(q.task.project) ? { project: q.task.project.value } : {}),
-      question: q.question,
-      at: new Date(DateTime.toEpochMillis(q.at)),
-    }))
-  ),
-  Effect.option,
+/** The questions waiting on the owner, as the map and the palette show them. */
+export const toOwnerAsks = (qs: ReadonlyArray<OwnerQuestion>): ReadonlyArray<OwnerAsk> =>
+  qs.map((q): OwnerAsk => ({
+    task: q.task.id,
+    ...(Option.isSome(q.task.project) ? { project: q.task.project.value } : {}),
+    question: q.question,
+    at: new Date(DateTime.toEpochMillis(q.at)),
+  }))
+
+/** Why a read failed, in one line: a board error's reason, or the error's message. */
+export const reasonOf = (e: unknown): string => {
+  const r = (e as { reason?: unknown; message?: unknown })
+  const text = typeof r?.reason === "string" ? r.reason : typeof r?.message === "string" ? r.message : String(e)
+  return text.split("\n")[0]!.slice(0, 200) || "unknown error"
+}
+
+/** The questions waiting on the owner, from the board; a failure carries why the board could not be read. */
+export const ownerQuestions: Effect.Effect<
+  Result.Result<ReadonlyArray<OwnerAsk>, string>,
+  never,
+  FileSystem.FileSystem | Path.Path
+> = asCaller(() => Read.use((r) => r.questions())).pipe(
+  Effect.map((qs) => Result.succeed(toOwnerAsks(qs))),
+  Effect.catch((e) => Effect.succeed(Result.fail(reasonOf(e)))),
 )
+
+/** Questions and the read's error from a read: the new questions, or the last ones and why the read failed. */
+export const afterRead = (
+  read: Result.Result<ReadonlyArray<OwnerAsk>, string>,
+  last: ReadonlyArray<OwnerAsk>,
+): { readonly questions: ReadonlyArray<OwnerAsk>; readonly questionsError?: string } =>
+  Result.isSuccess(read) ? { questions: read.success } : { questions: last, questionsError: read.failure }
 
 /** Ask the Rex app to show a session; returns Rex's complaint, if any. */
 const select = (sessionId: string) =>
@@ -87,6 +107,17 @@ export const map = Command.make(
     let note: string | undefined
     let sent = nothingSent
     let questions: ReadonlyArray<OwnerAsk> = []
+    let questionsError: string | undefined
+    const readQuestions = Effect.gen(function*() {
+      const read = afterRead(yield* ownerQuestions, questions)
+      questions = read.questions
+      questionsError = read.questionsError
+      if (last !== undefined) last = withQuestions(last)
+    })
+    const withQuestions = (snap: Snapshot): Snapshot => {
+      const { questionsError: _, ...rest } = snap
+      return { ...rest, questions, ...(questionsError === undefined ? {} : { questionsError }) }
+    }
     let answering: Answering | undefined
     let pasting = false
     /** Answers that did not reach the board, by task: the same letter reopens them under the same response id. */
@@ -105,9 +136,7 @@ export const map = Command.make(
           unsent.set(a.task, a)
           note = `could not answer #${a.task}: ${sent.stderr.trim().split("\n")[0] || sent.exitCode} · its letter retries as ${a.response}`
         }
-        const asked = yield* ownerQuestions
-        if (Option.isSome(asked)) questions = asked.value
-        if (last !== undefined) last = { ...last, questions }
+        yield* readQuestions
         yield* drawNow
       })
 
@@ -181,13 +210,10 @@ export const map = Command.make(
         // Rex every 2 s (4 frames); the spinner turns every half second.
         if (frame % 4 === 0) {
           // The board every 6 s; Rex every 2 s.
-          if (frame % 12 === 0) {
-            const asked = yield* ownerQuestions
-            if (Option.isSome(asked)) questions = asked.value
-          }
+          if (frame % 12 === 0) yield* readQuestions
           const read = yield* Effect.option(snapshot)
           if (Option.isSome(read)) {
-            last = { ...read.value, questions }
+            last = withQuestions(read.value)
             // Only when something changed: Rex notifies the owner on each report.
             const out = changedReports(last, sent)
             sent = out.sent
@@ -236,6 +262,28 @@ export const pickRow = (item: AttentionItem, now: Date): PickRow =>
     }
 
 /**
+ * The palette's rows: a board read error first (never "nothing needs you" when the board could not
+ * be read), then each item, then a row that opens the map.
+ */
+export const needsYouRows = (snap: Snapshot, now: Date): ReadonlyArray<PickRow> => {
+  const rows = items(snap).map((i) => pickRow(i, now))
+  const error: ReadonlyArray<PickRow> = snap.questionsError === undefined ? [] : [{
+    id: "error",
+    title: "⚠ The board could not be read: questions for you may be missing",
+    subtitle: snap.questionsError,
+  }]
+  return [
+    ...error,
+    ...rows,
+    {
+      id: "map",
+      title: rows.length === 0 && error.length === 0 ? "Nothing needs you · open the HQ map" : "Open the HQ map",
+      icon: "terminal",
+    },
+  ]
+}
+
+/**
  * `needs-you`: what waits on the owner, for Rex's command palette (the Agent Board Rex plugin).
  * Prints the items as picker rows (JSON), with a last row that opens the map; `--show <block>`
  * shows an agent's terminal; `--map` focuses the HQ map, opening HQ first when the map is gone.
@@ -269,16 +317,6 @@ export const needsYou = Command.make(
     const asked = yield* ownerQuestions
     const read = yield* Effect.option(snapshot)
     const snap: Snapshot = Option.isSome(read) ? read.value : { hqContributors: [], projects: [] }
-    const now = new Date()
-    const rows = items({ ...snap, questions: Option.getOrElse(asked, () => []) }).map((i) => pickRow(i, now))
-    yield* printJson([
-      ...rows,
-      {
-        id: "map",
-        title: rows.length === 0 ? "Nothing needs you · open the HQ map" : "Open the HQ map",
-        ...(Option.isNone(asked) ? { subtitle: "the board could not be read" } : {}),
-        icon: "terminal",
-      },
-    ])
+    yield* printJson(needsYouRows({ ...snap, ...afterRead(asked, []) }, new Date()))
   }, Effect.provide(Rex.RexCommands.layer)),
 ).pipe(Command.withDescription("What needs you, as rows for Rex's command palette; --show <block> shows an agent, --map focuses the HQ map"))
