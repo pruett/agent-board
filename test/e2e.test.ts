@@ -14,8 +14,8 @@ import { childOf, sessionOf, shiftClock, startLines, type TaskJson, until, World
 const decodeTask = Schema.decodeUnknownSync(Schema.toCodecJson(Task))
 const decodeThread = Schema.decodeUnknownSync(Schema.toCodecJson(Thread))
 
-// One check a second, not five a second: `wait` holds its task blocked for a moment while it sets
-// what the task waits on, and a runner that checks then stops the session mid-verb.
+// One check a second, not five a second, to keep the load down. (A check that lands inside `wait`,
+// while its task is blocked, finishes the wait itself: test/protocol.test.ts 'a session stopped inside wait'.)
 const w = new World("e2e", {
   roles: "orchestrator,lead,implementer",
   projects: ["demo", "ask", "bad", "pa"],

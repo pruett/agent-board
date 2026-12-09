@@ -3,7 +3,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { Effect, Exit, Option, Layer } from "effect"
-import { Board, BoardError, type Claim, Claims, Entries, NotAllowed, Read, RecordedSession, type Role, Talk, TaskId, type TaskState, Caller, MessageId, Classifier, decodeIntentJson, Intake, IntakeLive, type Proposal, mainChannel, allowedVerbs, channelAbove, channelBelow, childrenOf, contributors, isContributor, mayUse, orgContextChannel, parentOf, projectChannel, projectContextChannel, refusal, roles, verbs, workChannel, contextRefusal } from "@agent-board/protocol"
+import { Board, BoardError, type Claim, Claims, Entries, NotAllowed, Read, RecordedSession, type Role, Talk, TalkLive, TaskId, type TaskState, Caller, MessageId, Classifier, decodeIntentJson, Intake, IntakeLive, type Proposal, mainChannel, allowedVerbs, channelAbove, channelBelow, childrenOf, contributors, isContributor, mayUse, orgContextChannel, parentOf, projectChannel, projectContextChannel, refusal, roles, verbs, workChannel, contextRefusal } from "@agent-board/protocol"
 import { startBoard, type TestBoard } from "./support/protocol-board.ts"
 import { decide, request as jevRequest } from "../packages/cli/src/jev.ts"
 
@@ -558,6 +558,35 @@ describe("protocol-checks", () => {
     await s.run("lead", Talk.use((t) => t.cancel(one.id, "no longer needed")))
     expect(await s.state(parent.id)).toBe("ready")
   })
+
+  /**
+   * `wait` on a claimed task blocks it, sets its needs and lets it go. The runner checks the session
+   * meanwhile: a task it no longer holds means the session handed it on, so it stops the session,
+   * and the verb with it. Here the session is stopped at each step after the block, then the
+   * runner's check reads the claim as it would.
+   */
+  for (const stoppedAt of ["setNeeds", "unblock"] as const) {
+    check(`a session stopped inside wait (before ${stoppedAt}) still leaves its task waiting on its children, not blocked`, async (s, tb) => {
+      const { parent, held } = await s.lead()
+      const one = await s.child(parent.id)
+      const stopped = Layer.effect(Board, Effect.gen(function*() {
+        const board = yield* Board
+        return Board.of({ ...board, [stoppedAt]: () => Effect.die("session stopped") })
+      })).pipe(Layer.provide(tb.boardAs("lead")))
+      const caller = Caller.layer({ role: "lead", machine: "mac-1", project: Option.some("a"), task: Option.some(parent.id) })
+      const exit = await Effect.runPromise(Effect.exit(Talk.use((t) => t.wait()).pipe(
+        Effect.provide(TalkLive.pipe(Layer.provide(Layer.merge(stopped, caller)))),
+      )))
+      expect(Exit.isFailure(exit)).toBe(true)
+      const checked = await s.run("lead", Claims.use((c) => c.state(held)))
+      expect(checked.held).toBe(false)
+      expect(checked.lapsed).toBe(false)
+      expect(await s.state(parent.id)).toBe("waiting")
+      await s.claim("implementer")
+      await s.talk("implementer", one.id, (t) => t.done("one"))
+      expect(await s.state(parent.id)).toBe("ready")
+    })
+  }
 
   check("nested ask answer must unblock the ask in the lower channel", async (s) => {
     const { root, parent } = await s.lead()

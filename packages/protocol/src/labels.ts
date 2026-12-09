@@ -47,6 +47,12 @@ export const label = {
   retired: "ab.retired",
   /** Reply: the full text of a task's result (`done`, `answer` or `failed`), as `<value>: <text>`. */
   result: "ab.result",
+  /**
+   * Task root: the tasks a `wait` in progress parks it on, space separated. Set before the block and
+   * cleared once it waits on them, so whoever reads the task blocked with it (the runner's check, when
+   * it stopped the session mid-verb) can finish the wait.
+   */
+  waitOn: "ab.wait",
   /** Task root: the claim that holds it now, as `<epoch>.<nonce>`; the secret is derived from the token and the nonce. */
   claim: "ab.claim",
   /** Task root: the machine whose runner started the session working on it. */
