@@ -6,7 +6,7 @@
  */
 import { Console, Effect, FileSystem, Option, Path, Result } from "effect"
 import { Command, Flag } from "effect/cli"
-import { mergeLayers, resolveAgent } from "@agent-board/runner"
+import { type AgentsConfig, mergeLayers, resolveAgent } from "@agent-board/runner"
 import { builtInTexts } from "../assets.ts"
 import { agentPart, agentRoles, builtInAgents, configJsonSchema, configSchemaPath, loadMachineAgents } from "../agentsConfig.ts"
 import { Refused } from "../errors.ts"
@@ -107,6 +107,22 @@ export const init = Command.make(
   "Add the agent settings (harnesses, models, roles, env, prompts) to this machine's config.toml, commented, with its schema; keeps what exists unless --force",
 ))
 
+/**
+ * A role whose own `command` replaces its harness's command drops the harness's `args` too
+ * (resolveAgent): for claude that is the --settings with the hook that denies AskUserQuestion.
+ * The warning `config show` prints for it, or none.
+ */
+export const droppedArgsWarning = (
+  agents: AgentsConfig,
+  role: keyof NonNullable<AgentsConfig["file"]["roles"]>,
+  harness: string,
+): string | undefined => {
+  const args = agents.file.harnesses?.[harness]?.args ?? []
+  if (agents.file.roles?.[role]?.command === undefined || args.length === 0) return undefined
+  const what = args.includes("--settings") && harness === "claude" ? " (--settings with the hook that denies AskUserQuestion)" : ""
+  return `roles.${role}.command replaces the ${harness} harness's command and drops its args${what}, so this role's sessions run without them; put them in roles.${role}.command or roles.${role}.args`
+}
+
 export const show = Command.make(
   "show",
   { json },
@@ -125,6 +141,10 @@ export const show = Command.make(
           ...(resolved.success.unset.length === 0 ? {} : { unset: resolved.success.unset }),
           prompt: agents.file.roles?.[role]?.promptFile ??
             (agents.file.roles?.[role]?.prompt === undefined ? "board or built-in" : "inline (roles." + role + ".prompt)"),
+          ...Option.match(Option.fromNullishOr(droppedArgsWarning(agents, role, resolved.success.harness)), {
+            onNone: () => ({}),
+            onSome: (warning) => ({ warning }),
+          }),
         }
     })
     const path = yield* settingsPath()
@@ -146,6 +166,7 @@ export const show = Command.make(
           ...(env === "" ? [] : [`  env      ${env}`]),
           ...(row.unset === undefined ? [] : [`  unset    ${row.unset.join(", ")}`]),
           `  prompt   ${row.prompt}`,
+          ...(row.warning === undefined ? [] : [`  warning  ${row.warning}`]),
         ].join("\n"),
       )
     }

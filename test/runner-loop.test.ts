@@ -77,7 +77,7 @@ describe("runner: one task", () => {
       "--model",
       "opus",
       "--settings",
-      '{"hooks":{"PreToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"agent-board hook pre-tool-use"}]}]}}',
+      '{"hooks":{"PreToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"echo \\"escalate with agent-board ask\\" >&2; exit 2"}]}]}}',
     ])
     expect(spec.env).toEqual({
       AGENT_BOARD_ROLE: "implementer",

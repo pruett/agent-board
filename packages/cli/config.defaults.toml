@@ -8,11 +8,12 @@ defaultHarness = "claude"
 command = ["claude"]
 modelFlag = "--model"
 # Every session's questions go through the board: a PreToolUse hook denies AskUserQuestion with
-# "escalate with agent-board ask" (agent-board hook pre-tool-use; the session's PATH has the
-# runner's agent-board first).
+# "escalate with agent-board ask". The matcher picks the tool, so the hook is plain sh: the reason on
+# stderr and exit 2, which Claude Code treats as a deny. It needs no agent-board, so it denies
+# whatever is (or isn't) on the session's PATH.
 args = [
   "--settings",
-  '{"hooks":{"PreToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"agent-board hook pre-tool-use"}]}]}}',
+  '{"hooks":{"PreToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"echo \"escalate with agent-board ask\" >&2; exit 2"}]}]}}',
 ]
 
 [harnesses.codex]

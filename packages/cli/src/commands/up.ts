@@ -18,7 +18,7 @@ import { homedir } from "node:os"
 import { Console, Effect, Option, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
 import { Entries } from "@agent-board/protocol"
-import { buildPrompt, Host, SessionSpec } from "@agent-board/runner"
+import { buildPrompt, Host, SessionSpec, sessionPath } from "@agent-board/runner"
 import * as Herdr from "@agent-board/host-herdr"
 import * as Rex from "@agent-board/host-rex"
 import { manual } from "../assets.ts"
@@ -26,6 +26,7 @@ import { Refused, refused } from "../errors.ts"
 import { agentTexts, loadMachineAgents, rolePrompt, sessionAgent, sessionSecretEnv } from "../agentsConfig.ts"
 import { brewLogPath, describeCheck, ensurePostgres } from "../postgres.ts"
 import { detectHost, readBoardConfig, readSettings, type Settings } from "../settings.ts"
+import { sessionBinDir } from "../sessionBin.ts"
 import { asCaller } from "../who.ts"
 
 /** The runner's terminal in HQ. */
@@ -57,6 +58,19 @@ const live = (name: string) =>
     }),
   )
 
+/**
+ * The orchestrator's env: its role and machine, the session secrets, its agent env, and the PATH a
+ * runner gives its sessions: `binDir` (this agent-board's directory, or its shim) first, then the
+ * agent env's PATH or else this process's. So `agent-board` in the orchestrator is this one, never
+ * an older install further down the PATH.
+ */
+export const orchestratorEnv = (
+  base: Readonly<Record<string, string>>,
+  agentEnv: Readonly<Record<string, string>>,
+  binDir: string,
+  hostPath: string | undefined,
+): Record<string, string> => ({ ...base, ...agentEnv, PATH: sessionPath(binDir, agentEnv.PATH ?? hostPath) })
+
 /** The idle orchestrator's spec, as `up` starts it in either host. */
 const orchestratorSpec = Effect.fn(function*(settings: Settings) {
   const { machine, defaultRoot } = settings
@@ -87,7 +101,7 @@ const orchestratorSpec = Effect.fn(function*(settings: Settings) {
       taskText: texts.idle,
       env: { ...base, ...agent.promptEnv },
     }),
-    env: { ...base, ...sessionSecretEnv(settings), ...agent.env },
+    env: orchestratorEnv({ ...base, ...sessionSecretEnv(settings) }, agent.env, sessionBinDir(), process.env.PATH),
   })
 })
 

@@ -1,8 +1,11 @@
 /**
- * `hook pre-tool-use`: the Claude Code PreToolUse hook every session the runner starts gets, through
- * the claude harness's `args` (`--settings`, config.defaults.toml). It denies AskUserQuestion: a
- * session's questions go up the board with `agent-board ask`, where the owner's inbox has them,
- * never to a prompt in a pane nobody watches. Every other tool passes. Unlisted: plumbing.
+ * `hook pre-tool-use`: a Claude Code PreToolUse hook that denies AskUserQuestion: a session's
+ * questions go up the board with `agent-board ask`, where the owner's inbox has them, never to a
+ * prompt in a pane nobody watches. Every other tool passes. Unlisted: plumbing.
+ *
+ * The claude harness no longer runs it (config.defaults.toml): its hook is plain sh, so it denies
+ * with no agent-board, or an old one, on the session's PATH. Kept for sessions started with the
+ * earlier settings, which still name this command.
  */
 import { Console, Effect } from "effect"
 import { Command } from "effect/cli"

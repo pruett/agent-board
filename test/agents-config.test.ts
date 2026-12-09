@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { Effect, type FileSystem, Option, type Path, Redacted, Result, Schema } from "effect"
 import { type AgentsConfig, buildPrompt, mergeLayers, promptTexts, resolveAgent } from "@agent-board/runner"
 import { loadAgents, rolePrompt } from "../packages/cli/src/agentsConfig.ts"
+import { droppedArgsWarning } from "../packages/cli/src/commands/config.ts"
 import { defaultMachine, detectHost, hostSlug, MachineName, platformLayer, readSettings, writeSettings } from "../packages/cli/src/settings.ts"
 import { type MachineIdDeps, readMachineId } from "../packages/cli/src/machineId.ts"
 import { encodeToml, parseToml } from "../packages/cli/src/toml.ts"
@@ -18,7 +19,7 @@ const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path
 /** What the built-in claude harness adds to every session: the hook that denies AskUserQuestion. */
 const hookArgs = [
   "--settings",
-  '{"hooks":{"PreToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"agent-board hook pre-tool-use"}]}]}}',
+  '{"hooks":{"PreToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"echo \\"escalate with agent-board ask\\" >&2; exit 2"}]}]}}',
 ]
 
 const config = (file: AgentsConfig["file"], prompts: AgentsConfig["prompts"] = {}): AgentsConfig => ({ file, prompts })
@@ -139,10 +140,25 @@ describe("loadAgents", () => {
       expect(at).toBeGreaterThan(0)
       const settings = JSON.parse(command[at + 1]!)
       expect(settings.hooks.PreToolUse).toEqual([
-        { matcher: "AskUserQuestion", hooks: [{ type: "command", command: "agent-board hook pre-tool-use" }] },
+        { matcher: "AskUserQuestion", hooks: [{ type: "command", command: `echo "escalate with agent-board ask" >&2; exit 2` }] },
       ])
     }
     expect(Result.getOrThrow(resolveAgent(loaded, "implementer")).command.slice(-1)).toEqual(["--verbose"])
+  })
+
+  test("config show warns when a claude role's own command drops the harness's args, so the AskUserQuestion hook", async () => {
+    const dir = home()
+    writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({
+      roles: { implementer: { command: ["claude", "--verbose"] }, reviewer: { harness: "codex", command: ["codex", "-x"] } },
+    }))
+    const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+    expect(Result.getOrThrow(resolveAgent(loaded, "implementer")).command).not.toContain("--settings")
+    expect(droppedArgsWarning(loaded, "implementer", "claude")).toBe(
+      "roles.implementer.command replaces the claude harness's command and drops its args (--settings with the hook that denies AskUserQuestion), so this role's sessions run without them; put them in roles.implementer.command or roles.implementer.args",
+    )
+    // No own command, or a harness with no args to drop (codex): nothing to warn about.
+    expect(droppedArgsWarning(loaded, "lead", "claude")).toBeUndefined()
+    expect(droppedArgsWarning(loaded, "reviewer", "codex")).toBeUndefined()
   })
 
   test("the old commands still apply, under the config's own agent settings", async () => {
