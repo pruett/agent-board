@@ -16,11 +16,13 @@ import { encodeToml, parseToml } from "../packages/cli/src/toml.ts"
 const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) =>
   Effect.runPromise(effect.pipe(Effect.provide(platformLayer)))
 
-/** What the built-in claude harness adds to every session: the hook that denies AskUserQuestion. */
-const hookArgs = [
-  "--settings",
-  '{"hooks":{"PreToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"echo \\"escalate with agent-board ask\\" >&2; exit 2"}]}]}}',
-]
+/**
+ * What the built-in claude harness adds to every session: the hooks that deny AskUserQuestion and
+ * Bash calls that reach the board around agent-board, read from the defaults file itself.
+ */
+const hookArgs = (Bun.TOML.parse(readFileSync(join(import.meta.dir, "../packages/cli/config.defaults.toml"), "utf8")) as {
+  harnesses: { claude: { args: Array<string> } }
+}).harnesses.claude.args
 
 const config = (file: AgentsConfig["file"], prompts: AgentsConfig["prompts"] = {}): AgentsConfig => ({ file, prompts })
 
@@ -139,9 +141,10 @@ describe("loadAgents", () => {
       const at = command.indexOf("--settings")
       expect(at).toBeGreaterThan(0)
       const settings = JSON.parse(command[at + 1]!)
-      expect(settings.hooks.PreToolUse).toEqual([
+      expect(settings.hooks.PreToolUse[0]).toEqual(
         { matcher: "AskUserQuestion", hooks: [{ type: "command", command: `echo "escalate with agent-board ask" >&2; exit 2` }] },
-      ])
+      )
+      expect(settings.hooks.PreToolUse.map((h: { matcher: string }) => h.matcher)).toEqual(["AskUserQuestion", "Bash"])
     }
     expect(Result.getOrThrow(resolveAgent(loaded, "implementer")).command.slice(-1)).toEqual(["--verbose"])
   })
@@ -154,7 +157,7 @@ describe("loadAgents", () => {
     const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
     expect(Result.getOrThrow(resolveAgent(loaded, "implementer")).command).not.toContain("--settings")
     expect(droppedArgsWarning(loaded, "implementer", "claude")).toBe(
-      "roles.implementer.command replaces the claude harness's command and drops its args (--settings with the hook that denies AskUserQuestion), so this role's sessions run without them; put them in roles.implementer.command or roles.implementer.args",
+      "roles.implementer.command replaces the claude harness's command and drops its args (--settings with the hooks that deny AskUserQuestion and vb or HTTP to the board), so this role's sessions run without them; put them in roles.implementer.command or roles.implementer.args",
     )
     // No own command, or a harness with no args to drop (codex): nothing to warn about.
     expect(droppedArgsWarning(loaded, "lead", "claude")).toBeUndefined()

@@ -68,10 +68,10 @@ describe("the claude harness's hook, as Claude Code runs it", () => {
   }
 
   /** Run a hook command as Claude Code does: through the shell, the tool call's JSON on stdin. */
-  const runHook = async (command: string, path: string) => {
+  const runHook = async (command: string, path: string, stdin = input("AskUserQuestion")) => {
     const p = Bun.spawn(["/bin/sh", "-c", command], {
       env: { PATH: path, HOME: tempDir("cli-hook") },
-      stdin: new TextEncoder().encode(input("AskUserQuestion")),
+      stdin: new TextEncoder().encode(stdin),
       stdout: "pipe",
       stderr: "pipe",
     })
@@ -79,11 +79,13 @@ describe("the claude harness's hook, as Claude Code runs it", () => {
     return { code, stdout, stderr }
   }
 
-  test("one hook, for AskUserQuestion only, that never runs agent-board", async () => {
+  test("two hooks, AskUserQuestion and Bash, neither of which runs agent-board", async () => {
     const hooks = await builtInHooks()
-    expect(hooks.map((h) => h.matcher)).toEqual(["AskUserQuestion"])
-    expect(hooks[0]!.hooks).toHaveLength(1)
-    expect(hooks[0]!.hooks[0]!.command).not.toContain("agent-board hook")
+    expect(hooks.map((h) => h.matcher)).toEqual(["AskUserQuestion", "Bash"])
+    for (const h of hooks) {
+      expect(h.hooks).toHaveLength(1)
+      expect(h.hooks[0]!.command).not.toContain("agent-board hook")
+    }
   })
 
   test("denies (exit 2, the reason on stderr) with no agent-board on the PATH", async () => {
@@ -99,6 +101,71 @@ describe("the claude harness's hook, as Claude Code runs it", () => {
     writeFileSync(stale, "#!/bin/sh\necho 'usage: agent-board <command>'\nexit 1\n")
     chmodSync(stale, 0o755)
     expect(await runHook(hook!.command, `${bin}:/usr/bin:/bin`)).toEqual({ code: 2, stdout: "", stderr: "escalate with agent-board ask\n" })
+  })
+})
+
+describe("the claude harness's Bash hook: board traffic only through agent-board", () => {
+  const bashHook = async () => {
+    const loaded = await Effect.runPromise(
+      loadAgents({ env: { XDG_CONFIG_HOME: join(tempDir("cli-hook"), "cfg") } }).pipe(Effect.provide(platformLayer)),
+    )
+    const command = Result.getOrThrow(resolveAgent(loaded, "implementer")).command
+    const settings = JSON.parse(command[command.indexOf("--settings") + 1]!) as {
+      hooks: { PreToolUse: Array<{ matcher: string; hooks: Array<{ command: string }> }> }
+    }
+    return settings.hooks.PreToolUse.find((h) => h.matcher === "Bash")!.hooks[0]!.command
+  }
+  const bash = (command: string) =>
+    JSON.stringify({ session_id: "s", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command, description: "x" } })
+  const run = async (hook: string, command: string, path = "/usr/bin:/bin") => {
+    const p = Bun.spawn(["/bin/sh", "-c", hook], {
+      env: { PATH: path, HOME: tempDir("cli-hook") },
+      stdin: new TextEncoder().encode(bash(command)),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [stderr, code] = await Promise.all([new Response(p.stderr).text(), p.exited])
+    return { code, stderr }
+  }
+  const reason = "talk to the board only with agent-board (ask, done, thread, ...), not vb or HTTP to the board\n"
+
+  test("denies vb, however it is run, and curl/wget/fetch at the board", async () => {
+    const hook = await bashHook()
+    for (
+      const c of [
+        "vb tasks list",
+        "bunx vb whoami",
+        "npx vb post main hi",
+        "bun x vb whoami",
+        "cd /tmp && vb whoami",
+        "echo hi\nvb post main x",
+        "node_modules/.bin/vb whoami",
+        "curl -s http://localhost:8788/api/board/tasks",
+        "x=1; curl -H \"Authorization: Bearer $AGENT_BOARD_TOKEN\" http://127.0.0.1:8788/q",
+        "wget -qO- \"$BOARD_URL/tasks\"",
+        "bun -e \"await fetch(process.env.BOARD_URL + '/tasks')\"",
+      ]
+    ) expect({ c, ...(await run(hook, c)) }).toEqual({ c, code: 2, stderr: reason })
+  })
+
+  test("allows normal Bash, agent-board itself, and searches that only mention vb or the board's path", async () => {
+    const hook = await bashHook()
+    for (
+      const c of [
+        "bun test",
+        "agent-board thread 12548",
+        "agent-board ask \"vb or curl?\"",
+        "git fetch origin && git rebase origin/main",
+        "grep -rn \"vb \" packages",
+        "rg \"http://localhost:8788/api/board\" docs",
+        "cat vb.md; echo vbx",
+        "curl -s https://example.com",
+      ]
+    ) expect({ c, ...(await run(hook, c)) }).toEqual({ c, code: 0, stderr: "" })
+  })
+
+  test("fails closed: with no grep on the PATH it denies", async () => {
+    expect(await run(await bashHook(), "ls", "/nonexistent")).toMatchObject({ code: 2 })
   })
 })
 

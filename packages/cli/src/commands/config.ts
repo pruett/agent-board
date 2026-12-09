@@ -38,7 +38,7 @@ const comments: Record<string, string> = {
   defaultHarness: "The harness a role uses when nothing else names one.",
   harnesses: [
     "The agent programs and how to invoke them: command, the flag that picks a model (modelFlag),",
-    "args every session gets (claude: --settings with the hook that denies AskUserQuestion), what a",
+    "args every session gets (claude: --settings with the hooks that deny AskUserQuestion and vb or HTTP to the board), what a",
     "headless run puts before the prompt (printArgs), and env for every session it runs.",
   ].join("\n"),
   models: "Short names for models, each tied to the harness that runs it; `id` is what modelFlag passes.",
@@ -109,7 +109,7 @@ export const init = Command.make(
 
 /**
  * A role whose own `command` replaces its harness's command drops the harness's `args` too
- * (resolveAgent): for claude that is the --settings with the hook that denies AskUserQuestion.
+ * (resolveAgent): for claude that is the --settings with the hooks that deny AskUserQuestion and vb or HTTP to the board.
  * The warning `config show` prints for it, or none.
  */
 export const droppedArgsWarning = (
@@ -119,7 +119,7 @@ export const droppedArgsWarning = (
 ): string | undefined => {
   const args = agents.file.harnesses?.[harness]?.args ?? []
   if (agents.file.roles?.[role]?.command === undefined || args.length === 0) return undefined
-  const what = args.includes("--settings") && harness === "claude" ? " (--settings with the hook that denies AskUserQuestion)" : ""
+  const what = args.includes("--settings") && harness === "claude" ? " (--settings with the hooks that deny AskUserQuestion and vb or HTTP to the board)" : ""
   return `roles.${role}.command replaces the ${harness} harness's command and drops its args${what}, so this role's sessions run without them; put them in roles.${role}.command or roles.${role}.args`
 }
 

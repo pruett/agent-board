@@ -7,13 +7,17 @@ defaultHarness = "claude"
 [harnesses.claude]
 command = ["claude"]
 modelFlag = "--model"
-# Every session's questions go through the board: a PreToolUse hook denies AskUserQuestion with
-# "escalate with agent-board ask". The matcher picks the tool, so the hook is plain sh: the reason on
-# stderr and exit 2, which Claude Code treats as a deny. It needs no agent-board, so it denies
-# whatever is (or isn't) on the session's PATH.
+# Every session talks to the board only through agent-board, enforced by two PreToolUse hooks,
+# both plain sh so they need no agent-board on the session's PATH (none, or an old one):
+# - AskUserQuestion: denied with "escalate with agent-board ask" (the reason on stderr, exit 2,
+#   which Claude Code treats as a deny).
+# - Bash: denied when it runs vb (bare, by path, or through bunx/npx/pnpx/bun x/pnpm dlx) at the
+#   start of a command, or curl/wget/xh/http(ie) at the start of a command, or fetch(, with the
+#   board's API path (/api/board) or BOARD_URL or BOARD_TOKEN in it. Every other Bash call passes.
+#   It fails closed: grep failing for any reason but "no match" (missing, bad input) denies.
 args = [
   "--settings",
-  '{"hooks":{"PreToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"echo \"escalate with agent-board ask\" >&2; exit 2"}]}]}}',
+  '''{"hooks":{"PreToolUse":[{"matcher":"AskUserQuestion","hooks":[{"type":"command","command":"echo \"escalate with agent-board ask\" >&2; exit 2"}]},{"matcher":"Bash","hooks":[{"type":"command","command":"i=$(cat); d() { echo \"talk to the board only with agent-board (ask, done, thread, ...), not vb or HTTP to the board\" >&2; exit 2; }; p='(\"command\":\"|[;&|(`]|[\\]n)[[:space:]]*'; printf '%s' \"$i\" | grep -Eq \"$p\"'((bunx|npx|pnpx|bun[[:space:]]+x|pnpm[[:space:]]+dlx)[[:space:]]+)?([^[:space:]\"]*/)?vb([[:space:];&|)\"]|$)'; case $? in 1) ;; *) d ;; esac; printf '%s' \"$i\" | grep -Eq \"$p\"'([^[:space:]\"]*/)?(curl|wget|xh|http|https)([[:space:];&|)\"]|$)|fetch[(]'; case $? in 1) exit 0 ;; 0) ;; *) d ;; esac; printf '%s' \"$i\" | grep -Eq '/api/board|BOARD_URL|BOARD_TOKEN'; case $? in 1) exit 0 ;; *) d ;; esac"}]}]}}''',
 ]
 
 [harnesses.codex]
