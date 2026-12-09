@@ -31,7 +31,8 @@
     "@agent-board/ui-app": "workspace:*",
     "@agent-board/ui-runtime": "workspace:*",
     "@agent-board/bot-tokens": "workspace:*",
-    "@agent-board/gateway": "workspace:*"
+    "@agent-board/gateway": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2"
   },
   "dependencies": {
     "@vercel/board": "0.68.0",

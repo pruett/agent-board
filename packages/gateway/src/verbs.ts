@@ -1,8 +1,9 @@
 /**
  * The gateway's verbs, each described once: its name, what it does, its input and output schemas,
  * whether it posts (a tighter rate limit), and its handler. The HTTP API (`POST /v1/<name>`, api.ts)
- * is generated from this table, and PR 3's MCP server turns the same table into an McpServer
- * Toolkit, so a verb changes in one place.
+ * is generated from this table, and so are the MCP tools at `/mcp` (mcp.ts), so a verb changes in
+ * one place. The descriptions are what a bot reads to use a verb: they say when to call it and what
+ * comes next.
  *
  * A bot never names its role, project or machine: they come from its token (`Session.bot`). It names
  * only the task it acts on, and every call is checked twice: here, that the task is in the token's
@@ -96,7 +97,7 @@ const ok = { ok: true } as const
 /** One verb, described once. */
 export interface VerbSpec<Name extends string, P extends Schema.Top, S extends Schema.Top> {
   readonly name: Name
-  /** One line for API docs and the MCP tool description. */
+  /** For API docs and the MCP tool description: what it does, when a bot calls it, what comes next. */
   readonly description: string
   /** Its input: a struct of capped fields. */
   readonly payload: P
@@ -184,7 +185,7 @@ const flatten = (trees: ReadonlyArray<TaskTree>): ReadonlyArray<Task> =>
 
 const inbox = verb({
   name: "inbox",
-  description: "The open tasks addressed to this token's role in its project, oldest first.",
+  description: "The open tasks addressed to this token's role in its project, oldest first. Start here: it only reads. To work on one, call claim.",
   payload: Schema.Struct({}),
   success: Schema.Array(Task),
   posting: false,
@@ -198,7 +199,7 @@ const inbox = verb({
 
 const thread = verb({
   name: "thread",
-  description: "One task in this token's project and its thread, oldest first.",
+  description: "One task in this token's project and its thread, oldest first: its brief, then what was said since. Read a task you claimed before working on it.",
   payload: Schema.Struct({ task: TaskIdIn }),
   success: Thread,
   posting: false,
@@ -221,7 +222,7 @@ const tree = verb({
 const claim = verb({
   name: "claim",
   description:
-    "Take the oldest ready task addressed to this token's role in its project, held for this token; none when nothing is ready. Renew it while working; it lapses otherwise.",
+    "Take the oldest ready task addressed to this token's role in its project, held for this token; task is null when nothing is ready. The board picks the task, as its runner does for a local session: you don't choose one. Then read it with thread, do the work, renew while working (the claim lapses otherwise), and end it with exactly one of done, fail or ask.",
   payload: Schema.Struct({}),
   success: Schema.Struct({ task: Schema.NullOr(Task) }),
   posting: false,
@@ -257,7 +258,7 @@ const renew = verb({
 
 const done = verb({
   name: "done",
-  description: "Close a task this token holds with its result: what was done, where, how to check it.",
+  description: "Close a task this token holds (claimed with claim) with its result: what was done, where (branch, pull request), how to check it. Ends the task; call claim for the next.",
   payload: Schema.Struct({ task: TaskIdIn, result: Text }),
   success: Ok,
   posting: true,
@@ -266,7 +267,7 @@ const done = verb({
 
 const fail = verb({
   name: "fail",
-  description: "Close a task this token holds as failed, with the reason and what would unblock it; the role above hears of it.",
+  description: "Close a task this token holds as failed, with the reason and what would unblock it; the role above hears of it. Use it when the task can't be done, not for a question: that is ask.",
   payload: Schema.Struct({ task: TaskIdIn, reason: Text }),
   success: Ok,
   posting: true,
@@ -276,7 +277,7 @@ const fail = verb({
 const ask = verb({
   name: "ask",
   description:
-    "Ask the role above about a task this token holds; the task waits (and its claim ends) until answered, then claim it again. ownerCall: only the owner can decide it (a lead's question).",
+    "Ask the role above about a task this token holds, with your recommendation, rather than guess; the task waits (and its claim ends) until answered, then claim gives it back with the answer in its thread. ownerCall: only the owner can decide it (a lead's question).",
   payload: Schema.Struct({ task: TaskIdIn, question: Text, ownerCall: Schema.optionalKey(Schema.Boolean) }),
   success: TaskRef,
   posting: true,
