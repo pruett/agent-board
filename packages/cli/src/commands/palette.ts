@@ -35,7 +35,7 @@ const skip = new Set(["needs-you", "palette", "map"])
 
 /**
  * What effect/cli's own help reads to list a command's params. These are marked internal (not in its
- * .d.ts), so they are typed here; test/cli-palette.test.ts fails if an effect upgrade moves them.
+ * .d.ts), so they are typed here; test/cli.test.ts (cli-palette) fails if an effect upgrade moves them.
  */
 interface Single {
   readonly name: string

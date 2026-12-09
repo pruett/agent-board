@@ -47,7 +47,7 @@ How it is enforced: Board drops any `scope` a host's `authenticate` returns, and
 only from the request's `x-board-can` claim. So for an agent token the adapter writes the entry's scope
 into `request.claims.scope`, and refuses (403) an agent request that sent its own `x-board-can`: an agent
 can't widen or narrow its own scope. The person's token is never scoped. The test named
-`BOARD UPGRADE GUARD` in `test/auth-token.test.ts` fails if a Board upgrade breaks this.
+`BOARD UPGRADE GUARD` in `test/board-server.test.ts` fails if a Board upgrade breaks this.
 
 ### Ids must not collide
 

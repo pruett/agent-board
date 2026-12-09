@@ -250,7 +250,7 @@ Every command takes `--json` and `--help`; a refused command exits non-zero with
 
 Bun workspaces and Effect v4. `bun install` applies `patches/@vercel%2Fboard@0.68.0.patch`,
 which makes a claim's proof work only for the principal that claimed it (`claim_not_held`);
-`test/claim-principal.test.ts` guards it. Tests run Board in memory with `local({ memory: true })`;
+`test/board-server.test.ts` (its `claim-principal` block) guards it. Tests run Board in memory with `local({ memory: true })`;
 `test/board-serve-pg.test.ts` runs `board serve` on a real Postgres only when `AGENT_BOARD_TEST_PG`
 is set.
 

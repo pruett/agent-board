@@ -212,7 +212,7 @@ export class AgentScopeRefused extends Schema.TaggedError<AgentScopeRefused>()("
  * Checks one request: the person's token, then the agents' by hash. No credential means another verifier may take it.
  * An agent's scope goes into `request.claims.scope`, the one place Board reads a principal's scope from: Board hands
  * `authenticate` the same claims object `identify` reads after it, and never caches a host's principal, so this runs
- * on every request. The board-scope regression test in test/auth-token.test.ts fails if a Board upgrade breaks it.
+ * on every request. The BOARD UPGRADE GUARD test in test/board-server.test.ts fails if a Board upgrade breaks it.
  */
 const authenticate = Effect.fn("authToken.authenticate")(function* (
   token: Redacted.Redacted<string>,
