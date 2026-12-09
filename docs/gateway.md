@@ -20,6 +20,8 @@ bot ──Bearer abt_…──▶ gateway :8790 ──gateway's agent token─�
 
 `POST /mcp` (a `tools/call`) goes through the same steps.
 
+For a bot: install the CLI, connect and make a first call with docs/bots.md.
+
 ## Set it up (owner, on the board's machine)
 
 Bot token records live in the board's Postgres, so the gateway runs where `[board]` is.
