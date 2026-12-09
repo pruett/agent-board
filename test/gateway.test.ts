@@ -4,11 +4,11 @@
  * the token's role and project before the protocol's own chain rules.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { type Context, Effect, Exit, Layer, Option, Redacted } from "effect"
+import { Context, Effect, Exit, Layer, Option, Redacted } from "effect"
 import { hashToken } from "@board/auth-token"
-import { BotTokenStore, issue, revoke } from "@agent-board/bot-tokens"
-import { Board, BoardClaim, Claims, heldBy, type Role, Talk, type TaskId } from "@agent-board/protocol"
-import { type Gateway, makeGateway } from "@agent-board/gateway"
+import { BotTokenStore, hashBotToken, issue, revoke } from "@agent-board/bot-tokens"
+import { Board, BoardClaim, BoardError, Claims, Entries, heldBy, type Role, Talk, type TaskId } from "@agent-board/protocol"
+import { type Gateway, makeGateway, toVerbError } from "@agent-board/gateway"
 import { decodeGatewayConfig, type GatewayConfig } from "../packages/cli/src/settings.ts"
 import { configJsonSchema } from "../packages/cli/src/agentsConfig.ts"
 import { startBoard, type TestBoard } from "./support/protocol-board.ts"
@@ -36,24 +36,34 @@ const token = async (role: string, project?: string) => {
   return { id: issued.token.id, plaintext: Redacted.value(issued.plaintext) }
 }
 
-const gateway = (limits?: { perMinute?: number; burst?: number; postingPerMinute?: number }): Gateway =>
+type Limits = { perMinute?: number; burst?: number; postingPerMinute?: number; failedAuthPerMinute?: number; failedAuthBurst?: number }
+
+const gateway = (limits?: Limits, now?: () => Date): Gateway =>
   makeGateway(
     {
       board: { url: tb.url, token: Redacted.make(GATEWAY_TOKEN) },
       ...(limits ? { limits } : {}),
+      ...(now ? { now } : {}),
       log: (line) => lines.push(line),
     },
     Layer.succeedContext(store),
     tb.httpClient,
   )
 
-const call = async (gw: Gateway, verb: string, bearer: string | undefined, body: unknown = {}) => {
+const call = async (
+  gw: Gateway,
+  verb: string,
+  bearer: string | undefined,
+  body: unknown = {},
+  from: { peer?: string; headers?: Record<string, string> } = {},
+) => {
   const response = await gw.fetch(
     new Request(`http://gateway.test/v1/${verb}`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+      headers: { "content-type": "application/json", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...from.headers },
       body: JSON.stringify(body),
     }),
+    from.peer,
   )
   const text = await response.text()
   return { status: response.status, headers: response.headers, body: text === "" ? undefined : JSON.parse(text) }
@@ -298,22 +308,153 @@ describe("gateway: rate limit and log", () => {
 })
 
 describe("gateway: its own board token", () => {
-  test("the gateway's token can't post in main, so an orchestrator bot's ask is refused before and at the board", async () => {
-    const gw = gateway()
-    const orch = await token("orchestrator")
-    // Its main tasks are never claimed through the gateway.
-    await tb.request("an owner request")
-    const got = await call(gw, "claim", orch.plaintext)
-    expect(got.status).toBe(200)
-    expect(got.body.task === null || !String(got.body.task.channel).startsWith("main")).toBe(true)
-    // And the board itself refuses the gateway's token in main.
+  test("the board itself refuses the gateway's token in main", async () => {
     const posted = await Effect.runPromise(
       Board.use((b) => b.post("main", "from the gateway", {})).pipe(
-        Effect.provide(Board.layer({ url: tb.url, token: GATEWAY_TOKEN, from: "orchestrator" }).pipe(Layer.provide(tb.httpClient))),
+        Effect.provide(Board.layer({ url: tb.url, token: GATEWAY_TOKEN, from: "lead" }).pipe(Layer.provide(tb.httpClient))),
         Effect.exit,
       ),
     )
     expect(posted._tag).toBe("Failure")
+  })
+})
+
+describe("gateway: no orchestrator bots (main stays local)", () => {
+  test("an orchestrator token already in the store is refused at every verb: 403 NotAllowed, saying why", async () => {
+    const gw = gateway()
+    const plaintext = "abt_" + "o".repeat(43)
+    const store_ = Context.get(store, BotTokenStore)
+    await Effect.runPromise(store_.insert({
+      id: "bt_0000000000aa",
+      hash: await Effect.runPromise(hashBotToken(plaintext)),
+      label: "old orchestrator",
+      role: "orchestrator",
+      project: Option.none(),
+      machine: "grok-1",
+      created: new Date(),
+      lastUsed: Option.none(),
+      revoked: Option.none(),
+    }))
+    await tb.request("an owner request for a cloud orchestrator")
+    for (const [verb, body] of [["inbox", {}], ["claim", {}], ["tree", { project: P }], ["remember", { text: "x" }]] as const) {
+      const r = await call(gw, verb, plaintext, body)
+      expect(r.status).toBe(403)
+      expect(r.body).toMatchObject({ _tag: "Refused", reason: "NotAllowed" })
+      expect(r.body.message).toContain("can't be the orchestrator's")
+      expect(r.body.message).toContain("bt_0000000000aa")
+    }
+    await gw.dispose()
+  })
+})
+
+describe("gateway: what a token can't reach is OutOfScope, never the board's message", () => {
+  test("a task in main, in another project, or not on the board: 403 OutOfScope, no internal message id", async () => {
+    const gw = gateway()
+    const lead = await token("lead", P)
+    const inMain = await tb.request("a thread in main")
+    const elsewhere = await leadTask("other project's work", OTHER)
+    for (const id of [inMain.id, elsewhere, "999999"]) {
+      for (const [verb, body] of [["thread", { task: id }], ["cancel", { task: id, reason: "x" }], ["answer", { ask: id, text: "x" }]] as const) {
+        const r = await call(gw, verb, lead.plaintext, body)
+        expect(r.status).toBe(403)
+        expect(r.body).toMatchObject({ _tag: "Refused", reason: "OutOfScope" })
+        expect(r.body.message).toBe(`#${id} is not a task in project ${P}, which this token works in`)
+        expect(r.body.message).not.toContain("not found")
+      }
+    }
+    await gw.dispose()
+  })
+
+  test("a board 404 or 403 from inside a verb (main, reached on the way) is OutOfScope without the board's reason", () => {
+    for (const status of [404, 403]) {
+      const e = toVerbError(new BoardError({ operation: "message", reason: "message not found: #2", status }))
+      expect(e._tag).toBe("Refused")
+      expect(e).toMatchObject({ reason: "OutOfScope" })
+      expect(e.message).not.toContain("#2")
+      expect(e.message).toContain("main is never served")
+    }
+    expect(toVerbError(new BoardError({ operation: "x", reason: "bad token", status: 401 }))._tag).toBe("Unavailable")
+  })
+})
+
+describe("gateway: failed sign-ins per client address", () => {
+  test("after the burst of 401s an address gets 429 before any token lookup, a good token too; others and /healthz don't", async () => {
+    let at = Date.parse("2026-12-09T12:00:00Z")
+    const gw = gateway({ failedAuthBurst: 3, failedAuthPerMinute: 6 }, () => new Date(at))
+    const bot = await token("implementer", P)
+    const bad = "abt_" + "x".repeat(43)
+    const a = { peer: "203.0.113.7" }
+    for (let i = 0; i < 3; i++) expect((await call(gw, "inbox", bad, {}, a)).status).toBe(401)
+    lines = []
+    const blocked = await call(gw, "inbox", bot.plaintext, {}, a)
+    expect(blocked.status).toBe(429)
+    expect(blocked.body._tag).toBe("RateLimited")
+    expect(blocked.headers.get("retry-after")).toBe("10")
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ token: null, verb: "inbox", status: 429, error: "RateLimited" })
+    // Another address, and a good token from it, are untouched; so is /healthz.
+    expect((await call(gw, "inbox", bot.plaintext, {}, { peer: "198.51.100.1" })).status).toBe(200)
+    expect((await gw.fetch(new Request("http://gateway.test/healthz"), a.peer)).status).toBe(200)
+    // Successful calls never spend the bucket; it refills at failedAuthPerMinute.
+    at += 10_000
+    expect((await call(gw, "inbox", bot.plaintext, {}, a)).status).toBe(200)
+    expect((await call(gw, "inbox", bot.plaintext, {}, a)).status).toBe(200)
+    expect((await call(gw, "inbox", bad, {}, a)).status).toBe(401)
+    expect((await call(gw, "inbox", bot.plaintext, {}, a)).status).toBe(429)
+    await gw.dispose()
+  })
+
+  test("behind the tunnel (a loopback peer) the address is CF-Connecting-IP; from anywhere else that header is ignored", async () => {
+    const gw = gateway({ failedAuthBurst: 1, failedAuthPerMinute: 1 })
+    const bad = "abt_" + "y".repeat(43)
+    const tunnel = (ip: string) => ({ peer: "127.0.0.1", headers: { "cf-connecting-ip": ip } })
+    expect((await call(gw, "inbox", bad, {}, tunnel("192.0.2.1"))).status).toBe(401)
+    expect((await call(gw, "inbox", bad, {}, tunnel("192.0.2.1"))).status).toBe(429)
+    expect((await call(gw, "inbox", bad, {}, tunnel("192.0.2.2"))).status).toBe(401)
+    // A direct peer can't pick its own address with the header.
+    const direct = (ip: string) => ({ peer: "203.0.113.9", headers: { "cf-connecting-ip": ip } })
+    expect((await call(gw, "inbox", bad, {}, direct("192.0.2.3"))).status).toBe(401)
+    expect((await call(gw, "inbox", bad, {}, direct("192.0.2.4"))).status).toBe(429)
+    await gw.dispose()
+  })
+})
+
+describe("gateway: remember from a bot", () => {
+  const notes = async () =>
+    (await as("owner", Entries.use((e) => e.show({ project: P })))).filter((e: any) => e.kind === "note") as Array<{ text: string; role?: string }>
+
+  test("a contributor's note goes in its project, for every role or a contributor; never aimed at the lead, orchestrator or owner", async () => {
+    const gw = gateway({ postingPerMinute: 100 })
+    const impl = await token("implementer", P)
+    for (const role of ["lead", "orchestrator", "owner"]) {
+      const r = await call(gw, "remember", impl.plaintext, { text: `aimed up at ${role}`, role })
+      expect(r.status).toBe(403)
+      expect(r.body).toMatchObject({ _tag: "Refused", reason: "NotAllowed" })
+      expect(r.body.message).toContain(`can't be aimed at the ${role}`)
+    }
+    expect((await call(gw, "remember", impl.plaintext, { text: "impl note for all" })).status).toBe(200)
+    expect((await call(gw, "remember", impl.plaintext, { text: "impl note for reviewers", role: "reviewer" })).status).toBe(200)
+    expect((await call(gw, "remember", impl.plaintext, { text: "impl note for implementers", role: "implementer" })).status).toBe(200)
+    const texts = (await notes()).map((n) => n.text)
+    expect(texts).toEqual(expect.arrayContaining(["impl note for all", "impl note for reviewers", "impl note for implementers"]))
+    expect(texts.some((t) => t.startsWith("aimed up"))).toBe(false)
+    const org = await as("owner", Entries.use((e) => e.show("org")))
+    expect(JSON.stringify(org)).not.toContain("impl note")
+    await gw.dispose()
+  })
+
+  test("a lead's note may be aimed at the lead or a contributor, never at the orchestrator or owner", async () => {
+    const gw = gateway({ postingPerMinute: 100 })
+    const lead = await token("lead", P)
+    for (const role of ["orchestrator", "owner"]) {
+      const r = await call(gw, "remember", lead.plaintext, { text: `lead aimed up at ${role}`, role })
+      expect(r.status).toBe(403)
+      expect(r.body.reason).toBe("NotAllowed")
+    }
+    for (const role of ["lead", "implementer", "researcher"]) {
+      expect((await call(gw, "remember", lead.plaintext, { text: `lead note for ${role}`, role })).status).toBe(200)
+    }
+    const mine = (await notes()).filter((n) => n.text.startsWith("lead "))
+    expect(mine.map((n) => n.role).sort()).toEqual(["implementer", "lead", "researcher"])
     await gw.dispose()
   })
 })

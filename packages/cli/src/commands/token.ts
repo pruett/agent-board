@@ -178,7 +178,7 @@ const newCommand = Command.make(
   "new",
   {
     role: Flag.String("role").pipe(Flag.withDescription(`The bot's role: ${botRoles.join(", ")}`)),
-    project: Flag.String("project").pipe(Flag.withDescription("The bot's project; none for the orchestrator"), Flag.optional),
+    project: Flag.String("project").pipe(Flag.withDescription("The bot's project"), Flag.optional),
     machine: Flag.String("machine").pipe(Flag.withDescription("The bot's machine name, as the board shows it")),
     label: Flag.String("label").pipe(Flag.withDescription("A note for list; default the role, project and machine"), Flag.optional),
     op: opFlag,
