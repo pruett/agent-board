@@ -188,14 +188,22 @@ describe("the files HQ shares", () => {
     expect(nudgeStamp(env)).not.toBe(first)
   })
 
-  test("a Rex restart opens the new map below the old block, then closes the old one", async () => {
+  test("a Rex restart opens the new map below the old block, under its label, then closes the old one", async () => {
     const calls: Array<ReadonlyArray<string>> = []
-    const run = (argv: ReadonlyArray<string>) => Effect.sync(() => (calls.push(argv), { exitCode: 0, stdout: "{}", stderr: "" }))
+    let inspect = JSON.stringify({ block: { label: "demo-map" } })
+    const run = (argv: ReadonlyArray<string>) =>
+      Effect.sync(() => (calls.push(argv), { exitCode: 0, stdout: argv[2] === "inspect" ? inspect : "{}", stderr: "" }))
     await Effect.runPromise(rexRestartMap(run, "ab-map")({ pid: 1, block: "block:m", cwd: "/home", argv: [BIN, "map"] }))
     expect(calls).toEqual([
-      ["rex", "run", "-s", "block:m", "-b", "block:m", "--split", "below", "--ratio", "50", "--label", "ab-map", "--focus=false", "-c", "/home", "--json", "--", BIN, "map"],
+      ["rex", "block", "inspect", "block:m", "--json"],
+      ["rex", "run", "-s", "block:m", "-b", "block:m", "--split", "below", "--ratio", "50", "--label", "demo-map", "--focus=false", "-c", "/home", "--json", "--", BIN, "map"],
       ["rex", "block", "close", "-s", "block:m", "block:m"],
     ])
+    // Rex cannot say: HQ's map label.
+    calls.length = 0
+    inspect = "not json"
+    await Effect.runPromise(rexRestartMap(run, "ab-map")({ pid: 1, block: "block:m", cwd: "/home", argv: [BIN, "map"] }))
+    expect(calls[1]).toContain("ab-map")
     const failed = await Effect.runPromise(Effect.result(rexRestartMap(run, "ab-map")({ pid: 1, cwd: "/", argv: [] })))
     expect(Result.isFailure(failed)).toBe(true)
   })

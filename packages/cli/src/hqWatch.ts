@@ -206,9 +206,9 @@ export const watchHq = (deps: WatchDeps, every = 2_000): Effect.Effect<never> =>
 // --- In Rex -------------------------------------------------------------------------------------
 
 /**
- * Restart a map in Rex in its own place: a new map split below the old block, the old block then
- * closed so the new one fills its space. The new map runs the recorded argv: the same path, so
- * the binary now on disk.
+ * Restart a map in Rex in its own place: a new map split below the old block, under the old block's
+ * label (`mapName` when Rex cannot say), the old block then closed so the new one fills its space.
+ * The new map runs the recorded argv: the same path, so the binary now on disk.
  */
 export const rexRestartMap = (
   run: (argv: ReadonlyArray<string>) => Effect.Effect<{ readonly exitCode: number; readonly stderr: string; readonly stdout: string }, unknown>,
@@ -217,9 +217,19 @@ export const rexRestartMap = (
 (record: MapRecord): Effect.Effect<void, string> =>
   Effect.gen(function*() {
     if (record.block === undefined) return yield* Effect.fail("the map is not in Rex (it recorded no block)")
+    const inspected = yield* run(["rex", "block", "inspect", record.block, "--json"]).pipe(Effect.option)
+    let label = mapName
+    if (inspected._tag === "Some" && inspected.value.exitCode === 0) {
+      try {
+        const found = (JSON.parse(inspected.value.stdout) as { block?: { label?: unknown } }).block?.label
+        if (typeof found === "string" && found !== "") label = found
+      } catch {
+        // mapName, then.
+      }
+    }
     const opened = yield* run([
       "rex", "run", "-s", record.block, "-b", record.block, "--split", "below", "--ratio", "50",
-      "--label", mapName, "--focus=false", "-c", record.cwd, "--json", "--", ...record.argv,
+      "--label", label, "--focus=false", "-c", record.cwd, "--json", "--", ...record.argv,
     ]).pipe(Effect.mapError((e) => String((e as { reason?: string }).reason ?? e)))
     if (opened.exitCode !== 0) return yield* Effect.fail(`rex could not open the new map: ${(opened.stderr || opened.stdout).trim().split("\n")[0]}`)
     yield* run(["rex", "block", "close", "-s", record.block, record.block]).pipe(Effect.ignore)
