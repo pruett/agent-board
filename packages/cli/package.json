@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@agent-board/board-server": "workspace:*",
+    "@agent-board/bot-tokens": "workspace:*",
     "@agent-board/host-headless": "workspace:*",
     "@agent-board/host-herdr": "workspace:*",
     "@agent-board/host-rex": "workspace:*",
