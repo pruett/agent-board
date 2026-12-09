@@ -11,6 +11,11 @@
  * - A map in HQ (`ab-map`) that writes no record within `graceMs` runs an agent-board from before
  *   records (older than this runner), so it is restarted the same way. A new question while HQ has
  *   a map, recorded or not, never opens a second one.
+ * - HQ is found by its label on the one Rex server, so a runner with its own state (a demo or test
+ *   runner, another XDG_STATE_HOME) sees the live HQ too. It touches HQ only when HQ is its own:
+ *   `up` records HQ's Rex session in its state dir (`hq.json`), and the runner opens or restarts
+ *   an unrecorded map in HQ only when the HQ it sees is that session. A map that recorded itself in
+ *   the runner's state dir is the runner's map wherever it is.
  * - The runner itself is stale then too: it says so once, in its log. It keeps running (its sessions
  *   and claims are its own, and the next `agent-board up` after it ends starts the new one); a stale
  *   runner hides no question, since the map reads the board itself. board serve is the Board
@@ -77,6 +82,7 @@ export const mapEnv = (env: Env = process.env): Record<string, string> =>
   Object.fromEntries(mapEnvKeys.flatMap((k) => (env[k] ? [[k, env[k]!]] : [])))
 
 const mapRecordPath = (env: Env) => join(hqStateDir(env), "map.json")
+const hqRecordPath = (env: Env) => join(hqStateDir(env), "hq.json")
 const nudgePath = (env: Env) => join(hqStateDir(env), "map-nudge")
 
 const writeAtomic = (path: string, text: string) => {
@@ -93,6 +99,20 @@ export const readMapRecord = (env: Env = process.env): MapRecord | undefined => 
   try {
     const r = JSON.parse(readFileSync(mapRecordPath(env), "utf8")) as MapRecord
     return typeof r.pid === "number" && Array.isArray(r.argv) ? r : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** `up` writes this: HQ's Rex session, so a runner with the same state dir knows that HQ is its own. */
+export const writeHqRecord = (record: { readonly session: string }, env: Env = process.env) =>
+  writeAtomic(hqRecordPath(env), JSON.stringify(record))
+
+/** The Rex session `up` recorded as HQ in this state dir, if any. */
+export const readHqSession = (env: Env = process.env): string | undefined => {
+  try {
+    const r = JSON.parse(readFileSync(hqRecordPath(env), "utf8")) as { session?: unknown }
+    return typeof r.session === "string" && r.session !== "" ? r.session : undefined
   } catch {
     return undefined
   }
@@ -130,14 +150,22 @@ export interface WatchDeps {
   readonly mapAlive: (record: MapRecord) => Effect.Effect<boolean>
   /** Open a new map in the old one's place and close the old one. */
   readonly restartMap: (record: MapRecord) => Effect.Effect<void, string>
-  /** HQ's live map block (`ab-map` in HQ's Rex session), if any: a map that may predate records. */
-  readonly hqMap: Effect.Effect<string | undefined>
+  /** HQ as Rex shows it (by its label): its session and its live map block (`ab-map`), if any. */
+  readonly hq: Effect.Effect<HqSeen | undefined>
+  /** The HQ session `up` recorded in this runner's state dir: the only HQ the runner may touch. */
+  readonly ownHq: () => string | undefined
   /** The record to restart HQ's map from when it wrote none (it runs an agent-board from before records). */
   readonly unrecorded: (block: string) => MapRecord
   /** Open the map in HQ, beside the orchestrator. */
   readonly openMap: Effect.Effect<void, string>
   readonly nudge: (ids: ReadonlyArray<string>) => void
   readonly log: (level: "info" | "warn", message: string) => Effect.Effect<void>
+}
+
+/** HQ in Rex: its session, and its live map block, if any (a map that may predate records). */
+export interface HqSeen {
+  readonly session: string
+  readonly map: string | undefined
 }
 
 export interface WatchState {
@@ -151,6 +179,8 @@ export interface WatchState {
   /** HQ's map block seen with no live record, and since when. */
   readonly unrecordedSince: { readonly block: string; readonly at: number } | undefined
   readonly lastError: string | undefined
+  /** Said once that HQ is not this runner's, so it leaves HQ's map alone. */
+  readonly warnedForeign: boolean
 }
 
 /** How long after restarting or opening the map before trying again (it may not have written its record yet). */
@@ -169,11 +199,22 @@ export const initialState = (deps: Pick<WatchDeps, "binary" | "stat">): WatchSta
   mapActionAt: undefined,
   unrecordedSince: undefined,
   lastError: undefined,
+  warnedForeign: false,
 })
 
-/** Whether a map record is of a map running an older binary than the one now on disk. */
+/**
+ * Whether a map record is of a map running an older binary than the one now on disk: `current` is
+ * the stamp of the map's own binary (`record.binary`), not the runner's, so a map run from another
+ * path is compared with that path.
+ */
 export const staleMap = (record: MapRecord, current: string | undefined): boolean =>
   record.stamp !== undefined && current !== undefined && record.stamp !== current
+
+/** The stamp on disk of the binary the map runs (its record's, else the runner's). */
+export const mapBinaryStamp = (deps: Pick<WatchDeps, "binary" | "stat">, record: MapRecord): string | undefined => {
+  const binary = record.binary ?? deps.binary
+  return binary === undefined ? undefined : stampOf(deps.stat(binary))
+}
 
 /** One look: the runner's own binary, the map's, then the owner's questions. Never fails. */
 export const tick = (deps: WatchDeps, state: WatchState): Effect.Effect<WatchState> =>
@@ -197,14 +238,28 @@ export const tick = (deps: WatchDeps, state: WatchState): Effect.Effect<WatchSta
     // A map that recorded itself: restart it when its binary is not the one on disk.
     const record = deps.mapRecord()
     let shown = record === undefined ? false : yield* deps.mapAlive(record)
+    let own = false
+    const foreign = (what: string) =>
+      Effect.gen(function*() {
+        if (next.warnedForeign) return
+        yield* deps.log("info", `HQ is not this runner's (agent-board up did not record it in this state dir): ${what}`)
+        next = { ...next, warnedForeign: true }
+      })
     if (shown) {
       next = { ...next, unrecordedSince: undefined }
-      if (waited() && staleMap(record!, current)) yield* restart(record!, "it ran an agent-board older than the one on disk")
+      if (waited() && staleMap(record!, mapBinaryStamp(deps, record!))) yield* restart(record!, "it ran an agent-board older than the one on disk")
     } else {
-      // Else HQ's map, if any: one that never writes a record runs an agent-board from before them.
-      const block = yield* deps.hqMap
+      // Else HQ's map, if any, and only in this runner's own HQ: one that never writes a record runs
+      // an agent-board from before them.
+      const hq = yield* deps.hq
+      own = hq !== undefined && deps.ownHq() === hq.session
+      const block = hq?.map
       if (block === undefined) next = { ...next, unrecordedSince: undefined }
-      else {
+      else if (!own) {
+        shown = true
+        next = { ...next, unrecordedSince: undefined }
+        yield* foreign("leaving its map alone")
+      } else {
         shown = true
         const at = next.unrecordedSince?.block === block ? next.unrecordedSince.at : now
         next = { ...next, unrecordedSince: { block, at } }
@@ -226,7 +281,8 @@ export const tick = (deps: WatchDeps, state: WatchState): Effect.Effect<WatchSta
     if (fresh.length > 0) {
       yield* deps.log("info", `new question${fresh.length === 1 ? "" : "s"} for the owner: ${fresh.map((id) => `#${id}`).join(" ")}`)
       deps.nudge(read.success)
-      if (!shown && waited()) {
+      if (!shown && !own) yield* foreign("not opening a map there")
+      else if (!shown && waited()) {
         const opened = yield* Effect.result(deps.openMap)
         yield* Result.isSuccess(opened)
           ? deps.log("info", "opened the HQ map, which was not running, to show it")

@@ -16,6 +16,7 @@ import {
   type MapRecord,
   nudgeMap,
   nudgeStamp,
+  readHqSession,
   readMapRecord,
   retryMs,
   rexRestartMap,
@@ -24,6 +25,7 @@ import {
   tick,
   type WatchDeps,
   type WatchState,
+  writeHqRecord,
   writeMapRecord,
 } from "../packages/cli/src/hqWatch.ts"
 
@@ -39,6 +41,9 @@ const world = () => {
     mapRunning: true,
     /** HQ's live ab-map block, as Rex shows it. */
     hqMap: undefined as string | undefined,
+    /** HQ's Rex session, and the one `up` recorded in the runner's state dir (HQ is the runner's own). */
+    hqSession: "hq:1" as string | undefined,
+    ownHq: (() => "hq:1") as () => string | undefined,
     actions: [] as Array<string>,
     logs: [] as Array<string>,
   }
@@ -53,7 +58,8 @@ const world = () => {
       Effect.sync(() => {
         w.actions.push(r.pid === 0 ? `restart ${r.block}` : `restart ${r.pid}`)
       }),
-    hqMap: Effect.sync(() => w.hqMap),
+    hq: Effect.sync(() => (w.hqSession === undefined ? undefined : { session: w.hqSession, map: w.hqMap })),
+    ownHq: () => w.ownHq(),
     unrecorded: (block) => ({ pid: 0, block, cwd: "/home", argv: [BIN, "map"] }),
     openMap: Effect.sync(() => {
       w.actions.push("open")
@@ -126,6 +132,33 @@ describe("the stale-binary detector", () => {
     expect(w.actions).toEqual(["restart 10", "restart 10"])
   })
 
+  test("a map running another agent-board path is compared with that path: restarted once after its install, never forever (#12574 probe)", async () => {
+    const { w, deps, step } = world()
+    // The runner is /runner/agent-board; the map runs /other/agent-board. Nothing is installed.
+    const OTHER = "/other/agent-board"
+    w.disk.set(OTHER, { ino: 50, size: 300, mtimeMs: 7_000 })
+    const runner = { ...deps, binary: "/runner/agent-board" }
+    w.disk.set("/runner/agent-board", { ino: 9, size: 90, mtimeMs: 900 })
+    w.map = { pid: 10, block: "block:m", cwd: "/", argv: [OTHER, "map"], binary: OTHER, stamp: stampOf(w.disk.get(OTHER))! }
+    let state = initialState(runner)
+    for (let i = 0; i < 4; i++) {
+      state = await Effect.runPromise(tick(runner, state))
+      w.clock += retryMs + 1_000
+    }
+    expect(w.actions).toEqual([])
+    // An install over the map's own binary restarts it once; the new map records the new stamp.
+    const old = w.disk.get(OTHER)!
+    w.disk.set(OTHER, { ...old, ino: old.ino + 1 })
+    state = await Effect.runPromise(tick(runner, state))
+    expect(w.actions).toEqual(["restart 10"])
+    w.map = { ...w.map, pid: 11, stamp: stampOf(w.disk.get(OTHER))! }
+    for (let i = 0; i < 4; i++) {
+      w.clock += retryMs + 1_000
+      state = await Effect.runPromise(tick(runner, state))
+    }
+    expect(w.actions).toEqual(["restart 10"])
+  })
+
   test("a map that is not running is not restarted, and a map from source is never stale", async () => {
     const { w, startMap, install, step } = world()
     startMap(10)
@@ -163,6 +196,53 @@ describe("HQ's map from before records (the 2026-12-08 map that hid #12481)", ()
     startMap(10)
     await step()
     w.clock += graceMs
+    await step()
+    expect(w.actions).toEqual([])
+  })
+
+  test("a runner with another XDG_STATE_HOME leaves HQ's map alone: no restart, no second map, said once", async () => {
+    // `up` recorded HQ in its state dir; a demo runner has its own.
+    const live = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "hq-live-")) }
+    const demo = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "hq-demo-")) }
+    writeHqRecord({ session: "hq:1" }, live)
+    expect(readHqSession(live)).toBe("hq:1")
+    expect(readHqSession(demo)).toBeUndefined()
+
+    const { w, step } = world()
+    w.ownHq = () => readHqSession(demo)
+    w.hqMap = "block:live-map"
+    for (let i = 0; i < 4; i++) {
+      await step()
+      w.clock += graceMs + retryMs
+    }
+    w.questions = Result.succeed(["412"])
+    await step()
+    expect(w.actions).toEqual(["nudge 412"])
+    // No map in HQ at all: it opens none there either.
+    w.hqMap = undefined
+    w.questions = Result.succeed(["412", "415"])
+    await step()
+    expect(w.actions).toEqual(["nudge 412", "nudge 412,415"])
+    expect(w.logs.filter((l) => l.includes("not this runner's"))).toEqual([
+      "info: HQ is not this runner's (agent-board up did not record it in this state dir): leaving its map alone",
+    ])
+
+    // HQ's own runner (the state dir up recorded it in) does restart it.
+    const own = world()
+    own.w.ownHq = () => readHqSession(live)
+    own.w.hqMap = "block:live-map"
+    await own.step()
+    own.w.clock += graceMs
+    await own.step()
+    expect(own.w.actions).toEqual(["restart block:live-map"])
+  })
+
+  test("an HQ that up recorded is no longer the one Rex shows (HQ reopened): left alone", async () => {
+    const { w, step } = world()
+    w.ownHq = () => "hq:old"
+    w.hqMap = "block:m"
+    await step()
+    w.clock += graceMs + retryMs
     await step()
     expect(w.actions).toEqual([])
   })

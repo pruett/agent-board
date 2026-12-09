@@ -16,7 +16,7 @@ import { Refused, Usage } from "../errors.ts"
 import { json, printJson } from "../io.ts"
 import { machineId } from "../machineId.ts"
 import { sessionBinDir } from "../sessionBin.ts"
-import { diskStat, nudgeMap, ownBinary, pidAlive, readMapRecord, rexRestartMap, watchHq } from "../hqWatch.ts"
+import { diskStat, nudgeMap, ownBinary, pidAlive, readHqSession, readMapRecord, rexRestartMap, watchHq } from "../hqWatch.ts"
 import { reasonOf } from "./map.ts"
 import { self } from "./up.ts"
 import {
@@ -265,12 +265,18 @@ export const runner = Command.make(
         mapRecord: () => readMapRecord(),
         mapAlive: (record) => Effect.sync(() => pidAlive(record.pid)),
         restartMap: rexRestartMap(rexRun, Rex.mapName),
-        hqMap: Rex.hq.pipe(
-          Effect.flatMap((hq) => hq.live(Rex.mapName)),
+        hq: Rex.hq.pipe(
+          Effect.flatMap((hq) =>
+            Effect.gen(function*() {
+              const session = yield* hq.session
+              if (Option.isNone(session)) return undefined
+              return { session: session.value, map: Option.getOrUndefined(yield* hq.live(Rex.mapName)) }
+            })
+          ),
           Effect.provide(rexLayer),
-          Effect.map(Option.getOrUndefined),
           Effect.orElseSucceed(() => undefined),
         ),
+        ownHq: () => readHqSession(),
         unrecorded: (block) => ({ pid: 0, block, cwd: homedir(), argv: [...self(), "map"] }),
         openMap: Rex.hq.pipe(
           Effect.flatMap((hq) => hq.openMap(homedir(), [...self(), "map"])),

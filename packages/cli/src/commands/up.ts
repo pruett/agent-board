@@ -25,6 +25,7 @@ import { manual } from "../assets.ts"
 import { Refused, refused } from "../errors.ts"
 import { agentTexts, loadMachineAgents, rolePrompt, sessionAgent, sessionSecretEnv } from "../agentsConfig.ts"
 import { brewLogPath, describeCheck, ensurePostgres } from "../postgres.ts"
+import { writeHqRecord } from "../hqWatch.ts"
 import { detectHost, readBoardConfig, readSettings, type Settings } from "../settings.ts"
 import { sessionBinDir } from "../sessionBin.ts"
 import { asCaller } from "../who.ts"
@@ -138,6 +139,14 @@ const upRex = Effect.fn(function*(settings: Settings) {
     ? mapRunning.value
     : yield* run(hq.openMap(homedir(), [...self(), "map"])).pipe(Effect.mapError(toRefused))
   yield* Console.log(`map: ${Option.isSome(mapRunning) ? "running" : "started"} (${map})`)
+  // This HQ is this state dir's: the runner started below (same XDG_STATE_HOME) may restart its map;
+  // a runner with other state (a demo, a test) leaves it alone (hqWatch.ts).
+  const hqSession = yield* run(hq.session).pipe(Effect.mapError(toRefused))
+  if (Option.isSome(hqSession)) {
+    yield* Effect.try({ try: () => writeHqRecord({ session: hqSession.value }), catch: (e) => e }).pipe(
+      Effect.catch((e) => Console.log(`map: could not record HQ for the runner (${String(e)}); it will leave HQ's map alone`)),
+    )
+  }
 
   // The logs tab: board serve on top, the Postgres log under it, the runner at the bottom. With a
   // [board] table, this machine serves the board: its Postgres first; one that will not come up

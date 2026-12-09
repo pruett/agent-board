@@ -309,6 +309,9 @@ export const hq = Effect.gen(function*() {
       return Option.none<string>()
     })
 
+  /** HQ's Rex session id, if HQ is open. */
+  const session = rex.sessionByLabel("up", hqLabel).pipe(Effect.map(Option.map((s) => s.session_id)))
+
   /** Open `argv` in a pane beside `anchor`, labelled `name`; returns its block. */
   const split = (anchor: string, direction: "right" | "below" | "above", ratio: number, name: string, cwd: string, argv: ReadonlyArray<string>) =>
     Effect.gen(function*() {
@@ -419,7 +422,7 @@ export const hq = Effect.gen(function*() {
   /** Close a block; a block already gone is not a failure. */
   const close = (blockId: string) => rex.rex(["block", "close", "-s", blockId, blockId]).pipe(Effect.ignore)
 
-  return { live, split, logs, select, openMap, close }
+  return { session, live, split, logs, select, openMap, close }
 })
 
 /** The Rex Host over a `RexCommands` the caller provides (tests use a fake). */
