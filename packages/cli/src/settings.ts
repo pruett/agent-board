@@ -640,3 +640,73 @@ export const writeSettings = (
     if (inPlace !== undefined) return yield* writeConfigText(inPlace, path)
     yield* writeRawConfig({ ...encoded, ...others }, path)
   })
+
+/**
+ * The optional `[remote]` table: this agent-board is a cloud bot's, and talks to the public gateway
+ * (`url`) with its bot token instead of the board. `AGENT_BOARD_URL` and `AGENT_BOARD_TOKEN` in the
+ * environment do the same and win over it.
+ */
+export const RemoteTable = Schema.Struct({
+  url: BoardUrl.annotate({ description: "The gateway's base URL, like https://board-gw.example.com (POST /v1/<verb> below it)." }),
+  token: Schema.String.check(Schema.isMinLength(1, { message: "must be a bot token, $NAME or op://" })).annotate({
+    description: "The bot token (`agent-board token new`), \"op://vault/item/field\" or \"$NAME\"; its role and project are the bot's. Never printed.",
+  }),
+}).annotate({
+  description: "Remote mode: talk to the gateway for cloud bots instead of the board; the bot's role and project come from its token.",
+})
+
+/** Where remote mode sends calls: the gateway's base URL and the bot token, resolved. */
+export type RemoteConfig = {
+  readonly url: string
+  readonly token: Redacted.Redacted<string>
+  /** Where it was set: the environment or the config file. */
+  readonly from: "env" | "config"
+}
+
+/** The environment variable that turns remote mode on: the gateway's base URL. */
+export const remoteUrlEnvName = "AGENT_BOARD_URL"
+
+/**
+ * Remote mode's settings, or none: `AGENT_BOARD_URL` (with `AGENT_BOARD_TOKEN`) in the environment,
+ * else the config file's `[remote]` table. A runner session's `AGENT_BOARD_TOKEN` alone (the board's
+ * token, handed by the runner) never turns it on.
+ */
+export const decodeRemoteConfig = (
+  raw: Record<string, unknown>,
+  path: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Effect.Effect<Option.Option<RemoteConfig>, Refused> => {
+  const envUrl = env[remoteUrlEnvName]
+  if (envUrl !== undefined && envUrl !== "") {
+    const url = Schema.decodeUnknownResult(BoardUrl)(envUrl)
+    if (Result.isFailure(url)) {
+      return Effect.fail(new Refused({ message: `${remoteUrlEnvName} ${describeIssue(url.failure).replace(/like \S+/, "like https://board-gw.example.com")}` }))
+    }
+    const token = env[tokenEnvName]
+    if (token === undefined || token === "") {
+      return Effect.fail(new Refused({ message: `${remoteUrlEnvName} is set (remote mode) but ${tokenEnvName} is not: set it to this bot's token` }))
+    }
+    return Effect.succeed(Option.some({ url: url.success.replace(/\/+$/, ""), token: Redacted.make(token), from: "env" as const }))
+  }
+  if (raw.remote === undefined) return Effect.succeed(Option.none())
+  const table = Schema.decodeUnknownResult(RemoteTable)(raw.remote)
+  if (Result.isFailure(table)) {
+    return Effect.fail(new Refused({ message: `config file ${path}: [remote] ${describeIssue(table.failure)}` }))
+  }
+  const token = resolveWritten(table.success.token, env, raw, tokenEnvName)
+  if (Result.isFailure(token)) return Effect.fail(new Refused({ message: `config file ${path}: [remote] token: ${token.failure}` }))
+  return Effect.succeed(Option.some({ url: table.success.url.replace(/\/+$/, ""), token: Redacted.make(token.success), from: "config" as const }))
+}
+
+/** The environment's or the config file's remote mode (see `decodeRemoteConfig`). */
+export const readRemoteConfig = (
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  at?: string,
+): Effect.Effect<Option.Option<RemoteConfig>, Refused, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function*() {
+    const envUrl = env[remoteUrlEnvName]
+    // The environment alone decides: no config file needed on a bot's machine.
+    if (envUrl !== undefined && envUrl !== "") return yield* decodeRemoteConfig({}, "", env)
+    const path = at ?? (yield* settingsPath({ ...env }))
+    return yield* decodeRemoteConfig(yield* readRawConfig(path), path, env)
+  })

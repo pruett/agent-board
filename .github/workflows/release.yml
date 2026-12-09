@@ -1,0 +1,35 @@
+# On a v* tag: build the bot-facing agent-board for macOS and Linux (arm64, x64) with
+# scripts/release.ts, and publish a GitHub release with the binaries, SHA256SUMS and install.sh.
+# docs/bots.md tells a bot how to install from it.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # A Mac cross-compiles all four targets (docs/research/gateway.md §4) and can run the darwin-arm64 one.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: Build
+        run: bun --no-env-file scripts/release.ts --tag "$GITHUB_REF_NAME"
+      - name: Smoke test (install.sh from the built files, then --version)
+        run: |
+          AGENT_BOARD_RELEASE="file://$PWD/dist/release" AGENT_BOARD_BIN_DIR="$RUNNER_TEMP/bin" sh dist/release/install.sh
+          "$RUNNER_TEMP/bin/agent-board" --version | grep -qx "agent-board $GITHUB_REF_NAME"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/release/* \
+            --title "agent-board $GITHUB_REF_NAME" \
+            --notes "The agent-board CLI for bots. Install: \`curl -fsSL https://github.com/${{ github.repository }}/releases/download/$GITHUB_REF_NAME/install.sh | AGENT_BOARD_VERSION=$GITHUB_REF_NAME sh\`. Then see docs/bots.md."

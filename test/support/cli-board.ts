@@ -26,13 +26,15 @@ export interface ServedBoard {
   readonly close: () => void
 }
 
-/** A fresh board on a free port. */
-export const serveBoard = (): ServedBoard => {
+/** A fresh board on a free port; `env` adds to the board's environment (`BOARD_TOKENS`, for agent tokens). */
+export const serveBoard = (env: Record<string, string> = {}): ServedBoard => {
   const backend = local({ memory: true })
+  const agents = env.BOARD_TOKENS
   const auth: Authenticate = Effect.runSync(makeTokenAuthFrom({
     token: Redacted.make(TOKEN),
     ownerId: "token:user:person",
     ownerHandle: "person",
+    ...(agents === undefined ? {} : { agents: Redacted.make(agents) }),
   }))
   let team: ReturnType<typeof board> | undefined
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => team!.fetch(req) })

@@ -19,6 +19,7 @@ import { builtInRole } from "../assets.ts"
 import { Refused, refused, Usage } from "../errors.ts"
 import { file, firstLine, json, printJson, resolveText, textArg } from "../io.ts"
 import { asCaller } from "../who.ts"
+import { callGateway, remoteMode } from "../remote.ts"
 
 const projectFlag = Flag.String("project").pipe(
   Flag.withDescription("The project; default your session's project, else the org"),
@@ -141,6 +142,17 @@ export const remember = Command.make(
   },
   Effect.fn(function*({ text, project, role, file, json }) {
     const body = yield* resolveText("note", text, file)
+    const remote = yield* remoteMode()
+    if (Option.isSome(remote)) {
+      // The gateway aims a note with no role at the bot's own role, and says where it went.
+      const went = yield* callGateway(remote.value, "remember", {
+        text: body,
+        ...(Option.isSome(role) ? { role: role.value } : {}),
+        ...(Option.isSome(project) ? { project: project.value } : {}),
+      })
+      if (json) return yield* printJson({ scope: went.project, role: went.role })
+      return yield* Console.log(`remembered in ${went.project} for ${went.role}`)
+    }
     const scope = yield* asCaller(() =>
       Effect.gen(function*() {
         const scope = yield* scopeOf(project)
@@ -157,12 +169,15 @@ export const contextShow = Command.make(
   "show",
   { project: projectFlag, json },
   Effect.fn(function*({ project, json }) {
-    const entries = yield* asCaller(() =>
-      scopeOf(project).pipe(
-        Effect.flatMap((scope) => Entries.use((e) => e.show(scope))),
-        Effect.mapError(refused),
+    const remote = yield* remoteMode()
+    const entries: ReadonlyArray<ScopedEntry> = Option.isSome(remote)
+      ? yield* callGateway(remote.value, "context", Option.isSome(project) ? { project: project.value } : {})
+      : yield* asCaller(() =>
+        scopeOf(project).pipe(
+          Effect.flatMap((scope) => Entries.use((e) => e.show(scope))),
+          Effect.mapError(refused),
+        )
       )
-    )
     if (json) return yield* printJson(entries)
     if (entries.length === 0) return yield* Console.log("no context here yet")
     for (const e of entries) yield* Console.log(entryLine(e))

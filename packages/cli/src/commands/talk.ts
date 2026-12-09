@@ -13,9 +13,10 @@ import {
   type TaskRef,
 } from "@agent-board/protocol"
 import { Refused, refused } from "../errors.ts"
-import { file, json, printJson, resolveText, textArg } from "../io.ts"
+import { file, json, printJson, resolveText, taskJson, taskLine, textArg } from "../io.ts"
 import { asCaller } from "../who.ts"
 import { logAnswer, newResponseId } from "../answers.ts"
+import { callGateway, remoteMode, remoteOr, remoteTask } from "../remote.ts"
 
 const taskId = (name: string, description: string) =>
   Argument.String(name).pipe(Argument.withDescription(description), Argument.withSchema(TaskId))
@@ -30,6 +31,17 @@ const task = Flag.String("task").pipe(
 /** Run a Talk call as the caller, on `on` when given; a protocol refusal becomes a printed reason. */
 const talk = <A>(f: (talk: Talk["Service"]) => Effect.Effect<A, ProtocolError>, on: Option.Option<TaskId> = Option.none()) =>
   asCaller(() => Talk.use(f).pipe(Effect.mapError(refused)), { task: on })
+
+/**
+ * A verb on the caller's task: through the gateway in remote mode (the task from --task or
+ * AGENT_BOARD_TASK, held with claim), else as the caller on the board.
+ */
+const onTask = <A>(
+  verb: string,
+  on: Option.Option<TaskId>,
+  remote: (r: import("../remote.ts").RemoteConfig, task: TaskId) => Effect.Effect<A, Refused>,
+  local: (t: Talk["Service"]) => Effect.Effect<A, ProtocolError>,
+) => remoteOr((r) => remoteTask(verb, on).pipe(Effect.flatMap((id) => remote(r, id))), talk(local, on))
 
 const printRef = (verb: string, ref: TaskRef, asJson: boolean) =>
   asJson ? printJson({ id: ref.id, channel: ref.channel }) : Console.log(`${verb} #${ref.id} in ${ref.channel}`)
@@ -66,13 +78,16 @@ export const assign = Command.make(
   },
   Effect.fn(function*({ role, brief, after, project, task, file, json }) {
     const body = yield* resolveText("brief", brief, file)
-    const ref = yield* talk((t) =>
-      t.assign({
-        to: role,
-        brief: body,
-        ...(after.length > 0 ? { after } : {}),
-        ...(Option.isSome(project) ? { project: project.value } : {}),
-      }), task)
+    const extra = {
+      ...(after.length > 0 ? { after } : {}),
+      ...(Option.isSome(project) ? { project: project.value } : {}),
+    }
+    const ref = yield* onTask(
+      "assign",
+      task,
+      (r, id) => callGateway(r, "assign", { task: id, to: role, brief: body, ...extra }),
+      (t) => t.assign({ to: role, brief: body, ...extra }),
+    )
     yield* printRef(`assign ${role}`, ref, json)
   }),
 ).pipe(Command.withDescription("Orchestrator or lead: give a task to the role below you, from your current task"))
@@ -81,7 +96,7 @@ export const wait = Command.make(
   "wait",
   { task, json },
   Effect.fn(function*({ task, json }) {
-    yield* talk((t) => t.wait(), task)
+    yield* onTask("wait", task, (r, id) => callGateway(r, "wait", { task: id }), (t) => t.wait().pipe(Effect.as({ ok: true as const })))
     yield* printDone("waiting: your task is parked until the tasks you assigned complete; stop work on it now", json)
   }),
 ).pipe(Command.withDescription("Orchestrator or lead: park your task until what you assigned completes"))
@@ -100,7 +115,12 @@ export const ask = Command.make(
   },
   Effect.fn(function*({ question, ownerCall, task, file, json }) {
     const body = yield* resolveText("question", question, file)
-    const ref = yield* talk((t) => t.ask(body, ownerCall ? { ownerCall } : {}), task)
+    const ref = yield* onTask(
+      "ask",
+      task,
+      (r, id) => callGateway(r, "ask", { task: id, question: body, ...(ownerCall ? { ownerCall } : {}) }),
+      (t) => t.ask(body, ownerCall ? { ownerCall } : {}),
+    )
     if (json) yield* printJson({ id: ref.id, channel: ref.channel })
     else yield* Console.log(`ask #${ref.id} in ${ref.channel}: your task waits for the answer; stop work on it now`)
   }),
@@ -120,7 +140,14 @@ export const answer = Command.make(
   },
   Effect.fn(function*({ id, text, response, file, json }) {
     const body = yield* resolveText("answer", text, file)
-    yield* asCaller((who) =>
+    const owner = Option.getOrUndefined(response)
+    const printAgent = json
+      ? printJson({ ok: true, task: id, ...(owner === undefined ? {} : { response: owner }) })
+      : Console.log(`answered #${id}${owner === undefined ? "" : ` (owner's reply ${owner})`}`)
+    // A bot is never the owner: its answer passes on the owner's reply, as an agent's does.
+    yield* remoteOr(
+      (r) => callGateway(r, "answer", { ask: id, text: body, ...(owner === undefined ? {} : { response: owner }) }).pipe(Effect.andThen(printAgent)),
+      asCaller((who) =>
       who.caller.role === "owner"
         ? Effect.gen(function*() {
           const rid = Option.getOrElse(response, newResponseId)
@@ -133,12 +160,8 @@ export const answer = Command.make(
           yield* json ? printJson({ ok: true, task: id, response: rid }) : Console.log(`answered #${id} (response ${rid})`)
         })
         // An agent's --response names the owner's reply it passes on (an owner-call ask needs one); no log.
-        : Effect.gen(function*() {
-          const owner = Option.getOrUndefined(response)
-          yield* Talk.use((t) => t.answer(id, body, owner)).pipe(Effect.mapError(refused))
-          const via = owner === undefined ? "" : ` (owner's reply ${owner})`
-          yield* json ? printJson({ ok: true, task: id, ...(owner === undefined ? {} : { response: owner }) }) : Console.log(`answered #${id}${via}`)
-        })
+        : Talk.use((t) => t.answer(id, body, owner)).pipe(Effect.mapError(refused), Effect.andThen(printAgent))
+      ),
     )
   }),
 ).pipe(Command.withDescription("Answer a question addressed to your role; the asker's task is ready again. Owner: a reply in your thread in main; give the waiting task's id (from inbox) to answer that question when several wait in one thread. Every owner answer gets a response id (--response to give one), logged in ~/.local/state/agent-board/answers.jsonl. An agent answering an owner-call ask gives --response: the message id of the owner's reply in main"))
@@ -163,7 +186,7 @@ export const done = Command.make(
   { result: textArg("result", "The result: what you did and how to check it"), task, file, json },
   Effect.fn(function*({ result, task, file, json }) {
     const body = yield* resolveText("result", result, file)
-    yield* talk((t) => t.done(body), task)
+    yield* onTask("done", task, (r, id) => callGateway(r, "done", { task: id, result: body }), (t) => t.done(body).pipe(Effect.as({ ok: true as const })))
     yield* printDone("done: your task is closed; stop work on it now", json)
   }),
 ).pipe(Command.withDescription("Close your current task with its result"))
@@ -173,7 +196,7 @@ export const fail = Command.make(
   { reason: textArg("reason", "Why the task cannot be done"), task, file, json },
   Effect.fn(function*({ reason, task, file, json }) {
     const body = yield* resolveText("reason", reason, file)
-    yield* talk((t) => t.fail(body), task)
+    yield* onTask("fail", task, (r, id) => callGateway(r, "fail", { task: id, reason: body }), (t) => t.fail(body).pipe(Effect.as({ ok: true as const })))
     yield* printDone("failed: your task is closed and your parent hears of it; stop work on it now", json)
   }),
 ).pipe(Command.withDescription("Close your current task as failed, with the reason"))
@@ -183,7 +206,7 @@ export const cancel = Command.make(
   { id: taskId("id", "A task you assigned"), reason: textArg("reason", "Why it is no longer needed"), file, json },
   Effect.fn(function*({ id, reason, file, json }) {
     const body = yield* resolveText("reason", reason, file)
-    yield* talk((t) => t.cancel(id, body))
+    yield* remoteOr((r) => callGateway(r, "cancel", { task: id, reason: body }), talk((t) => t.cancel(id, body)))
     yield* printDone(`canceled #${id}`, json)
   }),
 ).pipe(Command.withDescription("Orchestrator or lead: cancel a task you assigned"))
@@ -212,4 +235,41 @@ export const triage = Command.make(
   }),
 ).pipe(Command.withDescription("Orchestrator: record what the owner wants from a request; you assign from it only when it is work or change, in the projects it names"))
 
-export const talkCommands = [request, assign, wait, ask, answer, relay, done, fail, cancel, triage] as const
+/** Remote mode only: on a machine with the board, the runner claims and renews for its sessions. */
+const remoteOnly = (verb: string) =>
+  Effect.gen(function*() {
+    const remote = yield* remoteMode()
+    if (Option.isNone(remote)) {
+      return yield* new Refused({
+        reason: "RemoteOnly",
+        message: `${verb} is for a cloud bot in remote mode (AGENT_BOARD_URL, or [remote] in config.toml); on this machine the runner ${verb}s tasks for its sessions`,
+      })
+    }
+    return remote.value
+  })
+
+export const claim = Command.make(
+  "claim",
+  { json },
+  Effect.fn(function*({ json }) {
+    const remote = yield* remoteOnly("claim")
+    const { task } = yield* callGateway(remote, "claim", {})
+    if (json) return yield* printJson({ task: task === null ? null : taskJson(task) })
+    if (task === null) return yield* Console.log("nothing is ready for you")
+    yield* Console.log(`claimed ${taskLine(task)}`)
+    yield* Console.log(`read it with agent-board thread ${task.id}; renew it while you work (agent-board renew --task ${task.id}); end it with done, fail or ask --task ${task.id}`)
+  }),
+).pipe(Command.withDescription("Remote mode: take the oldest ready task for your role in your project, held for your token; the board picks it"))
+
+export const renew = Command.make(
+  "renew",
+  { task, json },
+  Effect.fn(function*({ task, json }) {
+    const remote = yield* remoteOnly("renew")
+    const id = yield* remoteTask("renew", task)
+    yield* callGateway(remote, "renew", { task: id })
+    yield* printDone(`renewed #${id}: you still hold it`, json)
+  }),
+).pipe(Command.withDescription("Remote mode: keep holding a task you claimed; its claim lapses unless renewed"))
+
+export const talkCommands = [request, assign, wait, ask, answer, relay, done, fail, cancel, triage, claim, renew] as const

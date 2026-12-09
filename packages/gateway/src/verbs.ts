@@ -1,8 +1,9 @@
 /**
  * The gateway's verbs, each described once: its name, what it does, its input and output schemas,
  * whether it posts (a tighter rate limit), and its handler. The HTTP API (`POST /v1/<name>`, api.ts)
- * is generated from this table, and PR 3's MCP server turns the same table into an McpServer
- * Toolkit, so a verb changes in one place.
+ * is generated from this table, and so are the MCP tools at `/mcp` (mcp.ts), so a verb changes in
+ * one place. The descriptions are what a bot reads to use a verb: they say when to call it and what
+ * comes next.
  *
  * A bot never names its role, project or machine: they come from its token (`Session.bot`). It names
  * only the task it acts on, and every call is checked twice: here, that the task is in the token's
@@ -22,12 +23,16 @@ import {
   heldBy,
   holderOf,
   mainChannel,
+  Note,
   parentOf,
   projectChannel,
   type Read,
   Read as ReadService,
   recordHolder,
+  RoleDescription,
   Role,
+  Scope,
+  Setting,
   type Talk,
   Talk as TalkService,
   Task,
@@ -96,7 +101,7 @@ const ok = { ok: true } as const
 /** One verb, described once. */
 export interface VerbSpec<Name extends string, P extends Schema.Top, S extends Schema.Top> {
   readonly name: Name
-  /** One line for API docs and the MCP tool description. */
+  /** For API docs and the MCP tool description: what it does, when a bot calls it, what comes next. */
   readonly description: string
   /** Its input: a struct of capped fields. */
   readonly payload: P
@@ -184,7 +189,7 @@ const flatten = (trees: ReadonlyArray<TaskTree>): ReadonlyArray<Task> =>
 
 const inbox = verb({
   name: "inbox",
-  description: "The open tasks addressed to this token's role in its project, oldest first.",
+  description: "The open tasks addressed to this token's role in its project, oldest first. Start here: it only reads. To work on one, call claim.",
   payload: Schema.Struct({}),
   success: Schema.Array(Task),
   posting: false,
@@ -198,7 +203,7 @@ const inbox = verb({
 
 const thread = verb({
   name: "thread",
-  description: "One task in this token's project and its thread, oldest first.",
+  description: "One task in this token's project and its thread, oldest first: its brief, then what was said since. Read a task you claimed before working on it.",
   payload: Schema.Struct({ task: TaskIdIn }),
   success: Thread,
   posting: false,
@@ -221,7 +226,7 @@ const tree = verb({
 const claim = verb({
   name: "claim",
   description:
-    "Take the oldest ready task addressed to this token's role in its project, held for this token; none when nothing is ready. Renew it while working; it lapses otherwise.",
+    "Take the oldest ready task addressed to this token's role in its project, held for this token; task is null when nothing is ready. The board picks the task, as its runner does for a local session: you don't choose one. Then read it with thread, do the work, renew while working (the claim lapses otherwise), and end it with exactly one of done, fail or ask.",
   payload: Schema.Struct({}),
   success: Schema.Struct({ task: Schema.NullOr(Task) }),
   posting: false,
@@ -257,7 +262,7 @@ const renew = verb({
 
 const done = verb({
   name: "done",
-  description: "Close a task this token holds with its result: what was done, where, how to check it.",
+  description: "Close a task this token holds (claimed with claim) with its result: what was done, where (branch, pull request), how to check it. Ends the task; call claim for the next.",
   payload: Schema.Struct({ task: TaskIdIn, result: Text }),
   success: Ok,
   posting: true,
@@ -266,7 +271,7 @@ const done = verb({
 
 const fail = verb({
   name: "fail",
-  description: "Close a task this token holds as failed, with the reason and what would unblock it; the role above hears of it.",
+  description: "Close a task this token holds as failed, with the reason and what would unblock it; the role above hears of it. Use it when the task can't be done, not for a question: that is ask.",
   payload: Schema.Struct({ task: TaskIdIn, reason: Text }),
   success: Ok,
   posting: true,
@@ -276,7 +281,7 @@ const fail = verb({
 const ask = verb({
   name: "ask",
   description:
-    "Ask the role above about a task this token holds; the task waits (and its claim ends) until answered, then claim it again. ownerCall: only the owner can decide it (a lead's question).",
+    "Ask the role above about a task this token holds, with your recommendation, rather than guess; the task waits (and its claim ends) until answered, then claim gives it back with the answer in its thread. ownerCall: only the owner can decide it (a lead's question).",
   payload: Schema.Struct({ task: TaskIdIn, question: Text, ownerCall: Schema.optionalKey(Schema.Boolean) }),
   success: TaskRef,
   posting: true,
@@ -359,11 +364,11 @@ export const isAbove = (role: Role, of: Role): boolean => {
 const remember = verb({
   name: "remember",
   description:
-    "A note for later sessions in this token's project, aimed at one role: this token's own role unless `role` names one below it, never a role above.",
-  payload: Schema.Struct({ text: Text, role: Schema.optionalKey(Role) }),
-  success: Ok,
+    "A note for later sessions in this token's project, aimed at one role: this token's own role unless `role` names one below it, never a role above. Answers where it went: the project and the role.",
+  payload: Schema.Struct({ text: Text, role: Schema.optionalKey(Role), project: Schema.optionalKey(ProjectIn) }),
+  success: Schema.Struct({ ok: Schema.Literal(true), project: Schema.String, role: Role }),
   posting: true,
-  handler: ({ text, role }) =>
+  handler: ({ text, role, project: named }) =>
     Effect.gen(function*() {
       const { bot } = yield* Session
       const project = bot.caller.project
@@ -371,12 +376,35 @@ const remember = verb({
       if (Option.isNone(project)) {
         return yield* refuse("OutOfScope", "remember: a bot's notes are for its own project; this token has none, and org-wide notes are the owner's")
       }
+      yield* projectFor(named, "remember")
       if (role !== undefined && isAbove(role, bot.caller.role)) {
         return yield* refuse("NotAllowed", `remember: a ${bot.caller.role}'s note can't be aimed at the ${role}, a role above it`)
       }
       // No role: the bot's own, never "every role", which would reach the lead and the orchestrator too.
-      yield* asBot(Entries.use((e) => e.remember({ project: project.value }, text, role ?? bot.caller.role)))
-      return ok
+      const aimed = role ?? bot.caller.role
+      yield* asBot(Entries.use((e) => e.remember({ project: project.value }, text, aimed)))
+      return { ok: true as const, project: project.value, role: aimed }
+    }),
+})
+
+/** One context entry and the scope it came from, as `context show --json` prints it. */
+export const ContextEntry = Schema.Union([
+  Schema.Struct({ ...Setting.fields, from: Scope }),
+  Schema.Struct({ ...Note.fields, from: Scope }),
+  Schema.Struct({ ...RoleDescription.fields, from: Scope }),
+])
+
+const context = verb({
+  name: "context",
+  description:
+    "The settings and notes in this token's project's context, as later sessions there get them. Only reads; add a note with remember.",
+  payload: Schema.Struct({ project: Schema.optionalKey(ProjectIn) }),
+  success: Schema.Array(ContextEntry),
+  posting: false,
+  handler: ({ project }) =>
+    Effect.gen(function*() {
+      const p = yield* projectFor(project, "context")
+      return yield* asBot(Entries.use((e) => e.show({ project: p })))
     }),
 })
 
@@ -399,6 +427,7 @@ export const verbs = {
   answer,
   cancel,
   remember,
+  context,
 } as const
 
 export type Verbs = typeof verbs
