@@ -4,7 +4,8 @@
   Nightly `agent-board board backup` at 03:30: pg_dump -Fc of the [board] database into
   ~/.local/state/agent-board/backups, keeping the newest 14. Install: see README.md beside this file.
   It runs through a login zsh so the [board] databaseUrl's "$NAME" and pg_dump's PATH are set as in
-  a terminal. HOME_DIR is replaced with your home folder on install.
+  a terminal; agent-board itself is named by its path, since a login zsh has no ~/.local/bin on its
+  PATH (exit 127). HOME_DIR is replaced with your home folder on install.
 -->
 <plist version="1.0">
 <dict>
@@ -14,7 +15,7 @@
   <array>
     <string>/bin/zsh</string>
     <string>-lc</string>
-    <string>agent-board board backup</string>
+    <string>HOME_DIR/.local/bin/agent-board board backup</string>
   </array>
   <key>StartCalendarInterval</key>
   <dict>
