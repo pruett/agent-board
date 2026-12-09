@@ -5,8 +5,8 @@
  * private board with the gateway's own board token. One JSON log line per call: time, token id (never
  * the token), role, verb, task, status, ms, and the error's tag; never what the bot sent.
  *
- * Only `/v1/<verb>` and `/healthz` are served: nothing passes through to the board, so its routes
- * and inspector stay private.
+ * Only `/v1/<verb>`, `/mcp` (the same verbs as MCP tools, mcp.ts) and `/healthz` are served: nothing
+ * passes through to the board, so its routes and inspector stay private.
  */
 import { Duration, Effect, Layer, Option, Redacted } from "effect"
 import { FetchHttpClient, HttpClient, HttpRouter, HttpServer, HttpServerRequest } from "effect/http"
@@ -25,7 +25,8 @@ import {
 import { BotTokenStore, isServedRole, type ResolvedBot, resolve, unservedReason } from "@agent-board/bot-tokens"
 import { BotAuth, GatewayApi } from "./api.ts"
 import { Conflict, RateLimited, Refused, Unauthorized, Unavailable, type VerbError } from "./errors.ts"
-import { type Protocol, scopeWords, Session, verbList } from "./verbs.ts"
+import { type McpDeps, mcpPath, type McpRecord, mcpRoutes } from "./mcp.ts"
+import { type Protocol, scopeWords, Session, verbList, type VerbName, verbs } from "./verbs.ts"
 
 /**
  * Calls a token may make: a bucket of `burst` refilled at `perMinute`; posting verbs also draw on a
@@ -95,7 +96,7 @@ export interface GatewayOptions {
 }
 
 /** What one call's log line says, filled in as the call goes. */
-type CallRecord = { token?: string; role?: string; task?: string }
+type CallRecord = McpRecord
 
 /** Each request's record, by the web Request it came as. */
 const records = new WeakMap<object, CallRecord>()
@@ -158,98 +159,126 @@ const protocolFor = (options: GatewayOptions, bot: ResolvedBot, task: TaskId | u
     Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
   ) as Layer.Layer<Protocol>
 
+/** Signs a bearer token in: the Session for the call, or Unauthorized; the token id goes in the call's record. */
+const signInWith = (options: GatewayOptions, store: BotTokenStore["Service"], client: HttpClient.HttpClient): McpDeps["signIn"] =>
+  (credential, record) =>
+    Effect.gen(function*() {
+      const bot = yield* resolve(credential).pipe(
+        Effect.provideService(BotTokenStore, store),
+        Effect.catchTags({
+          BotTokenRefused: (e) => {
+            if (e.tokenId !== undefined) record.token = e.tokenId
+            return Effect.fail(new Unauthorized({ message: e.message }))
+          },
+          BotTokenStoreError: (e) => Effect.die(e),
+        }),
+      )
+      record.token = bot.tokenId
+      record.role = bot.caller.role
+      return Session.of({
+        bot,
+        as: (effect, task) =>
+          effect.pipe(
+            Effect.provide(protocolFor(options, bot, task, client)),
+            Effect.mapError((e) => toVerbError(e as { readonly _tag: string }, bot)),
+          ),
+        note: (task) => Effect.sync(() => void (record.task = task)),
+      })
+    })
+
 /** Bot-token auth: the Session for the call, or 401. */
 const BotAuthLive = (options: GatewayOptions) =>
   Layer.effect(
     BotAuth,
     Effect.gen(function*() {
-      const store = yield* BotTokenStore
-      const client = yield* HttpClient.HttpClient
+      const signIn = signInWith(options, yield* BotTokenStore, yield* HttpClient.HttpClient)
       return BotAuth.of({
         bearer: (httpEffect, { credential }) =>
           Effect.gen(function*() {
-            const record = recordOf(yield* HttpServerRequest.HttpServerRequest)
-            const bot = yield* resolve(credential).pipe(
-              Effect.provideService(BotTokenStore, store),
-              Effect.catchTags({
-                BotTokenRefused: (e) => {
-                  if (e.tokenId !== undefined) record.token = e.tokenId
-                  return Effect.fail(new Unauthorized({ message: e.message }))
-                },
-                BotTokenStoreError: (e) => Effect.die(e),
-              }),
-            )
-            record.token = bot.tokenId
-            record.role = bot.caller.role
-            const session = Session.of({
-              bot,
-              as: (effect, task) =>
-                effect.pipe(
-                  Effect.provide(protocolFor(options, bot, task, client)),
-                  Effect.mapError((e) => toVerbError(e as { readonly _tag: string }, bot)),
-                ),
-              note: (task) => Effect.sync(() => void (record.task = task)),
-            })
+            const session = yield* signIn(credential, recordOf(yield* HttpServerRequest.HttpServerRequest))
             return yield* Effect.provideService(httpEffect, Session, session)
           }),
       })
     }),
   )
 
-/** The verbs' handlers: charge the token's buckets, then run the verb from the table. */
+/**
+ * Runs one verb for both front ends (HTTP and MCP): refuse a role the gateway doesn't serve, charge
+ * the token's buckets, then run the verb from the table.
+ */
+const verbRunner = (options: GatewayOptions) =>
+  Effect.gen(function*() {
+    const limiter = yield* RateLimiter.RateLimiter
+    const limits = { ...defaultLimits, ...options.limits }
+    const charge = (key: string, limit: number, window: Duration.Duration) =>
+      limiter.consume({ algorithm: "token-bucket", onExceeded: "fail", key, limit, window }).pipe(
+        Effect.catchTag("RateLimiterError", (e) =>
+          e.reason._tag === "RateLimitExceeded"
+            ? Effect.fail(
+              new RateLimited({
+                retryAfterSeconds: Math.max(1, Math.ceil(Duration.toMillis(e.reason.retryAfter) / 1000)),
+                message: `too many calls from this token; try again in ${Math.max(1, Math.ceil(Duration.toMillis(e.reason.retryAfter) / 1000))}s`,
+              }),
+            )
+            : Effect.die(e)),
+      )
+    // A bucket of `burst` calls refills at `perMinute`: one call every 60/perMinute s.
+    const window = Duration.millis(Math.round((limits.burst * 60_000) / limits.perMinute))
+    const run: McpDeps["runVerb"] = (name, input) =>
+      Effect.gen(function*() {
+        const v = verbs[name]
+        const { bot } = yield* Session
+        // Main stays local: a token for a role above the lead (an older orchestrator record) is never served.
+        if (!isServedRole(bot.caller.role)) {
+          return yield* new Refused({
+            reason: "NotAllowed",
+            message: `${unservedReason(bot.caller.role) ?? `the gateway doesn't serve the ${bot.caller.role}`}; revoke ${bot.tokenId}`,
+          })
+        }
+        yield* charge(`calls:${bot.tokenId}`, limits.burst, window)
+        if (v.posting) yield* charge(`posts:${bot.tokenId}`, limits.postingPerMinute, Duration.minutes(1))
+        return yield* (v.handler as (input: unknown) => Effect.Effect<unknown, VerbError, Session>)(input)
+      })
+    return run
+  })
+
+/** The verbs' HTTP handlers, one per table entry. */
 const VerbsLive = (options: GatewayOptions) =>
   HttpApiBuilder.group(
     GatewayApi,
     "verbs",
     Effect.fn(function*(handlers) {
-      const limiter = yield* RateLimiter.RateLimiter
-      const limits = { ...defaultLimits, ...options.limits }
-      const charge = (key: string, limit: number, window: Duration.Duration) =>
-        limiter.consume({ algorithm: "token-bucket", onExceeded: "fail", key, limit, window }).pipe(
-          Effect.catchTag("RateLimiterError", (e) =>
-            e.reason._tag === "RateLimitExceeded"
-              ? Effect.fail(
-                new RateLimited({
-                  retryAfterSeconds: Math.max(1, Math.ceil(Duration.toMillis(e.reason.retryAfter) / 1000)),
-                  message: `too many calls from this token; try again in ${Math.max(1, Math.ceil(Duration.toMillis(e.reason.retryAfter) / 1000))}s`,
-                }),
-              )
-              : Effect.die(e)),
-        )
-      // A bucket of `burst` calls refills at `perMinute`: one call every 60/perMinute s.
-      const window = Duration.millis(Math.round((limits.burst * 60_000) / limits.perMinute))
+      const run = yield* verbRunner(options)
       // The table holds each verb's types; the group's handlers are made from it, one per verb.
       const all = Object.fromEntries(verbList.map((v) => [
         v.name,
-        ({ payload }: { readonly payload: unknown }) =>
-          Effect.gen(function*() {
-            const { bot } = yield* Session
-            // Main stays local: a token for a role above the lead (an older orchestrator record) is never served.
-            if (!isServedRole(bot.caller.role)) {
-              return yield* new Refused({
-                reason: "NotAllowed",
-                message: `${unservedReason(bot.caller.role) ?? `the gateway doesn't serve the ${bot.caller.role}`}; revoke ${bot.tokenId}`,
-              })
-            }
-            yield* charge(`calls:${bot.tokenId}`, limits.burst, window)
-            if (v.posting) yield* charge(`posts:${bot.tokenId}`, limits.postingPerMinute, Duration.minutes(1))
-            return yield* (v.handler as (input: unknown) => Effect.Effect<unknown, VerbError, Session>)(payload)
-          }),
+        ({ payload }: { readonly payload: unknown }) => run(v.name as VerbName, payload),
       ]))
       return handlers.handleAll(all as Parameters<typeof handlers.handleAll>[0])
     }),
   )
 
+/** The MCP endpoint, over the same sign-in and verb runner. */
+const McpLive = (options: GatewayOptions) =>
+  Layer.unwrap(Effect.gen(function*() {
+    const signIn = signInWith(options, yield* BotTokenStore, yield* HttpClient.HttpClient)
+    const runVerb = yield* verbRunner(options)
+    return mcpRoutes({ signIn, runVerb, recordOf })
+  }))
+
 const HealthLive = HttpApiBuilder.group(GatewayApi, "health", (handlers) => handlers.handle("healthz", () => Effect.succeed({ ok: true as const })))
 
 /**
- * The gateway's routes on an HttpRouter: the API and its handlers. Needs the bot token store, an
+ * The gateway's routes on an HttpRouter: the API and its handlers, and the MCP endpoint. Needs the bot token store, an
  * HttpClient to reach the board, and a RateLimiter.
  */
 export const gatewayRoutes = (options: GatewayOptions) =>
-  HttpApiBuilder.layer(GatewayApi).pipe(
-    Layer.provide([VerbsLive(options), HealthLive]),
-    Layer.provideMerge(BotAuthLive(options)),
+  Layer.mergeAll(
+    HttpApiBuilder.layer(GatewayApi).pipe(
+      Layer.provide([VerbsLive(options), HealthLive]),
+      Layer.provideMerge(BotAuthLive(options)),
+    ),
+    McpLive(options),
   )
 
 /** A gateway as a fetch handler, with its log line per call. */
@@ -259,9 +288,10 @@ export interface Gateway {
   readonly dispose: () => Promise<void>
 }
 
-/** What the bot sent says nothing in the log: only the verb from its path. */
-const verbOf = (url: string): string => {
+/** What the bot sent says nothing in the log: only the verb from its path (or, over MCP, the tool it called). */
+const verbOf = (url: string, record: CallRecord): string => {
   const path = new URL(url).pathname
+  if (path === mcpPath) return record.verb ?? "mcp"
   return path.startsWith("/v1/") ? path.slice(4) : path
 }
 
@@ -329,7 +359,8 @@ export const makeGateway = <E>(
     const record: CallRecord = {}
     let response: Response
     const address = clientAddress(incoming, peer)
-    const verbCall = new URL(incoming.url).pathname.startsWith("/v1/")
+    const path = new URL(incoming.url).pathname
+    const verbCall = path.startsWith("/v1/") || path === mcpPath
     const wait = verbCall ? failedAuth.wait(address) : undefined
     const body = wait === undefined ? await readCapped(incoming) : undefined
     if (wait !== undefined) {
@@ -349,7 +380,7 @@ export const makeGateway = <E>(
       }
     }
     if (verbCall && response.status === 401) failedAuth.spend(address)
-    const tag = await errorTag(response)
+    const tag = (await errorTag(response)) ?? record.error
     if (response.status === 429) {
       const body = (await response.clone().json().catch(() => ({}))) as { retryAfterSeconds?: unknown }
       if (typeof body.retryAfterSeconds === "number") {
@@ -362,7 +393,8 @@ export const makeGateway = <E>(
       time: now().toISOString(),
       token: record.token ?? null,
       role: record.role ?? null,
-      verb: verbOf(incoming.url),
+      verb: verbOf(incoming.url, record),
+      ...(record.via === undefined ? {} : { via: record.via }),
       task: record.task ?? null,
       status: response.status,
       ms: Math.round(performance.now() - started),

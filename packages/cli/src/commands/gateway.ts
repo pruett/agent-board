@@ -48,13 +48,13 @@ export const serve = Command.make(
         layerPostgresUrl(board.value.databaseUrl),
       )
       const server = yield* serveGateway(gw, { hostname: config.hostname, port })
-      yield* Console.log(`gateway: http://${server.hostname}:${server.port} (POST /v1/<verb>, GET /healthz) → ${config.boardUrl}`)
+      yield* Console.log(`gateway: http://${server.hostname}:${server.port} (POST /v1/<verb>, MCP at /mcp, GET /healthz) → ${config.boardUrl}`)
       yield* Console.log(`gateway: ${config.limits.perMinute}/min per token, burst ${config.limits.burst}, posting ${config.limits.postingPerMinute}/min`)
       yield* Effect.never
     }))
   }),
 ).pipe(Command.withDescription(
-  "Serve the gateway for cloud bots on this machine until stopped: POST /v1/<verb> with a bot token, one JSON log line per call; settings in config.toml [gateway] (port, hostname, boardUrl, boardToken, ratePerMinute, rateBurst, postingPerMinute)",
+  "Serve the gateway for cloud bots on this machine until stopped: POST /v1/<verb>, or the same verbs as MCP tools at /mcp, with a bot token, one JSON log line per call; settings in config.toml [gateway] (port, hostname, boardUrl, boardToken, ratePerMinute, rateBurst, postingPerMinute)",
 ))
 
 export const gatewayCommand = Command.make("gateway").pipe(
