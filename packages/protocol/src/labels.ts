@@ -65,4 +65,10 @@ export const label = {
   restarts: "ab.restarts",
   /** Task root: the start (`ab.session.at`) of the session last counted in `ab.restarts`, so a retried restart counts once. */
   restartedSession: "ab.restarts.session",
+  /**
+   * Task root: who holds its claim when no runner does (a bot through the gateway), as `<holder> <lease>`:
+   * the holder's id (a bot token's id) and the claim (`<epoch>.<nonce>`) it took. Current only while
+   * the lease matches `ab.claim`.
+   */
+  holder: "ab.holder",
 } as const
