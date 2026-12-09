@@ -107,25 +107,36 @@ interpreted as markup or commands by the gateway.
 **Log.** One JSON line per call on stdout:
 `{"time","token":"bt_…","role","verb","task","status","ms","error"?}`. Never the token, never what the
 bot sent. An MCP call's line adds `"via":"mcp"`; its `verb` is the tool called (or `mcp:initialize`,
-`mcp:tools/list`, …), and `error` is the tool error's tag although its HTTP status is 200.
+`mcp:tools/list`, …), and `error` is the tool error's tag although its HTTP status is 200. A defect
+(a bug, not a refusal) adds `"incident":"inc_…"`, and a second line with the same `incident` holds the
+detail (`defect`), with the board token and any bearer token scrubbed and none of the bot's input.
 
 ## MCP
 
-`/mcp` is a streamable-HTTP MCP endpoint (the official TypeScript SDK, `@modelcontextprotocol/sdk`,
-pinned at 1.32.2). Its tools are the verbs above: same names, descriptions, input schemas (as JSON
-Schema), handlers, token sign-in, scope checks and rate limits (one bucket per token, shared with
-`/v1/*`). The server's instructions and the tool descriptions tell a bot the order: `inbox` →
-`claim` (the board picks the task, as its runner does for a local session) → `thread`, work,
-`renew` → exactly one of `done`, `fail` or `ask`.
+`/mcp` is a streamable-HTTP MCP endpoint served by Effect's `McpServer` (`effect/ai`, in the pinned
+effect 4.1.5; `McpServer.layerHttp` on the gateway's one HttpRouter). Its tools are a `Toolkit` built
+from the verbs above: same names, descriptions, input schemas, handlers (the same verb runner as
+`/v1/*`), token sign-in, scope checks and rate limits (one bucket per token, shared with `/v1/*`). The
+server's instructions and the tool descriptions tell a bot the order: `inbox` → `claim` (the board
+picks the task, as its runner does for a local session) → `thread`, work, `renew` → exactly one of
+`done`, `fail` or `ask`.
 
-- **Sign-in:** `Authorization: Bearer <bot token>` on every request; 401 with `WWW-Authenticate`
-  otherwise. No OAuth.
-- **Stateless:** each `POST /mcp` is answered as JSON by a fresh server; there is no MCP session id
-  and no server-to-client stream, so `GET` and `DELETE /mcp` answer 405 (the spec's answer for a
-  server without one).
-- **Results:** a tool's answer is one text item holding the verb's JSON output. A refused call is a
-  tool error (`isError`) holding the same JSON as the HTTP API's error body (`_tag`, `reason`,
-  `message`, `retryAfterSeconds`); bad input is `BadInput`, a name that isn't a verb `UnknownTool`.
+- **Revisions:** 2025-06-18, 2025-11-25 (with an `Mcp-Session-Id` session, kept in memory until the
+  gateway restarts) and 2026-07-28 (no session). None of them batches.
+- **Sign-in:** `Authorization: Bearer <bot token>` on every request, checked before McpServer sees it;
+  401 with `WWW-Authenticate` otherwise. An orchestrator or owner token is refused there: 403
+  `Refused`/`NotAllowed`, naming the token id to revoke. No OAuth.
+- **One message per request:** a JSON-RPC batch (an array) is refused with 400 before any verb runs,
+  so each log line is one message, one verb, one task.
+- **Rate limits:** a tool call costs what its verb costs over `/v1`; `initialize` and `tools/list` cost
+  one each from the token's call bucket too (429 with `Retry-After` past it).
+- **POST only:** `GET` and `DELETE /mcp` answer 405; there is no server-to-client stream.
+- **Results:** a tool's answer is the verb's JSON output (`structuredContent`, and as one text item).
+  A refused call is a tool error (`isError`) holding the same JSON as the HTTP API's error body
+  (`_tag`, `reason`, `message`, `retryAfterSeconds`). Input the verb's schema refuses is a tool error
+  saying which field and why (`Invalid parameters for tool …`; logged as `BadInput`); a name that
+  isn't a verb is a JSON-RPC error (logged as `UnknownTool`). A defect is `Unavailable` with only
+  `internal error, logged as inc_…`.
 
 A bot's MCP client config:
 

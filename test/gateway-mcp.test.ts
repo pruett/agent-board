@@ -1,16 +1,16 @@
 /**
- * The gateway's MCP endpoint (`/mcp`, streamable HTTP) with the official MCP SDK's client, against a
- * real VB board in memory: the tools are the verb table's verbs, a bot token signs in as over
+ * The gateway's MCP endpoint (`/mcp`, streamable HTTP, Effect's McpServer) with Effect's MCP client,
+ * against a real VB board in memory: the tools are the verb table's verbs, a bot token signs in as over
  * `/v1/<verb>`, and the same scope checks, rate limits and log lines apply.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { Context, Effect, Layer, Option, Redacted, Schema } from "effect"
-import { Client } from "@modelcontextprotocol/sdk/client/index.js"
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
+import { Context, Effect, Exit, Layer, Option, Redacted, Schema, Scope } from "effect"
+import { McpClient, McpProtocol, type McpSchema } from "effect/ai"
+import { FetchHttpClient, HttpClient } from "effect/http"
 import { hashToken } from "@board/auth-token"
 import { BotTokenStore, hashBotToken, issue } from "@agent-board/bot-tokens"
 import { Claims, type Role, Talk, type TaskId } from "@agent-board/protocol"
-import { type Gateway, GatewayApi, makeGateway, mcpInstructions, mcpTools, verbList, verbs } from "@agent-board/gateway"
+import { type Gateway, GatewayApi, makeGateway, mcpInstructions, McpTools, verbList, verbs } from "@agent-board/gateway"
 import { startBoard, type TestBoard } from "./support/protocol-board.ts"
 
 const P = "alpha"
@@ -35,32 +35,87 @@ const token = async (role: string, project?: string) => {
 
 type Limits = { perMinute?: number; burst?: number; postingPerMinute?: number; failedAuthPerMinute?: number; failedAuthBurst?: number }
 
-const gateway = (limits?: Limits): Gateway =>
+const gateway = (limits?: Limits, board: Layer.Layer<HttpClient.HttpClient> = tb.httpClient): Gateway =>
   makeGateway(
     { board: { url: tb.url, token: Redacted.make(GATEWAY_TOKEN) }, ...(limits ? { limits } : {}), log: (line) => lines.push(line) },
     Layer.succeedContext(store),
-    tb.httpClient,
+    board,
   )
 
-/** An MCP SDK client connected to the gateway's /mcp with this bearer token. */
-const connect = async (gw: Gateway, bearer: string | undefined, peer?: string) => {
-  const client = new Client({ name: "test-bot", version: "0.0.0" })
-  const transport = new StreamableHTTPClientTransport(new URL("http://gateway.test/mcp"), {
-    fetch: (url, init) => gw.fetch(new Request(url, init), peer),
-    ...(bearer ? { requestInit: { headers: { authorization: `Bearer ${bearer}` } } } : {}),
-  })
-  await client.connect(transport)
-  return client
+/** A connected MCP client, with what the tests use. */
+interface Client {
+  readonly instructions: string | undefined
+  readonly listTools: () => Promise<ReadonlyArray<McpSchema.Tool>>
+  readonly callTool: (name: string, args?: Record<string, unknown>) => Promise<McpSchema.CallToolResult>
+  readonly close: () => Promise<void>
+}
+
+/** Effect's MCP client connected to the gateway's /mcp with this bearer token, over this protocol revision. */
+const connect = async (
+  gw: Gateway,
+  bearer: string | undefined,
+  opts: { peer?: string; protocol?: McpProtocol.ProtocolAdapter<McpClient.ProtocolVersion> } = {},
+): Promise<Client> => {
+  const scope = Effect.runSync(Scope.make())
+  const fetch = ((input: RequestInfo | URL, init?: RequestInit) => gw.fetch(new Request(input, init), opts.peer)) as typeof globalThis.fetch
+  const run = <A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient | Scope.Scope>) =>
+    Effect.runPromise(effect.pipe(
+      Scope.provide(scope),
+      Effect.provide(FetchHttpClient.layer),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    ))
+  try {
+    const client = await run(Effect.gen(function*() {
+      const transport = yield* McpClient.http({
+        url: "http://gateway.test/mcp",
+        protocol: opts.protocol ?? McpProtocol.v2025_11_25,
+        ...(bearer ? { headers: { authorization: `Bearer ${bearer}` } } : {}),
+      })
+      return yield* McpClient.make({ name: "test-bot", version: "0.0.0" }).pipe(Effect.provideService(McpClient.Transport, transport))
+    }))
+    return {
+      instructions: client.instructions,
+      listTools: () => Effect.runPromise(client.listTools()),
+      // Called by name, without listing first (tools/list costs one from the token's bucket).
+      callTool: (name, args = {}) =>
+        Effect.runPromise(client.callTool({ tool: { name, inputSchema: { type: "object" } } as unknown as McpSchema.Tool, arguments: args })),
+      close: () => Effect.runPromise(Scope.close(scope, Exit.void)),
+    }
+  } catch (e) {
+    await Effect.runPromise(Scope.close(scope, Exit.void))
+    throw e
+  }
 }
 
 /** Call a tool; its JSON answer, and whether it is an error. */
 const tool = async (client: Client, name: string, args: Record<string, unknown> = {}) => {
-  const result = await client.callTool({ name, arguments: args })
-  const content = result.content as Array<{ type: string; text: string }>
+  const result = await client.callTool(name, args)
+  const content = result.content as ReadonlyArray<{ type: string; text: string }>
   expect(content).toHaveLength(1)
   expect(content[0]!.type).toBe("text")
-  return { isError: result.isError === true, body: JSON.parse(content[0]!.text) }
+  const text = content[0]!.text
+  let body: any
+  try {
+    body = JSON.parse(text)
+  } catch {
+    body = { text }
+  }
+  return { isError: result.isError === true, body }
 }
+
+/** An initialize request, as a client's first message. */
+const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "raw", version: "0" } } }
+
+/** One raw JSON-RPC POST to /mcp. */
+const post = (gw: Gateway, bearer: string, body: unknown, peer?: string) =>
+  gw.fetch(
+    new Request("http://gateway.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${bearer}` },
+      body: JSON.stringify(body),
+    }),
+    peer,
+  )
 
 /** Owner requests; the orchestrator triages it and assigns a lead in `project`. */
 const leadTask = async (text: string, project = P) => {
@@ -88,14 +143,14 @@ describe("gateway MCP: the tools are the verb table", () => {
   test("an MCP client lists one tool per verb: the table's names, descriptions and input schemas, and the HTTP API's endpoints", async () => {
     const gw = gateway()
     const client = await connect(gw, (await token("lead", P)).plaintext)
-    const { tools } = await client.listTools()
+    const tools = await client.listTools()
 
     // The three views of the verbs: the table, the HTTP endpoints, the MCP tools. Any difference fails here.
     const table = Object.keys(verbs)
     const http = Object.keys((GatewayApi.groups as unknown as { verbs: { endpoints: Record<string, { path: string; method: string }> } }).verbs.endpoints)
     expect(tools.map((t) => t.name)).toEqual(table)
     expect(http).toEqual(table)
-    expect(mcpTools.map((t) => t.name)).toEqual(table)
+    expect(Object.keys(McpTools.tools)).toEqual(table)
     expect(table).toEqual(["inbox", "thread", "tree", "claim", "renew", "done", "fail", "ask", "wait", "assign", "answer", "cancel", "remember"])
 
     for (const v of verbList) {
@@ -116,9 +171,9 @@ describe("gateway MCP: the tools are the verb table", () => {
   test("the descriptions tell a bot the order: inbox, claim (the board picks), then exactly one of done, fail or ask", async () => {
     const gw = gateway()
     const client = await connect(gw, (await token("implementer", P)).plaintext)
-    expect(client.getInstructions()).toBe(mcpInstructions)
+    expect(client.instructions).toBe(mcpInstructions)
     expect(mcpInstructions).toMatch(/inbox[\s\S]*claim[\s\S]*renew[\s\S]*done[\s\S]*fail[\s\S]*ask/)
-    const { tools } = await client.listTools()
+    const tools = await client.listTools()
     const text = (name: string) => tools.find((t) => t.name === name)!.description!
     expect(text("inbox")).toContain("call claim")
     expect(text("claim")).toContain("exactly one of done, fail or ask")
@@ -221,7 +276,7 @@ describe("gateway MCP: a bot signs in with its token and stays in its project", 
     await gw.dispose()
   })
 
-  test("an orchestrator token already in the store is refused at every tool: NotAllowed, naming the token id to revoke", async () => {
+  test("an orchestrator token already in the store is refused at sign-in on /mcp: 403 NotAllowed, naming the token id to revoke", async () => {
     const gw = gateway()
     const plaintext = "abt_" + "m".repeat(43)
     await Effect.runPromise(Context.get(store, BotTokenStore).insert({
@@ -235,38 +290,61 @@ describe("gateway MCP: a bot signs in with its token and stays in its project", 
       lastUsed: Option.none(),
       revoked: Option.none(),
     }))
-    const client = await connect(gw, plaintext)
-    for (const [name, args] of [["inbox", {}], ["claim", {}], ["remember", { text: "x" }]] as const) {
-      const r = await tool(client, name, args)
-      expect(r).toMatchObject({ isError: true, body: { _tag: "Refused", reason: "NotAllowed" } })
-      expect(r.body.message).toContain("bt_0000000000bb")
+    await expect(connect(gw, plaintext)).rejects.toThrow()
+    lines = []
+    for (const body of [initialize, { jsonrpc: "2.0", id: 2, method: "tools/list" }]) {
+      const r = await post(gw, plaintext, body)
+      expect(r.status).toBe(403)
+      const refused = await r.json()
+      expect(refused).toMatchObject({ _tag: "Refused", reason: "NotAllowed" })
+      expect(refused.message).toContain("bt_0000000000bb")
+      expect(lastLine()).toMatchObject({ token: "bt_0000000000bb", role: "orchestrator", via: "mcp", status: 403, error: "Refused" })
     }
-    await client.close()
     await gw.dispose()
   })
 })
 
 describe("gateway MCP: the same limits, caps and log as the HTTP API", () => {
   test("MCP and HTTP calls draw on one bucket per token: after the burst a tool call is RateLimited with retryAfterSeconds", async () => {
-    const gw = gateway({ burst: 2, perMinute: 1 })
+    const gw = gateway({ burst: 3, perMinute: 1 })
     const bot = await token("implementer", P)
-    const client = await connect(gw, bot.plaintext)
+    const client = await connect(gw, bot.plaintext) // initialize: 1
     const http = await gw.fetch(
       new Request("http://gateway.test/v1/inbox", {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${bot.plaintext}` },
         body: "{}",
       }),
-    )
+    ) // 2
     expect(http.status).toBe(200)
-    expect((await tool(client, "inbox")).isError).toBe(false)
+    expect((await tool(client, "inbox")).isError).toBe(false) // 3
     lines = []
     const limited = await tool(client, "inbox")
     expect(limited).toMatchObject({ isError: true, body: { _tag: "RateLimited" } })
     expect(limited.body.retryAfterSeconds).toBeGreaterThan(0)
     expect(lastLine()).toMatchObject({ token: bot.id, verb: "inbox", via: "mcp", error: "RateLimited" })
-    // Listing tools and connecting are not verb calls: they cost nothing from the bucket.
-    expect((await client.listTools()).tools).toHaveLength(verbList.length)
+    await client.close()
+    await gw.dispose()
+  })
+
+  test("initialize and tools/list cost one from the token's bucket each: past the burst they are 429 with Retry-After", async () => {
+    const gw = gateway({ burst: 3, perMinute: 1 })
+    const bot = await token("implementer", P)
+    const client = await connect(gw, bot.plaintext) // initialize: 1
+    expect(await client.listTools()).toHaveLength(verbList.length) // 2
+    expect(await client.listTools()).toHaveLength(verbList.length) // 3
+    lines = []
+    await expect(client.listTools()).rejects.toThrow()
+    expect(lastLine()).toMatchObject({ token: bot.id, verb: "mcp:tools/list", via: "mcp", status: 429, error: "RateLimited" })
+    const again = await post(gw, bot.plaintext, initialize)
+    expect(again.status).toBe(429)
+    expect(Number(again.headers.get("retry-after"))).toBeGreaterThan(0)
+    expect(await again.json()).toMatchObject({ _tag: "RateLimited" })
+    expect(lastLine()).toMatchObject({ verb: "mcp:initialize", status: 429, error: "RateLimited" })
+    // Another token's bucket is its own.
+    const other = await connect(gw, (await token("implementer", P)).plaintext)
+    expect(await other.listTools()).toHaveLength(verbList.length)
+    await other.close()
     await client.close()
     await gw.dispose()
   })
@@ -286,12 +364,18 @@ describe("gateway MCP: the same limits, caps and log as the HTTP API", () => {
     const bot = await token("implementer", P)
     const client = await connect(gw, bot.plaintext)
     lines = []
+    // McpServer decodes a tool's input with the verb's schema; a refusal is a tool error the bot reads.
     for (const args of [{ text: "x".repeat(10_001) }, { text: "bell\u0007" }, { text: "" }, {}]) {
       const r = await tool(client, "remember", args)
-      expect(r).toMatchObject({ isError: true, body: { _tag: "BadInput" } })
+      expect(r.isError).toBe(true)
+      expect(r.body.text).toContain("Invalid parameters for tool 'remember'")
+      expect(lastLine()).toMatchObject({ verb: "remember", via: "mcp", status: 200, error: "BadInput" })
     }
-    expect(await tool(client, "thread", { task: "../main" })).toMatchObject({ isError: true, body: { _tag: "BadInput" } })
-    expect(await tool(client, "request", { text: "an owner's verb" })).toMatchObject({ isError: true, body: { _tag: "UnknownTool" } })
+    const badId = await tool(client, "thread", { task: "../main" })
+    expect(badId.isError).toBe(true)
+    expect(badId.body.text).toContain("must be a task id")
+    expect(lastLine()).toMatchObject({ verb: "thread", error: "BadInput" })
+    await expect(client.callTool("request", { text: "an owner's verb" })).rejects.toThrow()
     expect(lastLine()).toMatchObject({ verb: "mcp:tools/call", error: "UnknownTool" })
     // The log names the tool and the token id, never what the bot sent.
     expect(lines.join("\n")).not.toContain("bell")
@@ -329,7 +413,7 @@ describe("gateway MCP: the same limits, caps and log as the HTTP API", () => {
         new Request("http://gateway.test/mcp", {
           method: "POST",
           headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${bearer}` },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+          body: JSON.stringify(initialize),
         }),
         peer,
       )
@@ -339,6 +423,61 @@ describe("gateway MCP: the same limits, caps and log as the HTTP API", () => {
     expect(blocked.status).toBe(429)
     expect(blocked.headers.get("retry-after")).not.toBeNull()
     expect((await post(good.plaintext, "203.0.113.10")).status).toBe(200)
+    await gw.dispose()
+  })
+
+  test("a defect never reaches the bot: the tool says 'internal error, logged as <id>', and the log has the detail under that id, without arguments or tokens", async () => {
+    const secret = "SECRET-internal-detail postgres://u:p@db"
+    const dying = Layer.succeed(HttpClient.HttpClient, HttpClient.make(() => Effect.die(new Error(`${secret} ${GATEWAY_TOKEN}`))))
+    const gw = gateway(undefined, dying)
+    const bot = await token("implementer", P)
+    const client = await connect(gw, bot.plaintext)
+    lines = []
+    const r = await tool(client, "remember", { text: "PRIVATE-ARG note" })
+    expect(r.isError).toBe(true)
+    expect(r.body._tag).toBe("Unavailable")
+    const id = /^internal error, logged as (inc_[0-9a-f]{12})$/.exec(r.body.message)?.[1]
+    expect(id).toBeDefined()
+    expect(JSON.stringify(r)).not.toContain("SECRET")
+
+    const incident = lines.map((l) => JSON.parse(l)).find((l) => l.incident === id && l.defect !== undefined)
+    expect(incident).toMatchObject({ token: bot.id, role: "implementer", verb: "remember" })
+    expect(incident.defect).toContain("SECRET-internal-detail")
+    expect(lastLine()).toMatchObject({ verb: "remember", via: "mcp", status: 200, error: "Unavailable", incident: id })
+    const log = lines.join("\n")
+    expect(log).not.toContain(GATEWAY_TOKEN)
+    expect(log).not.toContain(bot.plaintext)
+    expect(log).not.toContain("PRIVATE-ARG")
+    await client.close()
+    await gw.dispose()
+  })
+
+  test("a JSON-RPC batch is refused with 400 before any verb runs, so each log line is one message: one verb, one task", async () => {
+    const gw = gateway()
+    const bot = await token("implementer", P)
+    const client = await connect(gw, bot.plaintext)
+    lines = []
+    const call = (id: number, name: string, args: Record<string, unknown> = {}) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })
+    const batch = await post(gw, bot.plaintext, [call(1, "inbox"), call(2, "done", { task: "t1", result: "x" }), call(3, "claim")])
+    expect(batch.status).toBe(400)
+    expect(await batch.json()).toMatchObject({ jsonrpc: "2.0", id: null, error: { code: -32600 } })
+    expect(lines).toHaveLength(1)
+    expect(lastLine()).toMatchObject({ token: bot.id, verb: "mcp", via: "mcp", status: 400, error: "Batch", task: null })
+    // One message per request: each its own line, its own verb.
+    lines = []
+    await tool(client, "inbox")
+    await tool(client, "claim")
+    expect(lines.map((l) => JSON.parse(l).verb)).toEqual(["inbox", "claim"])
+    await client.close()
+    await gw.dispose()
+  })
+
+  test("a client on the 2026-07-28 revision (no sessions) lists the same tools and calls them", async () => {
+    const gw = gateway()
+    const client = await connect(gw, (await token("implementer", P)).plaintext, { protocol: McpProtocol.v2026_07_28 })
+    expect((await client.listTools()).map((t) => t.name)).toEqual(Object.keys(verbs))
+    expect((await tool(client, "inbox")).isError).toBe(false)
+    await client.close()
     await gw.dispose()
   })
 })
