@@ -79,7 +79,7 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
       const messages = [found.root, ...found.replies, ...asked.flat()]
         .sort((a, b) => a.at.epochMilliseconds - b.at.epochMilliseconds)
         // A message that says whose words it carries (a task's root, the owner's reply passed on) is theirs.
-        .map((m) => new ThreadMessage({ from: m.labels[label.from] ?? m.author, at: m.at, text: m.text }))
+        .map((m) => new ThreadMessage({ id: m.id, from: m.labels[label.from] ?? m.author, at: m.at, text: m.text }))
       const full = found.replies.findLast((m) => m.labels[label.result] !== undefined)
       const result = full === undefined
         ? task.result

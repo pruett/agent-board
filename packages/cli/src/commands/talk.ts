@@ -91,7 +91,7 @@ export const ask = Command.make(
   {
     question: textArg("question", "Your question, with your recommendation"),
     ownerCall: Flag.Boolean("owner-call").pipe(
-      Flag.withDescription("Only the owner can answer this (label ab.owner-call): an agent's answer must name the owner's reply with --response"),
+      Flag.withDescription("Only the owner can answer this (label ab.owner-call): an agent's answer must name the owner's reply, by message id, with --response"),
       Flag.withDefault(false),
     ),
     task,
@@ -112,7 +112,7 @@ export const answer = Command.make(
     id: taskId("id", "The question's task id (owner: the thread in main, or the task waiting on you)"),
     text: textArg("text", "Your answer"),
     response: Flag.String("response").pipe(
-      Flag.withDescription("Owner: this answer's response id; the reply carries it and posts once under it, so a retry with the same id never posts twice (default: a new one). Agent: the response id of the owner's reply in main this answer passes on; needed for an owner-call ask"),
+      Flag.withDescription("Owner: this answer's response id; the reply carries it and posts once under it, so a retry with the same id never posts twice (default: a new one). Agent: the owner's reply in main this answer passes on, by its message id (the \"owner's reply\" on the answer line; its response id also works); needed for an owner-call ask"),
       Flag.optional,
     ),
     file,
@@ -141,7 +141,7 @@ export const answer = Command.make(
         })
     )
   }),
-).pipe(Command.withDescription("Answer a question addressed to your role; the asker's task is ready again. Owner: a reply in your thread in main; give the waiting task's id (from inbox) to answer that question when several wait in one thread. Every owner answer gets a response id (--response to give one), logged in ~/.local/state/agent-board/answers.jsonl. An agent answering an owner-call ask gives --response: the response id of the owner's reply in main"))
+).pipe(Command.withDescription("Answer a question addressed to your role; the asker's task is ready again. Owner: a reply in your thread in main; give the waiting task's id (from inbox) to answer that question when several wait in one thread. Every owner answer gets a response id (--response to give one), logged in ~/.local/state/agent-board/answers.jsonl. An agent answering an owner-call ask gives --response: the message id of the owner's reply in main"))
 
 export const relay = Command.make(
   "relay",

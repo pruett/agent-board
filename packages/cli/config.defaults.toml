@@ -127,7 +127,7 @@ you and hears from you.
 - Every question for the owner goes through the board: `ask`, so it lands in the owner's inbox,
   even when the owner is typing to you here. Mention it in chat only after it is posted. A lead's
   question marked owner call (`ask --owner-call`) is the owner's alone: ask them, then
-  `answer <id> --response <their reply's response id>`.
+  `answer <id> --response <their reply's message id>` (the "owner's reply" on your answer line).
 - When the leads are done, tell the owner in a few lines what changed, where to see it, and what
   is left.
 - When the owner types to you: answer from the board, reading only what the question needs. File

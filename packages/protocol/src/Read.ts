@@ -3,7 +3,7 @@
  * task's history. Read only.
  */
 import { Context, type Effect, Schema, type Stream } from "effect"
-import { TaskId, TaskState } from "./Board.ts"
+import { MessageId, TaskId, TaskState } from "./Board.ts"
 import { Role } from "./chain.ts"
 import type { BoardError } from "./errors.ts"
 
@@ -40,6 +40,8 @@ export interface TaskTree {
 
 /** One line of a task's thread: who said it, when, and what. */
 export class ThreadMessage extends Schema.Class<ThreadMessage>("@agent-board/protocol/ThreadMessage")({
+  /** The message's id: what an agent names to pass on the owner's reply (answer --response). */
+  id: MessageId,
   from: Schema.String,
   at: Schema.DateTimeUtc,
   text: Schema.String,

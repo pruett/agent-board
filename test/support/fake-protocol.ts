@@ -7,6 +7,7 @@ import {
   BoardChange,
   BoardError,
   mainChannel,
+  MessageId,
   projectChannel,
   Read,
   type Role,
@@ -82,8 +83,9 @@ export const makeFake = (options: { readonly projects?: ReadonlyArray<string> } 
   const count = (verb: string) => (reads[verb] = (reads[verb] ?? 0) + 1)
   const all = () => [...tasks.values()].sort((a, b) => Number(a.id) - Number(b.id))
   const set = (t: Task) => tasks.set(t.id, t)
+  let said = 0
   const say = (id: string, from: string, text: string) =>
-    threads.set(id, [...(threads.get(id) ?? []), new ThreadMessage({ from, at, text })])
+    threads.set(id, [...(threads.get(id) ?? []), new ThreadMessage({ id: MessageId.make(`m${++said}`), from, at, text })])
   const patch = (id: string, fields: Partial<Pick<Task, "state" | "result">>) => {
     const t = tasks.get(id)
     if (t) set(new Task({ ...t, ...fields }))

@@ -23,7 +23,7 @@ const backoff = Schedule.min([Schedule.exponential("1 second"), Schedule.spaced(
 export const SEEN = "eyes"
 
 /** Text cut to fit one message. */
-const fit = (text: string) => (text.length <= MESSAGE_MAX ? text : `${text.slice(0, MESSAGE_MAX - 1)}…`)
+const fit = (text: string, max = MESSAGE_MAX) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`)
 
 /** The labels that make a thread of the owner's in main the orchestrator's task. */
 const requestLabels: Labels = taskLabels({
@@ -73,8 +73,8 @@ export const IntakeLive: Layer.Layer<Intake, never, Board> = Layer.effect(
     /**
      * A reply of the owner's is already in the thread, where the orchestrator reads it. It only has
      * to wake what waits on the owner: one task that asked (`ab.asking`), the one the reply names
-     * (`ab.answers`) or else the oldest, which gets the reply as its answer when it is not the
-     * thread's own task (a question passed up from a lead); or a failed request, which opens again.
+     * (`ab.answers`) or else the oldest, which gets the reply as its answer, ending with the reply's
+     * message id, when it is not the thread's own task (a question passed up from a lead); or a failed request, which opens again.
      * A reply naming a question already answered wakes nothing. Each reply is marked so it is acted
      * on once. Returns the questions still waiting.
      */
@@ -86,7 +86,9 @@ export const IntakeLive: Layer.Layer<Intake, never, Board> = Layer.effect(
         if (asking !== undefined) {
           const asker = yield* board.task(TaskId.make(asking))
           if (asker.id !== root.id) {
-            yield* board.reply(asker.id, fit(`answer: ${reply.text}`), { [label.from]: "owner" })
+            // Ends with the reply's message id: what an agent names to pass on an owner-call answer (answer --response).
+            const cite = ` (owner's reply ${reply.id})`
+            yield* board.reply(asker.id, fit(`answer: ${reply.text}`, MESSAGE_MAX - cite.length) + cite, { [label.from]: "owner" })
           }
           if (asker.state === "blocked") yield* board.unblock(asker.id)
           yield* rest.length === 0

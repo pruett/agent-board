@@ -193,7 +193,7 @@ describe("loadAgents", () => {
   test("the orchestrator and the lead put every question upward on the board, the owner's in their inbox even in chat", async () => {
     const texts = Result.getOrThrow(promptTexts((await run(loadAgents({ env: { XDG_CONFIG_HOME: home() } }))).file))
     expect(texts.roles.orchestrator).toContain("Every question for the owner goes through the board: `ask`, so it lands in the owner's inbox,\n  even when the owner is typing to you here. Mention it in chat only after it is posted.")
-    expect(texts.roles.orchestrator).toContain("`answer <id> --response <their reply's response id>`")
+    expect(texts.roles.orchestrator).toContain("`answer <id> --response <their reply's message id>` (the \"owner's reply\" on your answer line)")
     expect(texts.roles.lead).toContain("Every question upward goes through the board with `ask`")
     expect(texts.roles.lead).toContain("--owner-call")
   })

@@ -261,7 +261,7 @@ const readStub = Layer.succeed(
   Read.of({
     inbox: () => Effect.succeed([sampleTask({ state: "ready" })]),
     tree: () => Effect.succeed([{ task: sampleTask({ id: id("400"), for: "lead", from: "orchestrator", parent: Option.none() }), children: [{ task: sampleTask(), children: [] }] }]),
-    thread: (i) => Effect.succeed(new Thread({ task: sampleTask({ id: i }), messages: [new ThreadMessage({ from: "lead", at: t0, text: "add retry" })] })),
+    thread: (i) => Effect.succeed(new Thread({ task: sampleTask({ id: i }), messages: [new ThreadMessage({ id: i, from: "lead", at: t0, text: "add retry" })] })),
   }),
 )
 

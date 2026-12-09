@@ -237,7 +237,7 @@ describe("the owner's thread in main", () => {
     expect(await stateOf(askA)).toBe("ready")
     expect((await as("owner", Read.use((r) => r.questions()))).filter((q) => q.thread === request.thread)).toEqual([])
     const threadA = await as("orchestrator", Read.use((r) => r.thread(askA)))
-    expect(threadA.messages.map((m) => m.text)).toContain("answer: use postgres")
+    expect(threadA.messages.map((m) => m.text)).toContainEqual(expect.stringMatching(/^answer: use postgres \(owner's reply \d+\)$/))
 
     // Clean up: the orchestrator answers each lead, the leads finish, then the request.
     for (let i = 0; i < 2; i++) {

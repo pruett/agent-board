@@ -22,7 +22,7 @@ export const label = {
   answers: "ab.answers",
   /**
    * Owner's reply in main: the response id the owner's client gave it, also the reply's idempotency key (`answer --response`).
-   * On an owner-call ask an agent answered: the owner's reply it passed on.
+   * On an owner-call ask an agent answered: the message id of the owner's reply it passed on.
    */
   response: "ab.response",
   /** Ask root (or the owner's question in main): only the owner can answer it (`ask --owner-call`). */

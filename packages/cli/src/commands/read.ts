@@ -43,7 +43,7 @@ export const thread = Command.make(
     yield* Console.log(taskLine(t))
     if (Option.isSome(t.result)) yield* Console.log(`result: ${t.result.value}`)
     for (const m of found.messages) {
-      yield* Console.log(`\n${m.from} · ${DateTime.formatIso(m.at)}\n${m.text.trim()}`)
+      yield* Console.log(`\n${m.from} · ${DateTime.formatIso(m.at)} · #${m.id}\n${m.text.trim()}`)
     }
   }),
 ).pipe(Command.withDescription("One task and its whole thread, oldest first"))

@@ -33,8 +33,10 @@ export class Talk extends Context.Service<Talk, {
   /**
    * Whoever was asked: close the question; the asker's task is ready again. The owner may give a
    * `response` id: their reply carries it (`ab.response`) and posts once under it, however often it is sent.
-   * An agent answering an owner-call ask must give `response`: the id of the owner's reply in main
-   * (its `ab.response`) that the answer passes on; the ask records it. Refused without one.
+   * An agent answering an owner-call ask must give `response`: the owner's reply in main that the
+   * answer passes on, by its message id (or its `ab.response`). Refused unless that message is the
+   * owner's, in the ask's thread in main, and answers this question (or one raised about it on the
+   * way up); the ask records the reply's message id.
    */
   answer(ask: TaskId, text: string, response?: string): Effect.Effect<void, ProtocolError>
   /**

@@ -1,7 +1,7 @@
 /** The prompt builder and the pure pieces of a session's spec. */
 import { describe, expect, test } from "bun:test"
 import { DateTime, Option } from "effect"
-import { Task, Thread, ThreadMessage, type Resolved } from "@agent-board/protocol"
+import { MessageId, Task, Thread, ThreadMessage, type Resolved } from "@agent-board/protocol"
 import { buildPrompt, sessionEnv, sessionName, taskMessage, workingDirectory } from "@agent-board/runner"
 import { builtInTexts as texts } from "../packages/cli/src/assets.ts"
 import { makeTask, note } from "./support/runner/fakes.ts"
@@ -21,8 +21,8 @@ describe("buildPrompt", () => {
   const thread = new Thread({
     task,
     messages: [
-      new ThreadMessage({ from: "implementer", at, text: "ask 415 → lead: retry 3 times?" }),
-      new ThreadMessage({ from: "lead", at, text: "answer: 3 times, 2 s apart" }),
+      new ThreadMessage({ id: MessageId.make("416"), from: "implementer", at, text: "ask 415 → lead: retry 3 times?" }),
+      new ThreadMessage({ id: MessageId.make("417"), from: "lead", at, text: "answer: 3 times, 2 s apart" }),
     ],
   })
 
@@ -80,7 +80,7 @@ describe("buildPrompt", () => {
   })
 
   test("the brief appears once: the thread's opening message, which is the task's root, is not repeated", () => {
-    const root = new ThreadMessage({ from: "owner", at, text: "Fix the README." })
+    const root = new ThreadMessage({ id: MessageId.make("1"), from: "owner", at, text: "Fix the README." })
     const prompt = buildPrompt({
       texts,
       manual: "M",
@@ -120,9 +120,9 @@ describe("the built-in texts", () => {
       const thread = new Thread({
         task,
         messages: [
-          new ThreadMessage({ from: "owner", at, text: "Add retry to the export job." }),
-          new ThreadMessage({ from: role, at, text: "ask 415 → lead: retry 3 times?" }),
-          new ThreadMessage({ from: "lead", at, text: "answer: 3 times, 2 s apart" }),
+          new ThreadMessage({ id: MessageId.make("412"), from: "owner", at, text: "Add retry to the export job." }),
+          new ThreadMessage({ id: MessageId.make("413"), from: role, at, text: "ask 415 → lead: retry 3 times?" }),
+          new ThreadMessage({ id: MessageId.make("417"), from: "lead", at, text: "answer: 3 times, 2 s apart" }),
         ],
         assigned: [child],
       })

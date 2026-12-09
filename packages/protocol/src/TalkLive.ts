@@ -5,7 +5,7 @@
  * label and recipient.
  */
 import { Effect, Layer, Option } from "effect"
-import { Board, type BoardTask, MessageId, type TaskId } from "./Board.ts"
+import { Board, type BoardTask, type Message, MessageId, TaskId } from "./Board.ts"
 import { Caller } from "./Caller.ts"
 import { channelAbove, channelBelow, childrenOf, mainChannel, parentOf, refusal, type Verb } from "./chain.ts"
 import { type BoardError, NoCurrentTask, NotAllowed } from "./errors.ts"
@@ -210,6 +210,23 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       yield* board.reply(root, text, { [label.from]: "owner", [label.answers]: id, [label.via]: "orchestrator" })
     })
 
+    /**
+     * Whether an owner's reply in main answers this question: the question it names (`ab.answers`)
+     * or the one the intake woke with it (`ab.relayed`) is this one, or a question raised about it
+     * on the way up (the orchestrator's own ask to the owner, about a lead's), a few levels deep.
+     */
+    const answers = (reply: Message, question: TaskId) =>
+      Effect.gen(function*() {
+        let at = reply.labels[label.answers] ?? reply.labels[label.relayed]
+        for (let depth = 0; depth < 4 && at !== undefined; depth++) {
+          if (at === question) return true
+          const task = yield* board.task(TaskId.make(at)).pipe(Effect.option)
+          if (Option.isNone(task)) return false
+          at = Option.getOrUndefined(aboutOf(task.value))
+        }
+        return false
+      })
+
     const answer = Effect.fn("Talk.answer")(function*(id: TaskId, text: string, response?: string) {
       yield* allowed("answer")
       yield* fits("answer", text, "answer: ")
@@ -233,21 +250,29 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       if (root.state !== "ready" && root.state !== "claimed") {
         return yield* refuse("answer", `#${id} is ${root.state}, not waiting for an answer`)
       }
-      // Only the owner answers an owner-call ask: an agent passes on the owner's reply in main, by its response id.
+      // Only the owner answers an owner-call ask: an agent passes on the owner's reply in main, named
+      // by its message id (or its response id): the owner's, in the ask's thread in main, and an
+      // answer to this question.
       if (root.labels[label.ownerCall] !== undefined) {
         if (response === undefined || response === "") {
           return yield* refuse(
             "answer",
-            `#${id} is an owner call: only the owner can answer it. Ask the owner with \`agent-board ask\`, then answer with --response <id>, the response id of their reply in main`,
+            `#${id} is an owner call: only the owner can answer it. Ask the owner with \`agent-board ask\`, then answer with --response <id>, the message id of their reply in main (the "owner's reply" on your answer line)`,
           )
         }
         const source = yield* ownerThread("answer", id)
         const thread = yield* board.thread(source)
-        const owners = [thread.root, ...thread.replies].filter((m) => m.labels[label.from] === "owner")
-        if (!owners.some((m) => m.labels[label.response] === response)) {
-          return yield* refuse("answer", `#${id} is an owner call, and no reply of the owner's in #${source} in main has response id ${response}`)
+        const reply = [thread.root, ...thread.replies].find((m) => m.id === response || m.labels[label.response] === response)
+        if (reply === undefined) {
+          return yield* refuse("answer", `#${id} is an owner call, and #${source} in main has no message ${response}`)
         }
-        yield* board.addLabels(MessageId.make(id), { [label.response]: response })
+        if (reply.labels[label.from] !== "owner") {
+          return yield* refuse("answer", `#${id} is an owner call, and message ${reply.id} in #${source} is the ${reply.labels[label.from] ?? "board"}'s, not the owner's`)
+        }
+        if (!(yield* answers(reply, id))) {
+          return yield* refuse("answer", `#${id} is an owner call, and the owner's reply ${reply.id} answers another question, not this one`)
+        }
+        yield* board.addLabels(MessageId.make(id), { [label.response]: reply.id })
       }
       if (root.state === "ready") {
         const claim = yield* board.claim(id)

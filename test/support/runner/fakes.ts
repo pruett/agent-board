@@ -10,6 +10,7 @@ import {
   Claims,
   ClaimState,
   Entries,
+  MessageId,
   type Note,
   type Orphan,
   Read,
@@ -96,7 +97,7 @@ export class FakeBoard {
       task,
       state: "ready",
       lease: undefined,
-      messages: messages.map((m) => new ThreadMessage({ from: m.from, at: t0, text: m.text })),
+      messages: messages.map((m, i) => new ThreadMessage({ id: MessageId.make(`${task.id}.${i}`), from: m.from, at: t0, text: m.text })),
     })
   }
 
@@ -192,7 +193,7 @@ export class FakeBoard {
         }
         this.calls.restart.push({ task: claim.task.id, line })
         this.restarts.set(claim.task.id, (this.restarts.get(claim.task.id) ?? 0) + 1)
-        held.messages.push(new ThreadMessage({ from: "runner", at: t0, text: line }))
+        held.messages.push(new ThreadMessage({ id: MessageId.make(`${claim.task.id}.${held.messages.length}`), from: "runner", at: t0, text: line }))
         held.state = "ready"
         held.lease = undefined
         return Effect.void
