@@ -119,14 +119,13 @@ bot ──https──▶ Cloudflare edge ──▶ cloudflared (LaunchAgent) ─
    change both together.
 
 4. **Keep the secrets in 1Password, not only on disk.** The credentials file runs this one tunnel and
-   nothing else; `cert.pem` manages all of them. Store both as documents in the `Agent Board` vault,
-   then delete `cert.pem` from disk (bring it back with `op document get` when you next need to
-   create, route or delete):
+   nothing else; `cert.pem` manages all of them. Store both as documents in the `Agent Board` vault;
+   delete `cert.pem` from disk at the end of step 5, once `tunnel info` (which needs it) shows the
+   connector (bring it back with `op document get` when you next need to create, route or delete):
 
    ```sh
    op document create ~/.cloudflared/$TUNNEL_ID.json --vault "Agent Board" --title "agent-board-gw tunnel credentials"
    op document create ~/.cloudflared/cert.pem --vault "Agent Board" --title "cloudflared cert.pem"
-   rm ~/.cloudflared/cert.pem
    ```
 
    The credentials file stays on disk (`0600`): launchd starts cloudflared at login with no
@@ -151,7 +150,8 @@ bot ──https──▶ Cloudflare edge ──▶ cloudflared (LaunchAgent) ─
    agent-board gateway serve            # in its own Rex block, if it isn't running
    cloudflared service install
    launchctl print gui/$(id -u)/com.cloudflare.cloudflared | grep -E 'state|pid'
-   cloudflared tunnel info agent-board-gw                 # lists a connector once it is up
+   cloudflared tunnel info agent-board-gw                 # lists a connector once it is up; needs cert.pem
+   rm ~/.cloudflared/cert.pem                             # the 1Password copy from step 4 is the one you keep
    ```
 
    After editing `config.yml` or `brew upgrade cloudflared`:
