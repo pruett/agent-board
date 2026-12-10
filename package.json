@@ -34,7 +34,7 @@
   },
   "dependencies": {
     "@vercel/board": "0.68.0",
-    "effect": "4.1.5"
+    "effect": "4.2.1"
   },
   "patchedDependencies": {
     "@vercel/board@0.68.0": "patches/@vercel%2Fboard@0.68.0.patch"

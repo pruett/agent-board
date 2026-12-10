@@ -1,3 +1,3 @@
 { "name": "@agent-board/host-herdr", "private": true, "type": "module",
   "exports": { ".": "./src/index.ts" },
-  "dependencies": { "@agent-board/runner": "workspace:*", "effect": "4.1.5" } }
+  "dependencies": { "@agent-board/runner": "workspace:*", "effect": "4.2.1" } }

@@ -6,7 +6,7 @@
       "name": "board-workspace",
       "dependencies": {
         "@vercel/board": "0.68.0",
-        "effect": "4.1.5",
+        "effect": "4.2.1",
       },
       "devDependencies": {
         "@agent-board/board-server": "workspace:*",
@@ -29,7 +29,7 @@
     "adapters/auth-token": {
       "name": "@board/auth-token",
       "dependencies": {
-        "@effect/platform-bun": "4.1.5",
+        "@effect/platform-bun": "4.2.1",
         "@vercel/board": "0.68.0",
       },
     },
@@ -45,7 +45,7 @@
         "@board/auth-token": "workspace:*",
         "@board/blob-fs": "workspace:*",
         "@vercel/board": "0.68.0",
-        "effect": "4.1.5",
+        "effect": "4.2.1",
         "pg": "^8.23.1",
       },
     },
@@ -53,7 +53,7 @@
       "name": "@agent-board/bot-tokens",
       "dependencies": {
         "@agent-board/protocol": "workspace:*",
-        "effect": "4.1.5",
+        "effect": "4.2.1",
         "pg": "^8.23.1",
       },
     },
@@ -72,8 +72,8 @@
         "@agent-board/host-rex": "workspace:*",
         "@agent-board/protocol": "workspace:*",
         "@agent-board/runner": "workspace:*",
-        "@effect/platform-bun": "4.1.5",
-        "effect": "4.1.5",
+        "@effect/platform-bun": "4.2.1",
+        "effect": "4.2.1",
       },
     },
     "packages/gateway": {
@@ -81,42 +81,42 @@
       "dependencies": {
         "@agent-board/bot-tokens": "workspace:*",
         "@agent-board/protocol": "workspace:*",
-        "effect": "4.1.5",
+        "effect": "4.2.1",
       },
     },
     "packages/host-headless": {
       "name": "@agent-board/host-headless",
       "dependencies": {
         "@agent-board/runner": "workspace:*",
-        "effect": "4.1.5",
+        "effect": "4.2.1",
       },
     },
     "packages/host-herdr": {
       "name": "@agent-board/host-herdr",
       "dependencies": {
         "@agent-board/runner": "workspace:*",
-        "effect": "4.1.5",
+        "effect": "4.2.1",
       },
     },
     "packages/host-rex": {
       "name": "@agent-board/host-rex",
       "dependencies": {
         "@agent-board/runner": "workspace:*",
-        "effect": "4.1.5",
+        "effect": "4.2.1",
       },
     },
     "packages/protocol": {
       "name": "@agent-board/protocol",
       "dependencies": {
         "@vercel/board": "0.68.0",
-        "effect": "4.1.5",
+        "effect": "4.2.1",
       },
     },
     "packages/runner": {
       "name": "@agent-board/runner",
       "dependencies": {
         "@agent-board/protocol": "workspace:*",
-        "effect": "4.1.5",
+        "effect": "4.2.1",
       },
     },
   },
@@ -146,9 +146,9 @@
 
     "@board/blob-fs": ["@board/blob-fs@workspace:adapters/blob-fs"],
 
-    "@effect/platform-bun": ["@effect/platform-bun@4.1.5", "", { "dependencies": { "@effect/platform-node-shared": "4.1.5" }, "peerDependencies": { "effect": "^4.1.5" } }, "sha512-VzUugWhIKQSWp/xtFrYIrCISDcUXWrCFfxSkqg8ul0DZgo23WRqfz+38Y3mJ2NenUv5kUj14FnjLohm2t8ZGCw=="],
+    "@effect/platform-bun": ["@effect/platform-bun@4.2.1", "", { "dependencies": { "@effect/platform-node-shared": "4.2.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-Qlb5gRX487De7gpTTcBkpBhkLqbX2LLF9PXkXDXu1Ayz6FQ7pmWc6396aa/6tGbf1rcOl5ETlprzsGQXMOflMw=="],
 
-    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.1.5", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.0" }, "peerDependencies": { "effect": "^4.1.5" } }, "sha512-JzlrYe4uKaBFTWihBRXo2pDjkUVB39kQpKdGfXdbp7Co5sKT8hbcjOmdB5pg/WOYESdGTddd3fxD4lwlZELbZQ=="],
+    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.1", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ=="],
 
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 
@@ -168,7 +168,7 @@
 
     "cross-spawn": ["cross-spawn@7.0.6", "", { "dependencies": { "path-key": "^3.1.0", "shebang-command": "^2.0.0", "which": "^2.0.1" } }, "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA=="],
 
-    "effect": ["effect@4.1.5", "", {}, "sha512-xyR20KhQI0vg2gD8ILUSQRTTESEYJ0JKdP+QD8J37xbwPTqXRxFM/l0+vUVD9fuSvoYruoTqyt33C4FZv1s4TQ=="],
+    "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
 
     "execa": ["execa@5.1.1", "", { "dependencies": { "cross-spawn": "^7.0.3", "get-stream": "^6.0.0", "human-signals": "^2.1.0", "is-stream": "^2.0.0", "merge-stream": "^2.0.0", "npm-run-path": "^4.0.1", "onetime": "^5.1.2", "signal-exit": "^3.0.3", "strip-final-newline": "^2.0.0" } }, "sha512-8uSpZZocAZRBAPIEINJj3Lo9HyGitllczc27Eh5YYojjMFMn8yHMDMaUHE2Jqfq05D/wucwI4JGURyXt1vchyg=="],
 
