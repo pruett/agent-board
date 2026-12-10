@@ -566,8 +566,8 @@ describe("board-server-log", () => {
 
 /**
  * BOARD PATCH GUARD: a claim's proof settles a task only for the principal that claimed it.
- * Board 0.68.0 checks the proof alone, so another token that read it (a shared CLI claim store)
- * could complete someone else's claim. patches/@vercel%2Fboard@0.68.0.patch adds the check in
+ * Board 0.74.1 checks the proof alone, so another token that read it (a shared CLI claim store)
+ * could complete someone else's claim. patches/@vercel%2Fboard@0.74.1.patch adds the check in
  * `fenced` (dist/local-Dgn7vVY_.mjs); if a Board upgrade drops it, this test fails.
  */
 describe("claim-principal", () => {

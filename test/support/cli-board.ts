@@ -1,5 +1,5 @@
 /**
- * For the CLI tests: a real VB 0.68.0 board, kept in memory, served over HTTP on a free local port, with the one
+ * For the CLI tests: a real VB 0.74.1 board, kept in memory, served over HTTP on a free local port, with the one
  * token every role shares, and a way to run `agent-board` as a separate process with a clean environment. Nothing here reads the
  * repo's `.env` or the real `~/.config`.
  */

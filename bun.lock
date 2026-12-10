@@ -5,7 +5,7 @@
     "": {
       "name": "board-workspace",
       "dependencies": {
-        "@vercel/board": "0.68.0",
+        "@vercel/board": "0.74.1",
         "effect": "4.2.1",
       },
       "devDependencies": {
@@ -30,13 +30,13 @@
       "name": "@board/auth-token",
       "dependencies": {
         "@effect/platform-bun": "4.2.1",
-        "@vercel/board": "0.68.0",
+        "@vercel/board": "0.74.1",
       },
     },
     "adapters/blob-fs": {
       "name": "@board/blob-fs",
       "dependencies": {
-        "@vercel/board": "0.68.0",
+        "@vercel/board": "0.74.1",
       },
     },
     "packages/board-server": {
@@ -44,7 +44,7 @@
       "dependencies": {
         "@board/auth-token": "workspace:*",
         "@board/blob-fs": "workspace:*",
-        "@vercel/board": "0.68.0",
+        "@vercel/board": "0.74.1",
         "effect": "4.2.1",
         "pg": "^8.23.1",
       },
@@ -108,7 +108,7 @@
     "packages/protocol": {
       "name": "@agent-board/protocol",
       "dependencies": {
-        "@vercel/board": "0.68.0",
+        "@vercel/board": "0.74.1",
         "effect": "4.2.1",
       },
     },
@@ -121,7 +121,7 @@
     },
   },
   "patchedDependencies": {
-    "@vercel/board@0.68.0": "patches/@vercel%2Fboard@0.68.0.patch",
+    "@vercel/board@0.74.1": "patches/@vercel%2Fboard@0.74.1.patch",
   },
   "packages": {
     "@agent-board/board-server": ["@agent-board/board-server@workspace:packages/board-server"],
@@ -156,7 +156,7 @@
 
     "@types/ws": ["@types/ws@8.18.2", "", { "dependencies": { "@types/node": "*" } }, "sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w=="],
 
-    "@vercel/board": ["@vercel/board@0.68.0", "", { "dependencies": { "@vercel/oidc": "^3.8.9", "jose": "^6.2.12", "zod": "^4.6.5" }, "peerDependencies": { "@chat-adapter/github": "^4.41.1", "@chat-adapter/linear": "^4.41.1", "@chat-adapter/slack": "^4.41.1", "@vercel/blob": "^2.8.0", "@vercel/connect": "^2.3.4", "@vercel/queue": "*", "chat": "^4.41.1", "pg": "^8.11.0" }, "optionalPeers": ["@chat-adapter/github", "@chat-adapter/linear", "@chat-adapter/slack", "@vercel/blob", "@vercel/connect", "@vercel/queue", "chat", "pg"], "bin": { "vb": "./dist/cli.mjs", "board": "./dist/cli.mjs" } }, "sha512-zZULgLBwOFDsuv9H5TvC55pxu3A43pPojlW/Q72Umwnm5GV1LfkZJa9oHUN/40hxvj3VC6kynM+lWL48e+oQOw=="],
+    "@vercel/board": ["@vercel/board@0.74.1", "", { "dependencies": { "@vercel/oidc": "^3.8.9", "jose": "^6.2.12", "zod": "^4.6.5" }, "peerDependencies": { "@chat-adapter/github": "^4.41.1", "@chat-adapter/linear": "^4.41.1", "@chat-adapter/slack": "^4.41.1", "@vercel/blob": "^2.8.0", "@vercel/connect": "^2.3.4", "@vercel/queue": "*", "chat": "^4.41.1", "pg": "^8.11.0" }, "optionalPeers": ["@chat-adapter/github", "@chat-adapter/linear", "@chat-adapter/slack", "@vercel/blob", "@vercel/connect", "@vercel/queue", "chat", "pg"], "bin": { "vb": "./dist/cli.mjs", "board": "./dist/cli.mjs" } }, "sha512-uq/s9G+m1qwBUB0kxItCdqXz2PMKfG+8W0R68ow243fqBX2wv7q+Qtp7xX03zfno4GKsap0MWXgaMcfmlD60Mg=="],
 
     "@vercel/cli-config": ["@vercel/cli-config@0.3.1", "", { "dependencies": { "xdg-app-paths": "5", "zod": "4.1.11" } }, "sha512-sISbygqlFXYb8qfPu/+2Cf/A8IjrlAuZePdag3EDQr2PRA455s7UZtl9Ro674CWsB/saBRmz3jEkw0YsQs8OoQ=="],
 

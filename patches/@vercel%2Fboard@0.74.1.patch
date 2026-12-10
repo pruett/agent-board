@@ -1,8 +1,8 @@
-diff --git a/dist/local-Dgn7vVY_.mjs b/dist/local-Dgn7vVY_.mjs
-index 015f1401d1886ef96edb1e10fc0161158289443a..912dc884af59cecef2cbebb22bf3a98bb31c0861 100644
---- a/dist/local-Dgn7vVY_.mjs
-+++ b/dist/local-Dgn7vVY_.mjs
-@@ -4038,9 +4038,12 @@ function createTasks(options) {
+diff --git a/dist/local-BOrEid7B.mjs b/dist/local-BOrEid7B.mjs
+index 53f5356681b832878699b08af9b6d3393d56e3ee..c8d8328081926e93de6e5f441f4603a06cd8e41c 100644
+--- a/dist/local-BOrEid7B.mjs
++++ b/dist/local-BOrEid7B.mjs
+@@ -4090,9 +4090,12 @@ function createTasks(options) {
  		throw new HttpError(403, "task_not_owned", `#${root.id} is someone else's task: its owner as itself, the profile that made it, or manage in ${root.channel}, changes it`);
  	}
  	/** Refuses a write whose claim is over: released, settled, held, taken over, or past its lease. It never says who holds the task now. */
@@ -15,8 +15,8 @@ index 015f1401d1886ef96edb1e10fc0161158289443a..912dc884af59cecef2cbebb22bf3a98b
 +		if (actor !== id && !actor.startsWith(`${id}+`)) throw conflict("claim_not_held", `this claim on #${root.id} isn't yours: claim it yourself`);
  	}
  	/**
- 	* Whether `identity` is who a task is assigned to: its owner's principal, writing as that actor.
-@@ -4587,7 +4590,7 @@ function createTasks(options) {
+ 	* Whether `identity` is who a task is assigned to: its owner's principal, writing as that actor,
+@@ -4653,7 +4656,7 @@ function createTasks(options) {
  			await taskOf(identity.principal.access, id);
  			const made = { until: "" };
  			const root = await changeTask(identity, id, (found) => {
@@ -25,7 +25,7 @@ index 015f1401d1886ef96edb1e10fc0161158289443a..912dc884af59cecef2cbebb22bf3a98b
  				made.until = new Date(Date.now() + leaseOf(lease)).toISOString();
  				return [{
  					type: "task.renewed",
-@@ -4610,7 +4613,7 @@ function createTasks(options) {
+@@ -4676,7 +4679,7 @@ function createTasks(options) {
  		async settle(identity, id, proof, how) {
  			await taskOf(identity.principal.access, id);
  			return { task: await shown(identity, await changeTask(identity, id, async (found, position) => {
@@ -34,7 +34,7 @@ index 015f1401d1886ef96edb1e10fc0161158289443a..912dc884af59cecef2cbebb22bf3a98b
  				const about = {
  					id,
  					thread: found.thread,
-@@ -4646,7 +4649,7 @@ function createTasks(options) {
+@@ -4712,7 +4715,7 @@ function createTasks(options) {
  			if (!input.proof) owns(identity, task);
  			const { proof } = input;
  			return { task: await shown(identity, await changeTask(identity, id, (found) => {

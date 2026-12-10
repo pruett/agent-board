@@ -33,10 +33,10 @@
     "@agent-board/gateway": "workspace:*"
   },
   "dependencies": {
-    "@vercel/board": "0.68.0",
+    "@vercel/board": "0.74.1",
     "effect": "4.2.1"
   },
   "patchedDependencies": {
-    "@vercel/board@0.68.0": "patches/@vercel%2Fboard@0.68.0.patch"
+    "@vercel/board@0.74.1": "patches/@vercel%2Fboard@0.74.1.patch"
   }
 }

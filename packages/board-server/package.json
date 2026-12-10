@@ -8,7 +8,7 @@
   "dependencies": {
     "@board/auth-token": "workspace:*",
     "@board/blob-fs": "workspace:*",
-    "@vercel/board": "0.68.0",
+    "@vercel/board": "0.74.1",
     "effect": "4.2.1",
     "pg": "^8.23.1"
   }

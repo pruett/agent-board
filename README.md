@@ -13,7 +13,7 @@ Board has nothing to offer off Vercel:
 | Bearer tokens | `adapters/auth-token` | Board's built-in auth is Vercel OIDC; off Vercel it has no shared-token auth, and these keep the principal ids (`token:user:*`) history was written under |
 | Attachments in a folder | `adapters/blob-fs` | `postgres()` needs a `BlobStore`; Board's folder store (`fsBlob`) is private, and `vercelBlob()` needs Vercel |
 | Backups | `agent-board board backup`, `scripts/launchd/` | Board has no export or restore; that is the database's job (`pg_dump`) |
-| `claim_not_held` patch | `patches/@vercel%2Fboard@0.68.0.patch` | Board 0.68.0 lets anyone holding a claim's proof settle it; the patch also checks who sends it (upstream issue drafted in [the research](docs/research/board-postgres-golden-path.md#6-upstream)) |
+| `claim_not_held` patch | `patches/@vercel%2Fboard@0.74.1.patch` | Board 0.74.1 lets anyone holding a claim's proof settle it; the patch also checks who sends it (upstream issue drafted in [the research](docs/research/board-postgres-golden-path.md#6-upstream)) |
 | `bun run vb` | `scripts/vb.ts` | Board's own CLI, plus a claim store per token and `AGENT_LABELS` on what an agent creates |
 
 One database is one board. Timers (scheduled posts, lease expiry) run in the `board serve`
@@ -248,7 +248,7 @@ Every command takes `--json` and `--help`; a refused command exits non-zero with
 
 ## Develop
 
-Bun workspaces and Effect v4. `bun install` applies `patches/@vercel%2Fboard@0.68.0.patch`,
+Bun workspaces and Effect v4. `bun install` applies `patches/@vercel%2Fboard@0.74.1.patch`,
 which makes a claim's proof work only for the principal that claimed it (`claim_not_held`);
 `test/board-server.test.ts` (its `claim-principal` block) guards it. Tests run Board in memory with `local({ memory: true })`;
 `test/board-serve-pg.test.ts` runs `board serve` on a real Postgres only when `AGENT_BOARD_TEST_PG`

@@ -1,5 +1,5 @@
 /**
- * A real VB 0.68.0 board in this process, kept in memory (`local({ memory: true })`), with the one token every role shares, and the protocol's
+ * A real VB 0.74.1 board in this process, kept in memory (`local({ memory: true })`), with the one token every role shares, and the protocol's
  * layers for any caller on it (each write signed with the caller's role as `ab.from`). Calls go
  * through the board's own `fetch`, so every request is authenticated and answered by VB itself.
  */
