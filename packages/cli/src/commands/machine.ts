@@ -233,6 +233,11 @@ export const runner = Command.make(
     // palette, the map, board serve, the owner's commands), so 1Password asks once per runner (opShare.ts).
     const configPath = yield* settingsPath()
     const sharePath = opSocketPath(process.env)
+    // The rest of the file's references ([board] databaseUrl, tokens) now too, in this one unlock.
+    for (const ref of configOpRefs(configPath)) {
+      const read = readOpRef(ref, process.env, settings.opAccount)
+      if (read._tag === "Failure") yield* Effect.logWarning("a config file op:// value could not be read; processes that need it will run op", { reason: read.failure })
+    }
     const share = sharePath === undefined ? undefined : yield* Effect.try({
       try: () =>
         serveOpShare({
