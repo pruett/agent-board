@@ -52,12 +52,166 @@ Bot token records live in the board's Postgres, so the gateway runs where `[boar
    # postingPerMinute = 10       # done, fail, ask, assign, answer, cancel, remember; default 10
    ```
 
-3. **Serve it:** `agent-board gateway serve`. Publishing it (a Cloudflare Tunnel to the gateway's
-   port only, docs/research/gateway.md §1) is the owner's call.
+3. **Serve it:** `agent-board gateway serve`. To publish it, see "Publish it with a Cloudflare
+   Tunnel" below (the gateway's port only; docs/research/gateway.md §1).
 
 4. **Issue a bot token:** `agent-board token new --role implementer --project agent-board --machine devin-1 --op op://…`.
    Roles: `lead`, `implementer`, `reviewer`, `researcher`. `--role orchestrator` and `--role owner`
    are refused, and the gateway refuses (403) any orchestrator token issued before that: revoke it.
+
+### Publish it with a Cloudflare Tunnel
+
+One hostname, `board-gw.<zone>`, reaches the gateway on `127.0.0.1:8790` and nothing else; every
+other hostname and path gets 404 from cloudflared, so the board on `:8788` is never published. The
+zone must be a domain on your Cloudflare account. Commands checked against cloudflared 2026.12.0
+(`cloudflared <command> --help`) and Cloudflare's docs, read 2026-12-10:
+[create a locally-managed tunnel][cf-create], [configuration file][cf-config],
+[run as a service on macOS][cf-macos], [tunnel permissions][cf-perms], [DNS records][cf-dns],
+[useful commands][cf-cmds].
+
+```
+bot ──https──▶ Cloudflare edge ──▶ cloudflared (LaunchAgent) ──▶ 127.0.0.1:8790 gateway ──▶ 127.0.0.1:8788 board
+               board-gw.<zone>      any other host or path → 404              (never published)
+```
+
+1. **Install and sign in.** `login` opens a browser; pick the zone there. It writes
+   `~/.cloudflared/cert.pem`, which can create, route and delete **every** tunnel on the account
+   ([tunnel permissions][cf-perms]); it is needed only to manage tunnels, not to run one.
+
+   ```sh
+   brew install cloudflared
+   cloudflared tunnel login
+   ```
+
+2. **Create the tunnel and its DNS record.** `create` writes the tunnel's credentials file,
+   `~/.cloudflared/<tunnel id>.json`; `route dns` adds a CNAME `board-gw.<zone>` →
+   `<tunnel id>.cfargotunnel.com`.
+
+   ```sh
+   ZONE=example.com            # the zone you picked at login
+   cloudflared tunnel create agent-board-gw
+   cloudflared tunnel route dns agent-board-gw "board-gw.$ZONE"
+   TUNNEL_ID=$(cloudflared tunnel list -n agent-board-gw -o json | jq -r '.[0].id')
+   echo "$TUNNEL_ID"
+   ```
+
+3. **Write `~/.cloudflared/config.yml`.** The LaunchAgent reads this file. The first rule takes
+   only the gateway's paths on the gateway's hostname; the last rule must be a catch-all
+   ([configuration file][cf-config]), and here it is `http_status:404`. Never add a rule for `:8788`.
+
+   ```sh
+   cat > ~/.cloudflared/config.yml <<EOF
+   tunnel: $TUNNEL_ID
+   credentials-file: $HOME/.cloudflared/$TUNNEL_ID.json
+
+   ingress:
+     - hostname: board-gw.$ZONE
+       path: ^/(v1/.*|mcp|healthz)$
+       service: http://127.0.0.1:8790
+     - service: http_status:404
+   EOF
+   cloudflared tunnel ingress validate
+   cloudflared tunnel ingress rule "https://board-gw.$ZONE/v1/inbox"    # Matched rule #0, http://127.0.0.1:8790
+   cloudflared tunnel ingress rule "https://board-gw.$ZONE/api/board"   # Matched rule #1, http_status:404
+   ```
+
+   The port is `[gateway] port` (default 8790, `packages/cli/src/settings.ts` `defaultGatewayPort`);
+   change both together.
+
+4. **Keep the secrets in 1Password, not only on disk.** The credentials file runs this one tunnel and
+   nothing else; `cert.pem` manages all of them. Store both as documents in the `Agent Board` vault,
+   then delete `cert.pem` from disk (bring it back with `op document get` when you next need to
+   create, route or delete):
+
+   ```sh
+   op document create ~/.cloudflared/$TUNNEL_ID.json --vault "Agent Board" --title "agent-board-gw tunnel credentials"
+   op document create ~/.cloudflared/cert.pem --vault "Agent Board" --title "cloudflared cert.pem"
+   rm ~/.cloudflared/cert.pem
+   ```
+
+   The credentials file stays on disk (`0600`): launchd starts cloudflared at login with no
+   1Password session, so it can't resolve an `op://` reference at run time. 1Password is the copy
+   you restore from. On a new Mac, or after a wipe, write it back at install time:
+
+   ```sh
+   op document get "agent-board-gw tunnel credentials" --vault "Agent Board" --out-file ~/.cloudflared/$TUNNEL_ID.json   # mode 0600
+   ```
+
+   (`cloudflared tunnel token agent-board-gw` prints a tunnel token, an alternative to the file that
+   `cloudflared service install <TOKEN>` writes to disk the same way; we use the file, so the
+   config above stays the one place that says what the tunnel runs.)
+
+5. **Run it as a user LaunchAgent** (`cloudflared service install`, no `sudo`). It starts at login
+   and reads `~/.cloudflared/` ([macOS service][cf-macos]). We don't use `sudo cloudflared service
+   install`: that LaunchDaemon starts at boot and reads `/etc/cloudflared`, but the gateway and the
+   board run as you, in your login session, so a tunnel up before login would only answer 502. The
+   agent keeps the config in one place, needs no root and no copy in `/etc`.
+
+   ```sh
+   agent-board gateway serve            # in its own Rex block, if it isn't running
+   cloudflared service install
+   launchctl print gui/$(id -u)/com.cloudflare.cloudflared | grep -E 'state|pid'
+   cloudflared tunnel info agent-board-gw                 # lists a connector once it is up
+   ```
+
+   After editing `config.yml` or `brew upgrade cloudflared`:
+   `launchctl kickstart -k gui/$(id -u)/com.cloudflare.cloudflared`. Logs:
+   `~/Library/Logs/com.cloudflare.cloudflared.err.log` (the agent's; the docs name only the daemon's,
+   `/Library/Logs/…`).
+
+**Check it.** From any machine (a phone off Wi-Fi is a fair test), with a bot token from step 4 of
+"Set it up":
+
+```sh
+curl -s "https://board-gw.$ZONE/healthz"                                             # 200
+curl -s -X POST "https://board-gw.$ZONE/v1/inbox" -H "authorization: Bearer $BOT_TOKEN" \
+  -H 'content-type: application/json' -d '{}'                                         # 200, the bot's open tasks
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "https://board-gw.$ZONE/v1/inbox" -d '{}'   # 401, no token
+curl -s -o /dev/null -w '%{http_code}\n' "https://board-gw.$ZONE/api/board"          # 404, cloudflared's catch-all
+curl -s -o /dev/null -w '%{http_code}\n' "https://board-gw.$ZONE:8788/api/board"     # 000, no such port at the edge
+lsof -nP -iTCP:8788 -iTCP:8790 -sTCP:LISTEN                                          # both on 127.0.0.1 only
+```
+
+The gateway's log line for the inbox call shows the bot's token id. Its failed-sign-in limit keys
+on `CF-Connecting-IP` because cloudflared's peer is loopback (see "Failed sign-ins" under "The verbs").
+
+**Undo.**
+
+```sh
+cloudflared service uninstall                          # stop publishing; the tunnel stays, reinstall to resume
+op document get "cloudflared cert.pem" --vault "Agent Board" --out-file ~/.cloudflared/cert.pem
+cloudflared tunnel cleanup agent-board-gw              # drop stale connections, if delete refuses
+cloudflared tunnel delete agent-board-gw
+rm ~/.cloudflared/config.yml ~/.cloudflared/$TUNNEL_ID.json ~/.cloudflared/cert.pem
+```
+
+Then delete the `board-gw` CNAME in the Cloudflare dashboard (DNS → Records): the record and the
+tunnel are independent, and the docs don't say `delete` removes it (a stale one answers error 1016,
+[DNS records][cf-dns]). To retire `cert.pem` for good, delete its "Cloudflare Tunnel API Token" under
+My Profile → API Tokens ([tunnel permissions][cf-perms]), and archive the two 1Password documents.
+
+[cf-create]: https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/create-local-tunnel/
+[cf-config]: https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/configuration-file/
+[cf-macos]: https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/as-a-service/macos/
+[cf-perms]: https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/tunnel-permissions/
+[cf-dns]: https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/routing-to-tunnel/dns/
+[cf-cmds]: https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/tunnel-useful-commands/
+
+### Tailscale?
+
+Not needed for the gateway: the tunnel already publishes it, and bots aren't on your tailnet. It
+helps only for one other thing: reaching the board itself (`:8788`) from your own other devices
+(laptop, phone) without publishing it. `tailscale serve --bg --https=443 8788` on this Mac makes
+`https://<mac>.<tailnet>.ts.net` reach the board from tailnet devices only; `serve` is never public
+(that is `tailscale funnel`, which must stay off), and `tailscale serve reset` undoes it
+([Serve][ts-serve], [CLI][ts-cli]). The Personal plan is free for up to 6 users
+([pricing][ts-price]). The board still wants its bearer token, and `[board].url` stays localhost.
+**Recommendation: skip it for now.** Today everything that talks to the board runs on this Mac;
+add Serve the day you want the board from another device, not as part of the gateway.
+
+[ts-serve]: https://tailscale.com/kb/1312/serve
+[ts-cli]: https://tailscale.com/docs/reference/tailscale-cli/serve
+[ts-price]: https://tailscale.com/pricing
 
 ## The verbs
 
