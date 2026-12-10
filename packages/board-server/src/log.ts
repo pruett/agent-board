@@ -163,7 +163,7 @@ const CONNECTION_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EP
 export const isConnectionError = (cause: unknown): boolean => {
   const code = typeof cause === "object" && cause !== null ? (cause as { code?: unknown }).code : undefined
   if (typeof code === "string" && (CONNECTION_CODES.has(code) || code.startsWith("08"))) return true
-  return /connection terminated|connection timeout|timeout exceeded when trying to connect|connection error|ECONNREFUSED|ECONNRESET/i
+  return /connection terminated|connection timeout|timeout exceeded when trying to connect|connection error|query read timeout|ECONNREFUSED|ECONNRESET/i
     .test(messageOf(cause))
 }
 
@@ -209,6 +209,12 @@ export type WatchedPool = {
  * A checked-out client is heard until it is released, and its on/once/off/removeListener reach the
  * real client: pg-pool stops listening to a client it hands out, and an "error" nobody hears is an
  * uncaught exception that ends the process.
+ *
+ * A checked-out client whose query lost its connection or timed out (pg's `query_timeout`: a
+ * socket the network dropped without a reset never answers) goes back to pg-pool at once as
+ * broken, so the pool ends it and makes a new one; its later queries (Board's rollback) fail without
+ * waiting. Board releases a client without saying why, so without this a dead client would go back
+ * to the pool and cost the next request that gets it another timeout.
  */
 export const watchPool = (pool: Pick<Pool, "query" | "connect" | "end" | "on">, log: Log, now: () => number = Date.now): WatchedPool => {
   let down: { since: number; failures: number; outage: boolean } | null = null
@@ -241,13 +247,26 @@ export const watchPool = (pool: Pick<Pool, "query" | "connect" | "end" | "on">, 
     const events = client as unknown as EventEmitter
     events.on("error", dropped)
     let released = false
+    let broken: unknown = undefined
+    const release = (error?: unknown) => {
+      if (released) return
+      released = true
+      // A broken client keeps a listener: pg-pool ends it, and that may still report an error.
+      if (broken === undefined) events.off("error", dropped)
+      client.release((error ?? broken) as Error | boolean | undefined)
+    }
     return {
-      query: (text, values) => client.query(text, values).then(ok, failed),
-      release: (error) => {
-        if (!released) events.off("error", dropped)
-        released = true
-        client.release(error as Error | boolean | undefined)
+      query: (text, values) => {
+        if (broken !== undefined) return Promise.reject(broken)
+        return client.query(text, values).then(ok, (cause): never => {
+          if (isConnectionError(cause) && !released) {
+            broken = cause
+            release(cause)
+          }
+          return failed(cause)
+        })
       },
+      release,
       on: (event, listener) => events.on(event, listener),
       once: (event, listener) => events.once(event, listener),
       off: (event, listener) => events.off(event, listener),

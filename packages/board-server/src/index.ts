@@ -39,7 +39,23 @@ export type ServeOptions = {
   readonly authNames?: TokenAuthNames
   /** Tokens to keep out of every line, besides the database password and every token in `auth`. */
   readonly secrets?: ReadonlyArray<string>
+  /** How long to wait on Postgres before giving up on a connection or a query. Default: `poolTimeouts`. */
+  readonly timeouts?: Partial<PoolTimeouts>
 }
+
+export type PoolTimeouts = {
+  /** Milliseconds to get a connection, from the pool or a new one. */
+  readonly connectMs: number
+  /** Milliseconds for one query's answer; past it the query fails and its connection is dropped. */
+  readonly queryMs: number
+}
+
+/**
+ * Long enough for a slow query on a remote database, short enough that a connection the network
+ * dropped (a DNS blip, a sleep, a Wi-Fi change: no reset, so it never answers) frees up within a
+ * minute instead of holding a request, and then the whole pool, forever.
+ */
+export const poolTimeouts: PoolTimeouts = { connectMs: 10_000, queryMs: 30_000 }
 
 /** What is serving, for the startup lines. */
 export type Serving = {
@@ -180,9 +196,20 @@ export const serve = (options: ServeOptions): Effect.Effect<Serving, ServeError,
     })
     const blob = fsBlob(options.files)
     // Our own pool, so its errors (a dropped connection, a failed query) reach the log; the
-    // backend leaves a pool it was given open, so closing ends it after the backend.
+    // backend leaves a pool it was given open, so closing ends it after the backend. Timeouts and
+    // TCP keepalive so a connection the network dropped fails and is replaced (see poolTimeouts).
+    const timeouts = { ...poolTimeouts, ...options.timeouts }
     const pool = yield* Effect.acquireRelease(
-      Effect.sync(() => new pg.Pool({ connectionString: Redacted.value(options.databaseUrl), max: 10 })),
+      Effect.sync(() =>
+        new pg.Pool({
+          connectionString: Redacted.value(options.databaseUrl),
+          max: 10,
+          connectionTimeoutMillis: timeouts.connectMs,
+          query_timeout: timeouts.queryMs,
+          keepAlive: true,
+          keepAliveInitialDelayMillis: 10_000,
+        })
+      ),
       (p) => Effect.promise(() => p.end()).pipe(Effect.ignore),
     )
     const backend = yield* Effect.acquireRelease(

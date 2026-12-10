@@ -2,7 +2,7 @@
  * board serve's pieces: token auth, the blob folder, request and pool log lines, and the VB patch guard.
  */
 import { describe, expect, test, afterEach } from "bun:test"
-import { Effect, Redacted, Result } from "effect"
+import { Effect, Exit, Redacted, Result, Scope } from "effect"
 import { board, HttpError } from "@vercel/board"
 import { local } from "@vercel/board/backend-local"
 import { agentScope, checkTokenAuth, DEFAULT_AGENT_CAN, makeTokenAuthFrom, sha256Hex, type TokenAuthSettings, type TokenRequest } from "@board/auth-token"
@@ -11,7 +11,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BadBlobKey, fsBlob } from "@board/blob-fs"
 import { EventEmitter } from "node:events"
-import { authSecrets, logRequests, makeLog, makeScrub, noteCaller, safePath, watchPool } from "@agent-board/board-server"
+import { authSecrets, logRequests, makeLog, makeScrub, noteCaller, safePath, serve, watchPool } from "@agent-board/board-server"
+import net from "node:net"
 
 const { default: pg } = (await import(Bun.resolveSync("pg", `${import.meta.dir}/../packages/board-server`))) as typeof import("pg")
 
@@ -460,14 +461,17 @@ describe("board-server-log", () => {
       return { rows: [], rowCount: 0 }
     }
     /** The clients handed out, each an EventEmitter like pg's Client. */
-    clients: Array<EventEmitter & { released: boolean }> = []
+    clients: Array<EventEmitter & { released: boolean; releasedWith: unknown; queries: number }> = []
     async connect() {
       if (this.failWith) throw this.failWith
       const client = Object.assign(new EventEmitter(), {
         released: false,
-        query: () => this.query(),
-        release: () => {
+        releasedWith: undefined as unknown,
+        queries: 0,
+        query: () => (client.queries++, this.query()),
+        release: (error?: unknown) => {
           client.released = true
+          client.releasedWith = error
         },
       })
       this.clients.push(client)
@@ -550,6 +554,50 @@ describe("board-server-log", () => {
         "postgres: connection lost: Connection terminated unexpectedly",
         "postgres: connection lost: terminating connection due to administrator command",
       ])
+    })
+  })
+
+  describe("a checked-out client that stops answering (#12027)", () => {
+    test("a query read timeout hands the client back broken at once; Board's own release later is a no-op", async () => {
+      const { lines, log } = capture()
+      const pool = new FakePool()
+      const watched = watchPool(pool as never, log)
+      const client = await watched.connect()
+      const real = pool.clients[0]!
+
+      // pg's query_timeout on a socket the network dropped: the query fails, the socket stays open.
+      pool.failWith = new Error("Query read timeout")
+      await expect(client.query("select 1")).rejects.toThrow("Query read timeout")
+      expect(real.released).toBe(true)
+      expect(real.releasedWith).toBe(pool.failWith)
+      // Still heard while pg-pool ends it.
+      expect(real.listenerCount("error")).toBe(1)
+
+      // Board's transaction then rolls back and releases, with no reason: neither reaches the dead client.
+      pool.failWith = null
+      await expect(client.query("rollback")).rejects.toThrow("Query read timeout")
+      expect(real.queries).toBe(1)
+      client.release()
+      expect(real.releasedWith).toBeInstanceOf(Error)
+
+      expect(lines.map((l) => l.slice(20))).toEqual(["postgres: connection lost: Query read timeout"])
+    })
+
+    test("a query error that isn't about the connection leaves the client to Board", async () => {
+      const { log } = capture()
+      const pool = new FakePool()
+      const watched = watchPool(pool as never, log)
+      const client = await watched.connect()
+      const real = pool.clients[0]!
+      pool.failWith = pgError('relation "x" does not exist', "42P01")
+      await expect(client.query("select * from x")).rejects.toThrow()
+      expect(real.released).toBe(false)
+      pool.failWith = null
+      await client.query("rollback")
+      client.release()
+      expect(real.released).toBe(true)
+      expect(real.releasedWith).toBeUndefined()
+      expect(real.listenerCount("error")).toBe(0)
     })
   })
 
@@ -655,7 +703,8 @@ describe("board-server-pg-drop", () => {
         await new Promise((r) => setTimeout(r, 100))
         client.release(heard[0] ?? true)
 
-        expect(heard.length).toBeGreaterThan(0)
+        // The failed query handed the client back broken, so pg-pool ended it: nothing more to hear.
+        expect(pool.totalCount).toBe(0)
         const res = await watched.query("select 1 as one")
         expect(res.rows[0].one).toBe(1)
         expect(lines.length).toBe(1)
@@ -667,5 +716,96 @@ describe("board-server-pg-drop", () => {
         await pool.end()
       }
     })
+  })
+})
+
+/**
+ * #12027: the network drops the board's Postgres connections without a reset (a DNS blip, a
+ * sleep), so queries on them never answer. Before, every pool connection ended up stuck and serve
+ * stayed up answering nothing, even after the network came back. serve runs here in-process behind
+ * a TCP proxy that can swallow traffic, with short timeouts. Skipped unless AGENT_BOARD_TEST_PG
+ * names a throwaway database (see board-serve-pg.test.ts).
+ */
+describe("board-server-pg-blackhole", () => {
+  const PG = process.env.AGENT_BOARD_TEST_PG
+
+  describe.skipIf(!PG)("serve after the network swallowed its Postgres traffic (AGENT_BOARD_TEST_PG)", () => {
+    test("answers again once the network is back", async () => {
+      const target = new URL(PG!)
+      // up: forward both ways; down: accept and hold connections, forward nothing, close nothing.
+      let up = true
+      const held = new Set<net.Socket>()
+      const proxy = net.createServer((c) => {
+        held.add(c)
+        c.on("error", () => {})
+        c.on("close", () => held.delete(c))
+        if (!up) return
+        const u = net.connect(Number(target.port || 5432), target.hostname)
+        held.add(u)
+        u.on("error", () => {})
+        u.on("close", () => (held.delete(u), c.destroy()))
+        c.on("close", () => u.destroy())
+        c.on("data", (d) => void (up && u.write(d)))
+        u.on("data", (d) => void (up && c.write(d)))
+      })
+      await new Promise<void>((r) => proxy.listen(0, "127.0.0.1", r))
+      const via = new URL(PG!)
+      via.hostname = "127.0.0.1"
+      via.port = String((proxy.address() as net.AddressInfo).port)
+
+      const TOKEN = "blackhole-owner-token-".repeat(2)
+      const dir = mkdtempSync(join(tmpdir(), "board-blackhole-"))
+      const lines: string[] = []
+      const scope = Effect.runSync(Scope.make())
+      try {
+        const serving = await Effect.runPromise(Scope.provide(scope)(serve({
+          url: "http://127.0.0.1:0/api/board",
+          port: 0,
+          databaseUrl: Redacted.make(via.toString()),
+          files: dir,
+          quiet: true,
+          write: (l) => lines.push(l),
+          auth: { token: Redacted.make(TOKEN), ownerId: "token:user:owner", ownerHandle: "owner" },
+          timeouts: { connectMs: 500, queryMs: 1000 },
+        })))
+        const base = `http://${serving.listening}/api/board`
+        // A write: Board runs it in a transaction on a checked-out connection, not through pool.query.
+        const get = (ms: number) =>
+          fetch(`${base}/tasks`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+            body: JSON.stringify({ channel: "work", text: "blackhole" }),
+            signal: AbortSignal.timeout(ms),
+          }).then((r) => (r.status === 201 ? 200 : r.status), () => "no answer")
+        // Open connections in the pool, as a busy board has, for the dead network to strand.
+        expect(await Promise.all(Array.from({ length: 10 }, () => get(5000)))).toContain(200)
+
+        // More requests than the pool has connections, all on the dead network.
+        up = false
+        const during = await Promise.all(Array.from({ length: 15 }, () => get(10_000)))
+        expect(during.every((s) => s !== 200)).toBe(true)
+
+        up = true
+        let after: number | string = "no answer"
+        const deadline = Date.now() + 10_000
+        while (after !== 200 && Date.now() < deadline) {
+          after = await get(3000)
+          if (after !== 200) await Bun.sleep(200)
+        }
+        expect(after).toBe(200)
+        // And stays answering.
+        const next: Array<number | string> = []
+        for (let i = 0; i < 10; i++) next.push(await get(3000))
+        expect(next).toEqual(Array(10).fill(200))
+        // The outage's first error, then one line when Postgres answers again.
+        expect(lines.some((l) => / postgres: (connection lost|cannot connect): /.test(l))).toBe(true)
+        expect(lines.some((l) => l.includes(" postgres: connection back after "))).toBe(true)
+      } finally {
+        await Effect.runPromise(Scope.close(scope, Exit.void))
+        for (const s of held) s.destroy()
+        proxy.close()
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }, 60_000)
   })
 })
