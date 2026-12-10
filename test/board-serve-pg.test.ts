@@ -5,7 +5,7 @@
  * the database and the files folder.
  *
  * Skipped unless AGENT_BOARD_TEST_PG names a throwaway database. With a password in that URL it
- * also checks the password never prints; set one up with brew Postgres (postgresql@17):
+ * also checks the password never prints; set one up with brew Postgres (postgresql@18):
  *   printf 'Sekr3tPW99' > $TMP/pw
  *   initdb -D $TMP/pg -U tester --auth=scram-sha-256 --pwfile=$TMP/pw
  *   pg_ctl -D $TMP/pg -o "-p 55432 -k '' -c listen_addresses=localhost" -l $TMP/pg.log -w start

@@ -1,5 +1,5 @@
 /**
- * The board's local Postgres, as `up` manages it: Homebrew's postgresql@17 as a brew service
+ * The board's local Postgres, as `up` manages it: Homebrew's postgresql@18 as a brew service
  * (launchd keeps it up across reboots; brew owns upgrades and its log). `up` checks it with
  * pg_isready, starts the service when it is down, and creates the board's database when it is
  * missing. Every program runs through `Tools`, so tests can fake pg_isready, brew, psql and createdb.
@@ -7,8 +7,17 @@
 import { existsSync } from "node:fs"
 import { Effect } from "effect"
 
+/** The Postgres major the board runs on, here and hosted. `.postgres-version` says the same (test/repo-rules). */
+export const major = 18
+
 /** The Homebrew formula the board's Postgres comes from. */
-export const formula = "postgresql@17"
+export const formula = `postgresql@${major}`
+
+/**
+ * The local server's port: 5400 plus the major, so each major's brew service has its own and two
+ * can run side by side (README, "Postgres versions").
+ */
+export const localPort = 5400 + major
 
 /** Where Homebrew lives: Apple silicon, then Intel. */
 const brewPrefixes = ["/opt/homebrew", "/usr/local"] as const
@@ -18,11 +27,18 @@ export const brewLogPath = (exists: (path: string) => boolean = existsSync): str
   brewPrefixes.map((p) => `${p}/var/log/${formula}.log`).find(exists)
 
 /**
- * A Postgres program: on the PATH, else in the formula's keg (postgresql@17 is keg-only, and
- * launchd's PATH is short).
+ * A Postgres program of the board's major: in the formula's keg first, so another major's pg_dump
+ * earlier on the PATH is never the one that runs (pg_dump refuses a server newer than itself);
+ * else on the PATH, else in Homebrew's bin.
  */
-export const findPgTool = (name: string, exists: (path: string) => boolean = existsSync): string | undefined =>
-  Bun.which(name) ?? brewPrefixes.flatMap((p) => [`${p}/opt/${formula}/bin/${name}`, `${p}/bin/${name}`]).find(exists)
+export const findPgTool = (
+  name: string,
+  exists: (path: string) => boolean = existsSync,
+  which: (name: string) => string | null = Bun.which,
+): string | undefined =>
+  brewPrefixes.map((p) => `${p}/opt/${formula}/bin/${name}`).find(exists) ??
+    which(name) ??
+    brewPrefixes.map((p) => `${p}/bin/${name}`).find(exists)
 
 export type RunResult = { readonly exitCode: number; readonly stdout: string; readonly stderr: string }
 

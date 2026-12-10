@@ -21,11 +21,29 @@ process: a restart drops what was pending, and a claim past its `until` is claim
 
 ## Start the board
 
-The board's database is Postgres 17 from Homebrew, on the machine that serves it. Install it once:
+The board's database is Postgres 18: a hosted one (Neon), or Homebrew's on the machine that serves
+it. Install Homebrew's once, even for a hosted database, since `board backup` needs its `pg_dump`:
 
 ```sh
-brew install postgresql@17
+brew install postgresql@18
+# only for a local database: give this major its own port, then start it
+sed -i '' 's/^#port = 5432/port = 5418/' "$(brew --prefix)/var/postgresql@18/postgresql.conf"
+brew services start postgresql@18
 ```
+
+### Postgres versions
+
+One major per project, pinned in the repo, so two projects on different majors run side by side:
+
+| What | Rule | Here |
+|---|---|---|
+| Pin | `.postgres-version` holds the major; `packages/cli/src/postgres.ts` (`major`) is what the CLI uses, and a test keeps the two equal | 18 |
+| Server | Homebrew's `postgresql@<major>`, one brew service and data folder per major | `postgresql@18` |
+| Port | 5400 + major. A major that was already on 5432 before this rule may stay there until it is retired | 5418 |
+| Programs | `pg_dump`, `psql`, `pg_isready` and `createdb` come from that major's keg (`$(brew --prefix)/opt/postgresql@<major>/bin`), not from whatever is first on the PATH: `pg_dump` refuses a server newer than itself | the CLI looks there first |
+
+To move to a new major: install its formula, set its port, change `.postgres-version` and `major`
+together, and restore a dump into it.
 
 Every setting is in `~/.config/agent-board/config.toml`, none in the shell's environment. Add a
 `[board]` table beside the top-level `url` and `token` (`agent-board init` writes those):
@@ -35,7 +53,7 @@ url = "http://localhost:8788/api/board"
 token = "…"                                 # the board's one token, for the owner and every role
 
 [board]
-# databaseUrl = "postgres://you@localhost:5432/agent_board" # default: agent_board on the brew service, as you
+# databaseUrl = "postgres://you@localhost:5418/agent_board" # default: agent_board on the brew service, as you
 # port = 8788                               # default: the url's port
 # files = "~/.local/state/agent-board/files" # attachments
 # ownerId = "token:user:pruett"             # who the token signs in as (the default)
@@ -44,11 +62,11 @@ token = "…"                                 # the board's one token, for the o
 ```
 
 Then `agent-board up` does the rest: it checks Postgres with `pg_isready`, starts the brew service
-when it is down (`brew services start postgresql@17`; launchd keeps it up across reboots after
+when it is down (`brew services start postgresql@18`; launchd keeps it up across reboots after
 that), creates the `agent_board` database when it is missing, and reports `postgres: running`,
 `started` or `failed: <reason>`. Then it opens `board serve` in Rex HQ's logs tab (the `ab-board`
 pane beside the runner) and the brew Postgres log under it (`ab-postgres`, tailing
-`$(brew --prefix)/var/log/postgresql@17.log`). When Postgres fails, `up` says why and does not
+`$(brew --prefix)/var/log/postgresql@18.log`). When Postgres fails, `up` says why and does not
 start `board serve`. An explicit `databaseUrl` wins over the default; `up` starts the brew service
 only for a database on this machine.
 
@@ -56,8 +74,8 @@ only for a database on this machine.
 (`autoMigrate`; Board needs no Postgres extension), listens on 127.0.0.1 when the url is loopback,
 and prints the backend, schema version, files folder and URL (the database URL without its
 password). When Postgres is not running it says so: `could not reach Postgres at
-postgres://you@localhost:5432/agent_board (connection refused): is it running? agent-board up starts
-it (brew services start postgresql@17)`; when the database is missing, that `agent-board up`
+postgres://you@localhost:5418/agent_board (connection refused): is it running? agent-board up starts
+it (brew services start postgresql@18)`; when the database is missing, that `agent-board up`
 creates it.
 
 Backups: `agent-board board backup` writes `pg_dump -Fc` dumps to

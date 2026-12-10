@@ -53,6 +53,15 @@ describe("protocol is browser-safe", () => {
   })
 })
 
+describe("the Postgres major is pinned once", () => {
+  test(".postgres-version, the CLI's formula and its local port agree", async () => {
+    const { formula, localPort, major } = await import("../packages/cli/src/postgres.ts")
+    expect(read(".postgres-version").trim()).toBe(String(major))
+    expect(formula).toBe(`postgresql@${major}`)
+    expect(localPort).toBe(5400 + major)
+  })
+})
+
 describe("running from source", () => {
   test("`bun run agent-board` and the CLI build never read the repo's .env", () => {
     const scripts = JSON.parse(read("package.json")).scripts

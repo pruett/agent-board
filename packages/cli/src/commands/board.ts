@@ -6,7 +6,7 @@ import { Console, Effect, FileSystem, Option, Path, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
 import { backupName, pgDumpTarget, toPrune } from "../backup.ts"
 import { Refused } from "../errors.ts"
-import { findPgTool } from "../postgres.ts"
+import { findPgTool, formula } from "../postgres.ts"
 import { type BoardConfig, expandHome, readBoardAuth, readBoardConfig, settingsPath, stateDir } from "../settings.ts"
 
 /** The `[board]` table, or a refusal saying how to add one. */
@@ -56,7 +56,7 @@ export const backup = Command.make(
     const paths = yield* Path.Path
     const dir = paths.resolve(expandHome(Option.getOrElse(o.dir, () => `${stateDir()}/backups`)))
     const pgDump = findPgTool("pg_dump")
-    if (pgDump === undefined) return yield* new Refused({ message: "pg_dump is not on the PATH; install it (brew install postgresql@17)" })
+    if (pgDump === undefined) return yield* new Refused({ message: `pg_dump is not installed; brew install ${formula}` })
     const cannot = (what: string) => (e: { readonly message: string }) => new Refused({ message: `could not ${what}: ${e.message}` })
     yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(Effect.mapError(cannot(`make ${dir}`)))
 

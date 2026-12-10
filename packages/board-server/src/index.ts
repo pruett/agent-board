@@ -158,7 +158,7 @@ export const databaseFailure = (what: string, databaseUrl: Redacted.Redacted<str
   if (reason === undefined) return failure(what, scrub)(cause)
   return new ServeError({
     message: scrub(
-      `could not reach Postgres at ${at} (${reason}): is it running?${local ? " agent-board up starts it (brew services start postgresql@17)" : ""}`,
+      `could not reach Postgres at ${at} (${reason}): is it running?${local ? " agent-board up starts it (brew services start postgresql@18)" : ""}`,
     ),
   })
 }

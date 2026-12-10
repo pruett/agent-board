@@ -9,7 +9,7 @@
  * the right, the HQ map (every project session and its agents, live); one logs tab holding, top to
  * bottom, `board serve` (`ab-board`) and the brew Postgres log tailed (`ab-postgres`) when
  * config.toml has a `[board]` table, after `up` has the board's Postgres running (brew services
- * start postgresql@17) with its database (createdb), and the runner (`ab-runner`). `up` adds only
+ * start postgresql@18) with its database (createdb), and the runner (`ab-runner`). `up` adds only
  * the missing panes, in their slots, and never opens a second logs tab. The runner opens each
  * project as its own Rex session after HQ.
  */

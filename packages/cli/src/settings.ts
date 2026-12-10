@@ -18,6 +18,7 @@ import { Role } from "@agent-board/protocol"
 import { Refused } from "./errors.ts"
 import { cachedOpValue, isOpReference, opAccountOf, readOpRef, tokenEnvName } from "./opRef.ts"
 import { type MachineId, machineId } from "./machineId.ts"
+import { localPort } from "./postgres.ts"
 import { encodeToml, parseToml, replaceTopLevel } from "./toml.ts"
 
 /** A board URL: http or https. */
@@ -369,10 +370,10 @@ export const BoardTable = Schema.Struct({
 
 /**
  * The board's database when `[board]` names none: \`agent_board\` on this machine's Homebrew
- * postgresql@17 service, as the current user (brew's initdb makes that user the superuser, no password).
+ * postgresql@18 service, as the current user (brew's initdb makes that user the superuser, no password).
  */
 export const defaultDatabaseUrl = (user: string = userInfo().username): string =>
-  `postgres://${encodeURIComponent(user)}@localhost:5432/agent_board`
+  `postgres://${encodeURIComponent(user)}@localhost:${localPort}/agent_board`
 
 /** Where `board serve` keeps files and `board backup` its dumps, by default. */
 export const stateDir = (env: Readonly<Record<string, string | undefined>> = process.env): string =>

@@ -23,7 +23,7 @@ import { MAIN, tempDir } from "./support/cli-board.ts"
 import { BUN } from "./support/cli-world.ts"
 import { orchestratorEnv } from "../packages/cli/src/commands/up.ts"
 import { awkPath, hookSettings } from "../packages/cli/scripts/bash-hook.ts"
-import { describeCheck, ensurePostgres, type RunResult, type Tools } from "../packages/cli/src/postgres.ts"
+import { describeCheck, ensurePostgres, findPgTool, type RunResult, type Tools } from "../packages/cli/src/postgres.ts"
 
 /** The agent settings in config.toml: harnesses, models, roles and env, layered over the built-in defaults. */
 describe("agents-config", () => {
@@ -511,7 +511,7 @@ describe("board-config", () => {
     })
 
     test("no databaseUrl: the local brew Postgres's agent_board as the current user; an explicit one wins", () => {
-      expect(defaultDatabaseUrl("kevin")).toBe("postgres://kevin@localhost:5432/agent_board")
+      expect(defaultDatabaseUrl("kevin")).toBe("postgres://kevin@localhost:5418/agent_board")
       const empty = decode({ url: "http://localhost:8788/api/board", board: {} })
       const derived = Option.getOrThrow(Exit.isSuccess(empty) ? empty.value : Option.none())
       expect(Redacted.value(derived.databaseUrl)).toBe(defaultDatabaseUrl())
@@ -625,7 +625,7 @@ describe("board-config", () => {
         auth: { token: Redacted.make(TOKEN), ownerId: "token:user:pruett", ownerHandle: "pruett" },
       }))).then(() => "started", (e: unknown) => messageOf(e))
       expect(message).toBe(
-        "could not reach Postgres at postgres://kevin@localhost:1/agent_board (connection refused): is it running? agent-board up starts it (brew services start postgresql@17)",
+        "could not reach Postgres at postgres://kevin@localhost:1/agent_board (connection refused): is it running? agent-board up starts it (brew services start postgresql@18)",
       )
     })
 
@@ -1307,7 +1307,7 @@ describe("postgres-up", () => {
           const line = [bin!.slice("/bin/".length), ...args].join(" ")
           calls.push(line)
           if (line.startsWith("pg_isready")) return { exitCode: state.up ? 0 : 2, stdout: "", stderr: "" }
-          if (line.startsWith("brew list")) return state.installed === false ? { exitCode: 1, stdout: "", stderr: "" } : ok("postgresql@17 17.6")
+          if (line.startsWith("brew list")) return state.installed === false ? { exitCode: 1, stdout: "", stderr: "" } : ok("postgresql@18 17.6")
           if (line.startsWith("brew services start")) {
             if (state.startFails) return { exitCode: 1, stdout: "", stderr: "Error: Failure while executing launchctl bootstrap" }
             if (state.startsUp !== false) state.up = true
@@ -1328,6 +1328,17 @@ describe("postgres-up", () => {
 
   const url = "postgres://kevin@localhost:5432/agent_board"
 
+  describe("the board's Postgres programs", () => {
+    test("pg_dump comes from the pinned major's keg, even when another major's is first on the PATH", () => {
+      const keg = "/opt/homebrew/opt/postgresql@18/bin/pg_dump"
+      expect(findPgTool("pg_dump", (p) => p === keg, () => "/opt/homebrew/bin/pg_dump")).toBe(keg)
+    })
+    test("without the keg, the one on the PATH; with neither, none", () => {
+      expect(findPgTool("pg_dump", () => false, () => "/usr/bin/pg_dump")).toBe("/usr/bin/pg_dump")
+      expect(findPgTool("pg_dump", () => false, () => null)).toBeUndefined()
+    })
+  })
+
   describe("up's Postgres check", () => {
     test("running, database there: nothing started or created", async () => {
       const { tools, calls } = fake({ up: true, db: true })
@@ -1339,8 +1350,8 @@ describe("postgres-up", () => {
     test("down: brew services start, wait, then createdb a missing database", async () => {
       const { tools, calls } = fake({ up: false, db: false })
       const check = await Effect.runPromise(ensurePostgres(url, tools))
-      expect(describeCheck(check)).toBe("postgres: started (brew services start postgresql@17); created database agent_board")
-      expect(calls).toContain("brew services start postgresql@17")
+      expect(describeCheck(check)).toBe("postgres: started (brew services start postgresql@18); created database agent_board")
+      expect(calls).toContain("brew services start postgresql@18")
       expect(calls.at(-1)).toBe("createdb --no-password -h localhost -p 5432 -U kevin agent_board")
     })
 
@@ -1348,13 +1359,13 @@ describe("postgres-up", () => {
       const said = async (state: Parameters<typeof fake>[0], at = url) =>
         describeCheck(await Effect.runPromise(ensurePostgres(at, fake(state).tools)))
       expect(await said({ up: false, startFails: true })).toBe(
-        "postgres: failed: brew services start postgresql@17: Error: Failure while executing launchctl bootstrap",
+        "postgres: failed: brew services start postgresql@18: Error: Failure while executing launchctl bootstrap",
       )
       expect(await said({ up: false, startsUp: false })).toStartWith(
-        "postgres: failed: started postgresql@17, but localhost:5432 is not accepting connections after 20s",
+        "postgres: failed: started postgresql@18, but localhost:5432 is not accepting connections after 20s",
       )
       expect(await said({ up: false, installed: false })).toBe(
-        "postgres: failed: Postgres at localhost:5432 is not accepting connections; brew install postgresql@17",
+        "postgres: failed: Postgres at localhost:5432 is not accepting connections; brew install postgresql@18",
       )
       expect(await said({ up: false }, "postgres://db.example:5432/agent_board")).toBe(
         "postgres: failed: Postgres at db.example:5432 is not accepting connections",
