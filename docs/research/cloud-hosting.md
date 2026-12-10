@@ -10,19 +10,20 @@ that is not on a primary page.
 **Put everything that runs on the Mac today on one small Linux VM in the cloud:** `board serve`,
 `gateway serve`, the runner and its Claude Code and Codex sessions, and cloudflared. Keep Neon as
 the database, in the VM's region. Give the VM its secrets through a 1Password service account. The
-Mac becomes a client. It reaches the board over Tailscale, Rex HQ shows the VM's sessions through
-`rex -S <vm>`, and it can run its own runner while it is awake.
+Mac becomes a client. It reaches the board over Tailscale, HQ runs in the VM's Rex server and the Mac's
+Rex app shows it, and the Mac can run its own runner while it is awake.
 
 | Piece | Recommendation | Monthly cost | Owner call |
 |---|---|---|---|
 | 1. Board + gateway | On the VM, both on loopback, as on the Mac today. The gateway is published by the same Cloudflare Tunnel, now run on the VM. The board is reachable only over Tailscale | VM: Hetzner CX23 **€5.99** (2 vCPU, 4 GB, EU) or a US VM; Tunnel $0 | Region (EU, cheapest, or US) |
-| 1b. Database | **Neon Launch**, in the VM's region, direct URL | **~$20** (always on at 0.25 CU) | Free (runs out mid-month) vs Launch |
+| 1b. Database | **Neon Launch**, which the board already uses (`config.toml:21`), in the VM's region, direct URL | **~$19** (always on at 0.25 CU), already paid today | Whether a personal board stays in the SuppCo Neon org |
 | 2. Runner + sessions | The runner on the VM with `--host rex` (a Rex server on the VM). Claude Code signs in with `claude setup-token` and Codex with `auth.json`, both on the owner's own subscriptions. The Mac runner joins when awake. Cloud agents (Devin, Claude cloud) are an addition, through the gateway | subscriptions as today | Accept the subscription terms risk (§2) |
-| 3. Secrets | A **1Password service account** limited to a new vault `Agent Board Server`, with its token in a root-only file on the VM. The runner already reads every `op://` value once at start | $0 (included in the subscription) | Create the vault and the service account |
+| 3. Secrets | A **1Password service account** limited to a new vault `Agent Board Server`, with its token in a root-only file on the VM, kept out of sessions' environment (see Security). The runner already reads every `op://` value once at start | $0 (included in the subscription) | Create the vault and the service account |
 | Tunnel now? | **Yes.** The tunnel's DNS record, credentials file and ingress rules move to the VM unchanged; only the service install differs | $0 | A domain on Cloudflare |
 
-The total is about **$27/month** on top of today's subscriptions (inference: €5.99 ≈ $7, plus Neon
-Launch ~$20).
+The new cost is the VM: about **$7/month** in the EU (€5.99), or ~$24–35 for a 4 GB VM in the US
+(DigitalOcean $24, Hetzner CPX21 €32.49). Neon Launch (~$19 always on) is already paid today. All
+in, about **$27/month** in the EU.
 
 ## 0. What has to move, from the code
 
@@ -32,7 +33,7 @@ Launch ~$20).
 | `gateway serve` | A Bun process on `:8790` in front of the board on loopback | docs/gateway.md |
 | The runner and its sessions | `claude` / `codex` / `devin` processes, git clones and worktrees, a host (Rex or headless) | README, "Run agents on a machine"; `packages/host-headless/src/index.ts` |
 | Secrets | `op://` values, read once by the runner and handed out over `op.sock` | `packages/cli/src/opShare.ts`; commit f2bbb24e5 |
-| Database | **Already Neon**: `[board].databaseUrl = "op://Personal/Agent Board/DATABASE_URL"` | `~/.config/agent-board/config.toml:23` |
+| Database | **Already Neon, on Launch** ("Launch plan, SuppCo org"): `[board].databaseUrl = "op://Personal/Agent Board/DATABASE_URL"` | `~/.config/agent-board/config.toml:21-23` |
 | Attachments | Nothing is stored yet: `~/.local/state/agent-board/files` does not exist | `ls ~/.local/state/agent-board` |
 | Backups | `board backup` (`pg_dump -Fc`). The latest dump is **4.4 MB** | `~/.local/state/agent-board/backups` |
 
@@ -61,10 +62,12 @@ was built around.
 - **The VM.**
   - **Hetzner** ([cost-optimized](https://www.hetzner.com/cloud/cost-optimized/), [regular](https://www.hetzner.com/cloud/regular-performance/)):
     - CX23 has 2 vCPU, 4 GB and 40 GB disk for €5.99. It is in the EU only (Nuremberg, Helsinki). CX22 is gone.
-    - The US region (Ashburn) lists only CPX11, 2 GB for **€17.99**.
-    - Every Create button read "currently unavailable" on the day, so check in the console.
+    - The US regions (Ashburn, Hillsboro) list CPX plans only: CPX11 2 GB **€17.99**, and the
+      cheapest 4 GB is CPX21 (3 vCPU, 80 GB) at **€32.49**.
+    - Every plan read "currently unavailable" on the day (re-checked 2026-12-10), so check in the console.
     - Prices rose on 2026-04-01 and 2026-06-15 ([statement](https://www.hetzner.com/pressroom/statement-price-adjustment/), [June](https://www.hetzner.com/pressroom/standardization-and-price-adjustment-of-our-server-products/)).
-  - **DigitalOcean's** smallest droplet is $4 for 512 MiB ([droplets](https://www.digitalocean.com/pricing/droplets)), which is too small for agent sessions. Its 4 GB price was not read **(unverified)**.
+  - **DigitalOcean's** smallest droplet is $4 for 512 MiB ([droplets](https://www.digitalocean.com/pricing/droplets)), which is too small for agent sessions. Its 4 GiB Basic droplet is **$24** (2 vCPU, 80 GiB), a
+    US option at about the price of Hetzner's CPX21.
   - **Size.** 4 GB is the floor for `--max 4` sessions plus `bun test` (inference). Start with `--max 2` and watch memory.
 - **Neon in the VM's region.** Neon measures ~5–10 ms per query within a region
   ([regional latency](https://neon.com/demos/regional-latency)); across the Atlantic expect ~80–100 ms
@@ -73,8 +76,10 @@ was built around.
 - **Neon plan.** On Free, compute suspends after 5 minutes idle and this can't be turned off; the
   plan includes 100 CU-hours a month ([pricing](https://neon.com/pricing),
   [scale to zero](https://neon.com/docs/introduction/scale-to-zero)). The runner's polling keeps the
-  compute on: 0.25 CU × 730 h ≈ 183 CU-h, so Free runs out mid-month. Launch is $0.106/CU-h, about
-  **$20/month** always on. *Cheaper alternative:* Postgres 18 on the VM itself ($0) with nightly
+  compute on: 0.25 CU × 730 h ≈ 183 CU-h, so Free runs out mid-month. Launch is $0.106/CU-h with
+  no monthly minimum, about **$19/month** always on, plus $0.35/GB-month storage; paid plans can
+  turn scale-to-zero off. The board is already on Launch, so this is not a new cost.
+  *Cheaper alternative:* Postgres 18 on the VM itself ($0) with nightly
   dumps copied off the box. That is one more thing to run, against the owner's wish for a hosted
   database.
 - **Blobs.** Keep `fsBlob` on the VM disk. Nothing is stored yet, and `board backup` should then tar
@@ -83,11 +88,15 @@ was built around.
 - **Publishing.**
   - The gateway keeps the Cloudflare Tunnel, with the same `config.yml`, as a systemd service
     (`cloudflared service install` on Linux).
-  - The board gets no public hostname. The Mac's CLI, the Rex palette, the HQ map and `needs-you`
-    reach it over Tailscale (`[board]` url = `http://<vm>.<tailnet>.ts.net:8788/api/board`,
-    listening on the tailnet address rather than loopback).
-  - That is a small settings change (inference). Today `board serve` binds 127.0.0.1 only when the
-    url is loopback (README).
+  - The board gets no public hostname. The Mac's CLI, the Rex palette and `needs-you` reach it
+    over Tailscale.
+  - **Don't** set the VM's `[board]` url to the tailnet name. `board serve` binds 127.0.0.1 only
+    when the url is loopback and **0.0.0.0** otherwise, and it has no listen-address setting (the
+    gateway has `[gateway] hostname`, `packages/cli/src/settings.ts:554`; the board does not,
+    `packages/board-server/src/index.ts:72-77`). On a VM with a public IP that puts the board on the
+    internet. Keep the VM's url `http://localhost:8788/api/board` and publish it to the tailnet with
+    `tailscale serve` (inference); the Mac's url is then `https://<vm>.<tailnet>.ts.net/api/board`.
+    Add a provider firewall that drops all inbound but Tailscale as a second guard.
 
 ## 2. Runner + agent sessions
 
@@ -121,9 +130,13 @@ was built around.
   - Rex can run a server on another machine (`rex server install ssh://HOST`) and drive it with
     `rex -S <host>` (`rex skill show`, "hosts"). Sessions would then live in the VM's Rex and keep
     running when the Mac disconnects.
-  - Whether `rex server` runs on Linux was not checked **(unverified)**. The fallback is
-    `--host headless`, with logs in `~/.local/state/agent-board/sessions`.
-  - The palette and the HQ map read the board, so they work from the Mac over Tailscale (inference).
+  - `rex server install ssh://HOST` installs Rex on a remote machine and "only supports Linux
+    today" (`rex skill show`, "Install Rex via SSH"), so a Linux VM is the supported case.
+    `--host headless` remains the fallback, with logs in `~/.local/state/agent-board/sessions`.
+  - The palette reads the board, so it works from the Mac over Tailscale. The HQ map does not move
+    for free: it reads sessions from the local Rex server and switches with `rex do session.select`
+    (`packages/cli/src/commands/map.ts:2,64`), with no `-S`. Run HQ itself in the VM's Rex and view
+    it from the Mac's Rex app, or the map shows only the Mac's sessions.
 - **Hooks.** Claude Code hooks and the CLI config live in `~/.claude` and `~/.config/agent-board`,
   so copy them to the VM. The dotfiles repo (`config.toml` is a stow link) can provide both.
 - **Worktrees and repo access.**
@@ -133,7 +146,7 @@ was built around.
     on the Mac.
   - `working_directory.<machine>` must be set for the VM's machine name.
 - **Backups.** `board backup` runs from a systemd timer in place of the launchd plist. Copy the
-  dumps off the VM (R2, or pull them to the Mac). Neon Launch also keeps up to 7 days of history
+  dumps off the VM (R2, or pull them to the Mac). Neon Launch also keeps history, 1 day by default and up to 7
   ([history window](https://neon.com/docs/postgres/backup-restore/history-window)).
 - **Two runners.** The README allows one runner per machine and many machines. The Mac's
   config.toml should `serve` only roles the VM does not, or none, so that the standing
@@ -145,7 +158,7 @@ was built around.
 |---|---|---|---|
 | Cost | included, up to 100 accounts, Individual/Families too ([secrets automation](https://www.1password.dev/secrets-automation)) | $0 | free Developer plan, 3 users ([pricing](https://www.doppler.com/pricing)) |
 | How | `OP_SERVICE_ACCOUNT_TOKEN` set, then `op read` with no prompt ([get started](https://www.1password.dev/service-accounts/get-started.md)) | a root-only `EnvironmentFile` or systemd credential; `$NAME` values in config.toml | its CLI injects env |
-| Catch | **can't read the Personal vault**: "You can't grant access to your built-in Personal, Private, or Employee vault". Move the board secrets to a new vault and change the `op://Personal/Agent Board/…` references. Limit on Individual/Families: 1,000 reads/hour per token and **1,000 requests/day per account** ([rate limits](https://www.1password.dev/service-accounts/rate-limits.md)) | secrets on disk with no rotation story; config.toml diverges from the Mac's | a second secret store |
+| Catch | **can't read the Personal vault**: "You can't grant a service account access to your built-in Personal, Private, or Employee vault, or your default Shared vault". Move the board secrets to a new vault and change the `op://Personal/Agent Board/…` references. Limit on Individual/Families: 1,000 reads/hour per token and **1,000 requests/day per account** ([rate limits](https://www.1password.dev/service-accounts/rate-limits.md)) | secrets on disk with no rotation story; config.toml diverges from the Mac's | a second secret store |
 
 **Recommend A.**
 - The runner already reads every `op://` value in config.toml once at start and shares them over
@@ -169,18 +182,31 @@ was built around.
 
   So scope each one: a dedicated vault, deploy keys per repo, and a gateway board token without
   `main`.
-- **Agents with `--permission-mode auto` on a server.** The VM holds nothing of the owner's beyond
-  these, which makes it safer than the Mac, where sessions see the whole home folder (inference).
+- **Every session can read every secret on the VM.** Sessions run as the runner's user and
+  inherit its environment (`packages/host-headless/src/index.ts:131`). `op.sock` is mode 0600 for
+  that same user, and "sessions never run `op`" is an environment check (`inSession`,
+  `packages/cli/src/opRef.ts:30`), not a boundary. So:
+  - an `OP_SERVICE_ACCOUNT_TOKEN` in the runner's environment reaches every session, and a
+    "root-only file" doesn't help once the runner has loaded it;
+  - the Claude and Codex tokens, the GitHub push credential and the Neon URL are all readable by
+    any agent running `--permission-mode auto`, including one reading text a cloud bot posted
+    through the public gateway (prompt injection).
+
+  Minimum: the runner drops `OP_SERVICE_ACCOUNT_TOKEN` from session environments (a code change),
+  and the vault holds only what the VM needs. Real isolation means sessions under a separate Unix
+  user from the runner, `board serve` and the gateway. The VM is smaller than the Mac's home folder,
+  but it is not a sandbox (inference).
 
 ## Phased plan
 
 1. **Now (Mac still the host):** finish the Cloudflare Tunnel (docs/gateway.md) so that cloud bots
-   can work. Switch Neon to Launch, or confirm the plan it is on. Nothing here is wasted, because
+   can work. Neon is already on Launch (config.toml); decide
+   whether it stays in the SuppCo org. Nothing here is wasted, because
    the tunnel moves to the VM as is.
 2. **The VM:**
    - Create the VM in Neon's region. Move Neon if the VM is in the EU.
-   - Install Tailscale, Bun, the agent-board CLI, `postgresql@18` client tools (for `board
-     backup`), `claude`, `codex`, `git` and cloudflared.
+   - Install Tailscale, Bun, the agent-board CLI, Postgres 18 client tools (`pg_dump` 18 for `board
+     backup`, e.g. PGDG's `postgresql-client-18`), `claude`, `codex`, `git` and cloudflared.
    - Create the 1Password service account and its vault.
    - Run `board serve`, `gateway serve`, the runner and cloudflared as systemd services, and the
      backup on a timer.
@@ -197,12 +223,9 @@ was built around.
 
 ## Not settled
 
-- Whether `rex server` runs on Linux. If it doesn't, phase 3 uses `--host headless` and the HQ map
-  loses live panes.
-- Hetzner availability, a US VM price for 4 GB, and DigitalOcean's 4 GB price: not read on
-  primary pages, or shown as unavailable.
+- Hetzner availability: every plan showed "currently unavailable" on 2026-12-10.
 - How much a 24/7 runner draws against Claude Max/Ultra weekly limits: not measured.
 - Whether Devin Pro/Max include the sessions API (the docs name Teams and Enterprise), and the
   dates of Anthropic's 2026 third-party-harness changes (secondary sources only).
-- The current Neon plan, and whether the pg `Pool` reconnects cleanly after a Neon suspend. That
-  matters only if the database stays on Free.
+- Whether the pg `Pool` reconnects cleanly after a Neon suspend. That matters only if
+  scale-to-zero stays on.
