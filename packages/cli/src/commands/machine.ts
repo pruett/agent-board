@@ -11,7 +11,8 @@ import * as Rex from "@agent-board/host-rex"
 import { manual } from "../assets.ts"
 import { jevClassifier } from "../jev.ts"
 import { loadAgents, opReferences, sessionAgent, sessionSecretEnv } from "../agentsConfig.ts"
-import { readOpRef } from "../opRef.ts"
+import { readOpRef, readOpRefAsync } from "../opRef.ts"
+import { configOpRefs, opSocketPath, serveOpShare } from "../opShare.ts"
 import { Refused, Usage } from "../errors.ts"
 import { json, printJson } from "../io.ts"
 import { machineId } from "../machineId.ts"
@@ -228,6 +229,22 @@ export const runner = Command.make(
       if (read._tag === "Failure") yield* Effect.logWarning("an agents env value could not be read; its sessions will fail", { reason: read.failure })
     }
     const orchestratorEnv = (yield* sessionAgent(agents, "orchestrator", {}, { resolveRefs: { account: settings.opAccount } })).env
+    // Share the config file's op:// values with this machine's other agent-board processes (the Rex
+    // palette, the map, board serve, the owner's commands), so 1Password asks once per runner (opShare.ts).
+    const configPath = yield* settingsPath()
+    const sharePath = opSocketPath(process.env)
+    const share = sharePath === undefined ? undefined : yield* Effect.try({
+      try: () =>
+        serveOpShare({
+          path: sharePath,
+          allowed: () => configOpRefs(configPath),
+          read: (ref) => readOpRefAsync(ref, process.env, settings.opAccount),
+        }),
+      catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+    }).pipe(
+      Effect.tapError((reason) => Effect.logWarning("could not share 1Password values; other agent-board processes will run op", { reason })),
+      Effect.orElseSucceed(() => undefined),
+    )
     const fallbackKey = orchestratorEnv.TYPESAFE_API_KEY ?? process.env.TYPESAFE_API_KEY
     const typesafeKey = fallbackKey === undefined || fallbackKey === "" ? undefined : Redacted.make(fallbackKey)
     const classifier = typesafeKey === undefined ? undefined : jevClassifier({
@@ -297,6 +314,7 @@ export const runner = Command.make(
       }),
     ]
     yield* Effect.all([...each, ...watch], { concurrency: "unbounded", discard: true }).pipe(
+      Effect.ensuring(Effect.sync(() => share?.stop())),
       Effect.provide(host),
       Effect.provide(Logger.layer([o.json ? Logger.consoleJson : Logger.consoleLogFmt])),
     )

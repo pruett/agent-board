@@ -18,6 +18,7 @@ import { databaseFailure, defaultHostname, describeDatabase, messageOf, serve } 
 import { sha256Hex } from "@board/auth-token"
 import { TestClock } from "effect/testing"
 import { clearOpCache, readOpRef } from "../packages/cli/src/opRef.ts"
+import { askRunner, configOpRefs, opRefsIn, opSocketPath, serveOpShare } from "../packages/cli/src/opShare.ts"
 import { captureLogs, defaultAgents, FakeBoard, FakeHost, layers, makeTask } from "./support/runner/fakes.ts"
 import { MAIN, tempDir } from "./support/cli-board.ts"
 import { BUN } from "./support/cli-world.ts"
@@ -963,6 +964,159 @@ esac
         `token: ${TOKEN_REF} is a 1Password reference, and a session never runs op`,
       )
       expect(calls()).toEqual([])
+    }, 30_000)
+  })
+
+  /**
+   * The runner shares the config file's op:// values over a socket (opShare.ts), so the Rex palette,
+   * the map, board serve and the owner's commands do not each run op (and prompt for 1Password).
+   */
+  describe("the runner shares op:// values", () => {
+    const DB_REF = "op://Personal/Agent Board/DATABASE_URL"
+    // A short directory: a unix socket's path must fit in 104 bytes on macOS.
+    const state = mkdtempSync("/tmp/ab-opshare-")
+    const share = (read: (ref: string) => Promise<Result.Result<string, string>>, allowed: ReadonlyArray<string> = [TOKEN_REF]) =>
+      serveOpShare({ path: opSocketPath({ XDG_STATE_HOME: state })!, allowed: () => new Set(allowed), read })
+
+    test("a reference in the config file gets the runner's value; concurrent asks share one read", async () => {
+      let reads = 0
+      const s = share(async () => {
+        reads++
+        await Bun.sleep(50)
+        return Result.succeed(TOKEN)
+      })
+      try {
+        const env = { XDG_STATE_HOME: state }
+        expect(await Promise.all([askRunner(TOKEN_REF, env), askRunner(TOKEN_REF, env)])).toEqual([TOKEN, TOKEN])
+        expect(reads).toBe(1)
+        expect(statSync(opSocketPath(env)!).mode & 0o777).toBe(0o600)
+        expect(statSync(join(state, "agent-board", "op")).mode & 0o777).toBe(0o700)
+      } finally {
+        s.stop()
+      }
+      expect(existsSync(opSocketPath({ XDG_STATE_HOME: state })!)).toBe(false)
+    })
+
+    test("any other 1Password item is refused, never read", async () => {
+      let reads = 0
+      const s = share(async () => {
+        reads++
+        return Result.succeed("other")
+      })
+      try {
+        expect(await askRunner("op://Personal/Bank/password", { XDG_STATE_HOME: state })).toBeUndefined()
+        expect(await askRunner("not a reference", { XDG_STATE_HOME: state })).toBeUndefined()
+        expect(reads).toBe(0)
+      } finally {
+        s.stop()
+      }
+    })
+
+    test("with a runner up, decoding the settings never runs op", async () => {
+      const s = share(async () => Result.succeed(TOKEN))
+      try {
+        const r = await decode({ ...good, token: TOKEN_REF }, { PATH: fakeOp.PATH, XDG_STATE_HOME: state })
+        expect(Result.isSuccess(r) && Redacted.value(r.success.token)).toBe(TOKEN)
+        expect(calls()).toEqual([])
+      } finally {
+        s.stop()
+      }
+    })
+
+    test("with no runner, or one that could not read it, op runs as before", async () => {
+      expect(Result.isSuccess(await decode({ ...good, token: TOKEN_REF }, { PATH: fakeOp.PATH, XDG_STATE_HOME: state }))).toBe(true)
+      expect(calls()).toHaveLength(1)
+      clearOpCache()
+      writeFileSync(fakeOp.log, "")
+      const s = share(async () => Result.fail("1Password is signed out or locked"))
+      try {
+        expect(Result.isSuccess(await decode({ ...good, token: TOKEN_REF }, { PATH: fakeOp.PATH, XDG_STATE_HOME: state }))).toBe(true)
+        expect(calls()).toHaveLength(1)
+      } finally {
+        s.stop()
+      }
+    })
+
+    test("a session never asks the runner", async () => {
+      let reads = 0
+      const s = share(async () => {
+        reads++
+        return Result.succeed(TOKEN)
+      })
+      try {
+        const r = await decode({ ...good, token: TOKEN_REF }, {
+          PATH: fakeOp.PATH,
+          XDG_STATE_HOME: state,
+          AGENT_BOARD_ROLE: "implementer",
+          AGENT_BOARD_MACHINE: "m1",
+        })
+        expect(Result.isFailure(r)).toBe(true)
+        expect(reads).toBe(0)
+        expect(calls()).toEqual([])
+      } finally {
+        s.stop()
+      }
+    })
+
+    test("[board] databaseUrl comes from the runner too", async () => {
+      const s = share(async (ref) => Result.succeed(ref === DB_REF ? "postgres://u@db.example/agent_board" : TOKEN), [TOKEN_REF, DB_REF])
+      try {
+        const raw = { url: "http://127.0.0.1:8788/api/board", board: { databaseUrl: DB_REF } }
+        const r = await Effect.runPromise(decodeBoardConfig(raw, "/x/config.toml", { PATH: fakeOp.PATH, XDG_STATE_HOME: state }))
+        expect(Option.isSome(r) && Redacted.value(r.value.databaseUrl)).toBe("postgres://u@db.example/agent_board")
+        expect(calls()).toEqual([])
+      } finally {
+        s.stop()
+      }
+    })
+
+    test("only the config file's op:// values are shared", () => {
+      expect([...opRefsIn({ token: TOKEN_REF, url: "http://x", board: { databaseUrl: DB_REF }, env: { K: KEY_REF, N: "$N" }, serve: ["lead"] })].sort())
+        .toEqual([DB_REF, KEY_REF, TOKEN_REF].sort())
+    })
+  })
+
+  /**
+   * A client command (not board serve, up or the runner) reads only the token: never [board]
+   * databaseUrl or the agents env, so it runs op at most once, and not at all with a runner up.
+   */
+  describe("a client command reads only the token", () => {
+    const home = mkdtempSync("/tmp/ab-opclient-")
+    const cfg = join(home, "cfg")
+    mkdirSync(join(cfg, "agent-board"), { recursive: true })
+    writeFileSync(
+      join(cfg, "agent-board", "config.toml"),
+      encodeToml({
+        url: "http://127.0.0.1:1/api/board",
+        machine: "m1",
+        serve: ["implementer"],
+        maxSessions: 1,
+        defaultRoot: home,
+        token: TOKEN_REF,
+        board: { databaseUrl: "op://Personal/Agent Board/DATABASE_URL" },
+        env: { TYPESAFE_API_KEY: KEY_REF },
+      }),
+      { mode: 0o600 },
+    )
+    const env = { PATH: fakeOp.PATH, HOME: home, XDG_CONFIG_HOME: cfg, XDG_STATE_HOME: join(home, "state") }
+    const inbox = () => Bun.spawnSync([BUN, "--no-env-file", MAIN, "inbox"], { env, stdout: "pipe", stderr: "pipe" })
+
+    test("with an op:// databaseUrl and agents env, `inbox` reads the token alone", () => {
+      const said = (p: ReturnType<typeof inbox>) => p.stdout.toString() + p.stderr.toString()
+      const proc = inbox()
+      expect(said(proc)).not.toContain(TOKEN)
+      expect(calls()).toEqual([`read --no-newline ${TOKEN_REF}`])
+    }, 30_000)
+
+    test("with a runner up, `inbox` runs no op at all", async () => {
+      const s = serveOpShare({ path: opSocketPath(env)!, allowed: () => configOpRefs(join(cfg, "agent-board", "config.toml")), read: async () => Result.succeed(TOKEN) })
+      try {
+        const proc = Bun.spawn([BUN, "--no-env-file", MAIN, "inbox"], { env, stdout: "pipe", stderr: "pipe" })
+        await proc.exited
+        expect(calls()).toEqual([])
+      } finally {
+        s.stop()
+      }
     }, 30_000)
   })
 })

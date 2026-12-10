@@ -17,6 +17,7 @@ import { Effect, FileSystem, Layer, Option, Path, Redacted, Result, Schema } fro
 import { Role } from "@agent-board/protocol"
 import { Refused } from "./errors.ts"
 import { cachedOpValue, isOpReference, opAccountOf, readOpRef, tokenEnvName } from "./opRef.ts"
+import { primeOpRef } from "./opShare.ts"
 import { type MachineId, machineId } from "./machineId.ts"
 import { localPort } from "./postgres.ts"
 import { encodeToml, parseToml, replaceTopLevel } from "./toml.ts"
@@ -90,6 +91,30 @@ const readSecret = (
   const given = fromEnv === undefined ? undefined : env[fromEnv]
   return given !== undefined && given !== "" ? Result.succeed(given) : readOpRef(ref, env, account)
 }
+
+/**
+ * Run `decode` after taking this machine's runner's values for the `op://` references among `refs`
+ * (opShare.ts), so the reads in it need no `op` while a runner is up. Only the references the
+ * command reads: a client command never asks for [board] databaseUrl or the agents env.
+ */
+const afterPriming = <A, E>(
+  refs: ReadonlyArray<unknown>,
+  env: Readonly<Record<string, string | undefined>>,
+  decode: () => Effect.Effect<A, E>,
+): Effect.Effect<A, E> => {
+  const wanted = refs.filter(isOpReference)
+  return wanted.length === 0
+    ? decode()
+    : Effect.promise(() => Promise.all(wanted.map((ref) => primeOpRef(ref, env)))).pipe(Effect.flatMap(decode))
+}
+
+/** The token reference a decode will read with `op`: none when the runner set AGENT_BOARD_TOKEN. */
+const tokenToRead = (raw: unknown, env: Readonly<Record<string, string | undefined>>): unknown =>
+  env[tokenEnvName] ? undefined : typeof raw === "object" && raw !== null ? (raw as { token?: unknown }).token : undefined
+
+/** The `[board]` table's own value for `key`, as written. */
+const boardValue = (raw: Record<string, unknown>, key: string): unknown =>
+  typeof raw.board === "object" && raw.board !== null ? (raw.board as Record<string, unknown>)[key] : undefined
 
 /** Which host the runner starts sessions in. Never stored: see `detectHost`. */
 export const HostName = Schema.Literals(["herdr", "rex", "headless"])
@@ -284,6 +309,12 @@ export const decodeSettings = (
   input: unknown,
   path: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
+): Effect.Effect<Settings, Refused> => afterPriming([tokenToRead(input, env)], env, () => decodeSettingsNow(input, path, env))
+
+const decodeSettingsNow = (
+  input: unknown,
+  path: string,
+  env: Readonly<Record<string, string | undefined>>,
 ): Effect.Effect<Settings, Refused> => {
   const given = input
   // No machine in the file: this machine's default name.
@@ -402,6 +433,13 @@ export const decodeBoardConfig = (
   raw: Record<string, unknown>,
   path: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
+): Effect.Effect<Option.Option<BoardConfig>, Refused> =>
+  afterPriming([boardValue(raw, "databaseUrl")], env, () => decodeBoardConfigNow(raw, path, env))
+
+const decodeBoardConfigNow = (
+  raw: Record<string, unknown>,
+  path: string,
+  env: Readonly<Record<string, string | undefined>>,
 ): Effect.Effect<Option.Option<BoardConfig>, Refused> => {
   if (!hasBoardTable(raw)) return Effect.succeed(Option.none())
   const table = Schema.decodeUnknownResult(BoardTable)(raw.board)
@@ -468,6 +506,13 @@ export const decodeBoardAuth = (
   raw: Record<string, unknown>,
   path: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
+): Effect.Effect<BoardAuth, Refused> =>
+  afterPriming([tokenToRead(raw, env), boardValue(raw, "tokens")], env, () => decodeBoardAuthNow(raw, path, env))
+
+const decodeBoardAuthNow = (
+  raw: Record<string, unknown>,
+  path: string,
+  env: Readonly<Record<string, string | undefined>>,
 ): Effect.Effect<BoardAuth, Refused> => {
   const table = Schema.decodeUnknownResult(BoardTable)(raw.board ?? {})
   if (Result.isFailure(table)) {

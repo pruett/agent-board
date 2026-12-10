@@ -8,6 +8,10 @@
  * as `AGENT_BOARD_TOKEN`; an agents `env` value under its own name); inside a session a reference
  * the environment does not cover is a refusal naming it.
  *
+ * Outside a session, a process first asks this machine's runner (opShare.ts), which read the config
+ * file's references when it started: so 1Password asks to be unlocked once per runner, not once per
+ * agent-board process (the Rex palette, the HQ map, board serve, the owner's commands).
+ *
  * When `op` is signed in to more than one account, the config file's `opAccount` (op's `--account`,
  * e.g. `my.1password.com`) says which to read from.
  */
@@ -44,6 +48,11 @@ export const clearOpCache = (): void => cache.clear()
 /** The value a reference was read as in this process, if it was; never calls `op`. */
 export const cachedOpValue = (ref: string): string | undefined => cache.get(ref)
 
+/** Keep a value read for this process by another way (the runner, opShare.ts), so `op` is not run for it. */
+export const rememberOpValue = (ref: string, value: string): void => {
+  cache.set(ref, value)
+}
+
 /** What `op`'s error says went wrong, as a reason naming the reference; never quotes a value. */
 const classify = (ref: string, stderr: string, code: number | null): string => {
   const said = stderr.trim()
@@ -61,6 +70,39 @@ const classify = (ref: string, stderr: string, code: number | null): string => {
   return `op read ${ref} failed (exit ${code ?? "?"}): ${line.slice(0, 300)}`
 }
 
+/** How to run `op read` for a reference, or why it cannot run. */
+const opRead = (
+  ref: string,
+  env: Readonly<Record<string, string | undefined>>,
+  account: string | undefined,
+): Result.Result<{ readonly argv: Array<string>; readonly env: Record<string, string> }, string> => {
+  if (inSession(env)) {
+    return Result.fail(
+      `${ref} is a 1Password reference, and a session never runs op: the runner hands sessions the value in their environment`,
+    )
+  }
+  const op = Bun.which("op", { PATH: env.PATH ?? "" })
+  if (op === null) return Result.fail(`op (the 1Password CLI) is not installed or not on the PATH, so ${ref} could not be read`)
+  return Result.succeed({
+    argv: [op, "read", "--no-newline", ...(account === undefined ? [] : ["--account", account]), ref],
+    env: Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined)),
+  })
+}
+
+/** What one finished `op read` gave: the value (now cached) or the reason it failed. */
+const opResult = (
+  ref: string,
+  ended: { readonly signal: unknown; readonly code: number | null; readonly stdout: string; readonly stderr: string },
+): Result.Result<string, string> => {
+  if (ended.signal !== null && ended.signal !== undefined) {
+    return Result.fail(`op read ${ref} did not finish within ${timeoutMs / 1000} seconds (is 1Password waiting to be unlocked?)`)
+  }
+  if (ended.code !== 0) return Result.fail(classify(ref, ended.stderr, ended.code))
+  if (ended.stdout === "") return Result.fail(`${ref} is empty in 1Password`)
+  cache.set(ref, ended.stdout)
+  return Result.succeed(ended.stdout)
+}
+
 /**
  * Read an `op://` reference with `op read` (from `account`, when given), once per process. Inside a
  * session it refuses without running `op`. The error is a reason naming the reference.
@@ -72,31 +114,37 @@ export const readOpRef = (
 ): Result.Result<string, string> => {
   const known = cache.get(ref)
   if (known !== undefined) return Result.succeed(known)
-  if (inSession(env)) {
-    return Result.fail(
-      `${ref} is a 1Password reference, and a session never runs op: the runner hands sessions the value in their environment`,
-    )
-  }
-  const op = Bun.which("op", { PATH: env.PATH ?? "" })
-  if (op === null) return Result.fail(`op (the 1Password CLI) is not installed or not on the PATH, so ${ref} could not be read`)
+  const how = opRead(ref, env, account)
+  if (Result.isFailure(how)) return Result.fail(how.failure)
   let proc: ReturnType<typeof Bun.spawnSync>
   try {
-    proc = Bun.spawnSync([op, "read", "--no-newline", ...(account === undefined ? [] : ["--account", account]), ref], {
-      env: Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined)),
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: timeoutMs,
-    })
+    proc = Bun.spawnSync(how.success.argv, { env: how.success.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs })
   } catch (cause) {
     return Result.fail(`could not run op to read ${ref}: ${cause instanceof Error ? cause.name : "spawn failed"}`)
   }
-  if (proc.signalCode !== null && proc.signalCode !== undefined) {
-    return Result.fail(`op read ${ref} did not finish within ${timeoutMs / 1000} seconds (is 1Password waiting to be unlocked?)`)
+  return opResult(ref, {
+    signal: proc.signalCode,
+    code: proc.exitCode,
+    stdout: proc.stdout?.toString() ?? "",
+    stderr: proc.stderr?.toString() ?? "",
+  })
+}
+
+/** `readOpRef` without blocking: for the runner, which keeps claiming while 1Password waits to be unlocked. */
+export const readOpRefAsync = async (
+  ref: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  account?: string,
+): Promise<Result.Result<string, string>> => {
+  const known = cache.get(ref)
+  if (known !== undefined) return Result.succeed(known)
+  const how = opRead(ref, env, account)
+  if (Result.isFailure(how)) return Result.fail(how.failure)
+  try {
+    const proc = Bun.spawn(how.success.argv, { env: how.success.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs })
+    const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
+    return opResult(ref, { signal: proc.signalCode, code, stdout, stderr })
+  } catch (cause) {
+    return Result.fail(`could not run op to read ${ref}: ${cause instanceof Error ? cause.name : "spawn failed"}`)
   }
-  if (proc.exitCode !== 0) return Result.fail(classify(ref, proc.stderr?.toString() ?? "", proc.exitCode))
-  const value = proc.stdout?.toString() ?? ""
-  if (value === "") return Result.fail(`${ref} is empty in 1Password`)
-  cache.set(ref, value)
-  return Result.succeed(value)
 }

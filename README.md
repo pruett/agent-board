@@ -189,7 +189,11 @@ agent-board itself runs (Rex inside Rex, Herdr inside Herdr, else Rex); `--host`
 names, such as `"my.1password.com"`, when op is signed in to more than one), so the file can live in a
 dotfiles repo; either is written back as written. Sessions never run `op` (an unlock prompt would hang them):
 the runner reads each reference once and hands sessions the values in their environment, the token
-as `AGENT_BOARD_TOKEN`, which a session's agent-board uses in place of the reference. A config file
+as `AGENT_BOARD_TOKEN`, which a session's agent-board uses in place of the reference. While a runner
+is up, other agent-board processes on the machine (the Rex palette, the HQ map, `board serve`, your own
+commands) ask it for the config file's references over a socket only you can open
+(`~/.local/state/agent-board/op/op.sock`) instead of running `op`, so 1Password asks to be unlocked
+once per runner; it never hands out any other 1Password item. A config file
 that is a symlink is written through to the file it points at.
 
 ```toml

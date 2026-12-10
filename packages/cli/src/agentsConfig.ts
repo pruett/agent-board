@@ -25,6 +25,7 @@ import {
 import builtInFile from "../config.defaults.toml" with { type: "toml" }
 import { Refused } from "./errors.ts"
 import { isOpReference, readOpRef, tokenEnvName } from "./opRef.ts"
+import { primeOpRef } from "./opShare.ts"
 import { BoardTable, expandHome, GatewayTable, RemoteTable, readRawConfig, readSettingsIfAny, Settings, settingsPath, tokenOpReference } from "./settings.ts"
 
 type Env = Record<string, string | undefined>
@@ -126,18 +127,24 @@ export const sessionAgent = (
   role: Role,
   boardSettings: Readonly<Record<string, string | undefined>> = {},
   options: { readonly resolveRefs?: { readonly account?: string | undefined } } = {},
-): Effect.Effect<SessionAgent, Refused> =>
-  Effect.fromResult(
-    resolveAgent(
-      agents,
-      role,
-      boardSettings,
-      process.env,
-      options.resolveRefs === undefined ? undefined : (ref) => readOpRef(ref, process.env, options.resolveRefs?.account),
-    ),
-  ).pipe(
-    Effect.mapError((e) => new Refused({ message: `agents file: ${e.reason}` })),
+): Effect.Effect<SessionAgent, Refused> => {
+  const resolveRefs = options.resolveRefs
+  const resolve = () =>
+    Effect.fromResult(
+      resolveAgent(
+        agents,
+        role,
+        boardSettings,
+        process.env,
+        resolveRefs === undefined ? undefined : (ref) => readOpRef(ref, process.env, resolveRefs.account),
+      ),
+    ).pipe(Effect.mapError((e) => new Refused({ message: `agents file: ${e.reason}` })))
+  if (resolveRefs === undefined) return resolve()
+  // The runner's values first (opShare.ts), so `op` runs only for what it could not give.
+  return Effect.promise(() => Promise.all(opReferences(agents).map((ref) => primeOpRef(ref, process.env)))).pipe(
+    Effect.flatMap(resolve),
   )
+}
 
 /** Every `op://` value in the agents config's env tables (the file's, each harness's, each role's). */
 export const opReferences = (agents: AgentsConfig): ReadonlyArray<string> => {
