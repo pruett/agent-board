@@ -34,7 +34,7 @@ Bot token records live in the board's Postgres, so the gateway runs where `[boar
    ```
 
    It prints the token once and its `[board] tokens` entry. Put the token in 1Password (say
-   `op://Agent Board/gateway/token`) and add the entry to `[board] tokens` (the JSON object of
+   `op://Personal/Agent Board/gateway_token`) and add the entry to `[board] tokens` (the JSON object of
    sha256 → `{id, handle, can}`), then restart `agent-board board serve`. `p/` needs `all` (claim,
    complete, block, cancel); without `main` in its `can`, the board itself refuses the gateway
    there, whatever a bot sends.
@@ -43,7 +43,7 @@ Bot token records live in the board's Postgres, so the gateway runs where `[boar
 
    ```toml
    [gateway]
-   boardToken = "op://Agent Board/gateway/token"   # or "$NAME"; required
+   boardToken = "op://Personal/Agent Board/gateway_token"   # or "$NAME"; required
    # port = 8790                 # default
    # hostname = "127.0.0.1"      # default: loopback, so only a tunnel publishes it
    # boardUrl = "…/api/board"    # default: the top-level url
@@ -119,13 +119,13 @@ bot ──https──▶ Cloudflare edge ──▶ cloudflared (LaunchAgent) ─
    change both together.
 
 4. **Keep the secrets in 1Password, not only on disk.** The credentials file runs this one tunnel and
-   nothing else; `cert.pem` manages all of them. Store both as documents in the `Agent Board` vault;
+   nothing else; `cert.pem` manages all of them. Store both as documents in the `Personal` vault (next to the `Agent Board` item);
    delete `cert.pem` from disk at the end of step 5, once `tunnel info` (which needs it) shows the
    connector (bring it back with `op document get` when you next need to create, route or delete):
 
    ```sh
-   op document create ~/.cloudflared/$TUNNEL_ID.json --vault "Agent Board" --title "agent-board-gw tunnel credentials"
-   op document create ~/.cloudflared/cert.pem --vault "Agent Board" --title "cloudflared cert.pem"
+   op document create ~/.cloudflared/$TUNNEL_ID.json --vault Personal --title "agent-board-gw tunnel credentials"
+   op document create ~/.cloudflared/cert.pem --vault Personal --title "cloudflared cert.pem"
    ```
 
    The credentials file stays on disk (`0600`): launchd starts cloudflared at login with no
@@ -133,7 +133,7 @@ bot ──https──▶ Cloudflare edge ──▶ cloudflared (LaunchAgent) ─
    you restore from. On a new Mac, or after a wipe, write it back at install time:
 
    ```sh
-   op document get "agent-board-gw tunnel credentials" --vault "Agent Board" --out-file ~/.cloudflared/$TUNNEL_ID.json   # mode 0600
+   op document get "agent-board-gw tunnel credentials" --vault Personal --out-file ~/.cloudflared/$TUNNEL_ID.json   # mode 0600
    ```
 
    (`cloudflared tunnel token agent-board-gw` prints a tunnel token, an alternative to the file that
@@ -179,7 +179,7 @@ on `CF-Connecting-IP` because cloudflared's peer is loopback (see "Failed sign-i
 
 ```sh
 cloudflared service uninstall                          # stop publishing; the tunnel stays, reinstall to resume
-op document get "cloudflared cert.pem" --vault "Agent Board" --out-file ~/.cloudflared/cert.pem
+op document get "cloudflared cert.pem" --vault Personal --out-file ~/.cloudflared/cert.pem
 cloudflared tunnel cleanup agent-board-gw              # drop stale connections, if delete refuses
 cloudflared tunnel delete agent-board-gw
 rm ~/.cloudflared/config.yml ~/.cloudflared/$TUNNEL_ID.json ~/.cloudflared/cert.pem
