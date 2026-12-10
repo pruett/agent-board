@@ -15,3 +15,5 @@ The board is Vercel Board on Postgres, served by `agent-board board serve` (READ
 | `packages/board-server` | Board + `postgres()` + auth-token + blob-fs in `Bun.serve`; loaded only by `board serve` |
 | `adapters/auth-token` | Bearer tokens → `token:user:*` principals |
 | `adapters/blob-fs` | Board's `BlobStore` in a folder |
+
+When writing Effect code, read `node_modules/effect/AGENTS.md` first, then `node_modules/effect/src` and `node_modules/effect/ai-docs` for idiomatic usage: they are the installed version's own source and agent docs (search tools skip `node_modules`, so open the paths directly). Never edit them.
