@@ -5,6 +5,15 @@
  */
 import { Schema } from "effect"
 
+/**
+ * What the bot sent doesn't fit the verb's input: `message` names each field and why (a missing or
+ * misspelled field, a wrong type, text too long). Never part of a verb's own failures: the API
+ * answers it before the verb runs.
+ */
+export class BadInput extends Schema.TaggedError<BadInput>()("BadInput", {
+  message: Schema.String,
+}, { httpApiStatus: 400 }) {}
+
 /** No bot token, or one this board doesn't know, or a revoked one. */
 export class Unauthorized extends Schema.TaggedError<Unauthorized>()("Unauthorized", {
   message: Schema.String,

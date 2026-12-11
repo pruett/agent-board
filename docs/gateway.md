@@ -286,7 +286,9 @@ token id and the claim, and `done`, `fail`, `ask`, `wait`, `assign` and `renew` 
 claim still holds the task. A claim lapses as a runner's does unless renewed (`renew` well inside
 the board's lease); then the task is ready again for anyone.
 
-**Errors** (JSON, `_tag` and `message`): 400 bad input; 401 `Unauthorized` (no, unknown or revoked
+**Errors** (JSON, `_tag` and `message`): 400 `BadInput` (the body doesn't fit the verb's input; the
+message names each field and why, and any field the verb doesn't have: `bad input for assign (its
+fields: task, to, brief, after, project): to: Missing key; role: not a field of assign`); 401 `Unauthorized` (no, unknown or revoked
 token); 403 `Refused` with `reason` `NotAllowed` (chain rules, an orchestrator token), `OutOfScope`
 (another project, main, or a task that isn't there: the gateway's token can't tell them apart, and
 never passes on the board's own message), `NotHeld`; 409 `Conflict` (the board refused: wrong state, text too long); 413 body

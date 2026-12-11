@@ -25,7 +25,7 @@ import {
   type TaskId,
 } from "@agent-board/protocol"
 import { BotTokenStore, isServedRole, type ResolvedBot, resolve, unservedReason } from "@agent-board/bot-tokens"
-import { BotAuth, GatewayApi } from "./api.ts"
+import { BadInputsLive, BotAuth, GatewayApi } from "./api.ts"
 import { Conflict, RateLimited, Refused, Unauthorized, Unavailable, type VerbError } from "./errors.ts"
 import { type McpDeps, mcpLayer, mcpPath, type McpRecord } from "./mcp.ts"
 import { noSkills, type Protocol, scopeWords, Session, type SkillLibrary, verbList, type VerbName, verbs } from "./verbs.ts"
@@ -356,6 +356,7 @@ export const gatewayRoutes = (
   Layer.mergeAll(
     HttpApiBuilder.layer(GatewayApi).pipe(
       Layer.provide([VerbsLive(options), HealthLive]),
+      Layer.provide(BadInputsLive),
       Layer.provideMerge(BotAuthLive(options)),
     ),
     McpLive(options, write, now),

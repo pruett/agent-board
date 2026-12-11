@@ -243,6 +243,44 @@ describe("gateway: a bot works a task", () => {
     await gw.dispose()
   })
 
+  test("input the verb's schema refuses is 400 with a JSON BadInput naming the field, not an empty body", async () => {
+    const gw = gateway()
+    const lead = await token("lead", P)
+    lines = []
+    // 'role' for 'to': the missing field and the one the verb doesn't know are both named.
+    const assign = await call(gw, "assign", lead.plaintext, { task: "123", role: "implementer", brief: "do it" })
+    expect(assign.status).toBe(400)
+    expect(assign.headers.get("content-type")).toContain("application/json")
+    expect(assign.body._tag).toBe("BadInput")
+    expect(assign.body.message).toMatch(/\bto: /)
+    expect(assign.body.message).toContain("role: not a field of assign")
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ token: lead.id, verb: "assign", status: 400, error: "BadInput" })
+    // 'id' for 'task'.
+    const thread = await call(gw, "thread", lead.plaintext, { id: "123" })
+    expect(thread.status).toBe(400)
+    expect(thread.body).toMatchObject({ _tag: "BadInput" })
+    expect(thread.body.message).toMatch(/\btask: /)
+    expect(thread.body.message).toContain("id: not a field of thread")
+    // A wrong value names its field, and a long one is not sent back.
+    const long = await call(gw, "remember", lead.plaintext, { text: "x".repeat(10_001) })
+    expect(long.body).toMatchObject({ _tag: "BadInput" })
+    expect(long.body.message).toMatch(/\btext: /)
+    expect(long.body.message.length).toBeLessThan(600)
+    // A body that isn't JSON at all.
+    const notJson = await gw.fetch(new Request("http://gateway.test/v1/thread", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${lead.plaintext}` },
+      body: "{not json",
+    }))
+    expect(notJson.status).toBe(400)
+    expect(await notJson.json()).toMatchObject({ _tag: "BadInput" })
+    // The token is still checked first: no schema detail without one.
+    const anonymous = await call(gw, "assign", undefined, { role: "implementer" })
+    expect(anonymous.status).toBe(401)
+    expect(anonymous.body._tag).toBe("Unauthorized")
+    await gw.dispose()
+  })
+
   test("what a bot posts is capped and plain: too long or with control characters is 400, before the board", async () => {
     const gw = gateway()
     const bot = await token("implementer", P)
