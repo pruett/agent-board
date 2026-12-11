@@ -5,24 +5,32 @@ https://claude.ai/artifact/6JTmLg5Y9Vk35QrvNbsu4Y). Where today's code differs, 
 
 ## Phases
 
-Six phases, in this default order (`pipeline.toml`):
+Five phases, in this default order (`pipeline.toml`):
 
-    intake → build → verify → review → ship → learn
+    plan → build → verify → review → learn
 
 - Names carry no numbers. The order is a default; an agent may enter at any phase.
-- There is no Delegate phase (folded into Intake) and no Watch phase (dropped for now).
+- Review is per PR, then the project (the owner's decision: "per PR + project close"): each row's
+  review gets its PR merge-ready, and one review of the whole project merges every PR on the
+  owner's yes. There is no separate merge phase.
 - Each phase is a folder, shipped as defaults in the repo and overridable by files in
   `~/.config/agent-board/`:
 
       phases/
-        intake/  phase.toml  prompt.md  prd.md  evals/
+        plan/    phase.toml  prompt.md  prd.md
         build/   phase.toml  prompt.md
-        verify/ review/ ship/ learn/   (same shape; prompts drafted later)
-      pipeline.toml    order = ["intake", "build", "verify", "review", "ship", "learn"]
+        verify/  phase.toml  prompt.md
+        review/  phase.toml  prompt.md  project.md
+        learn/   phase.toml  prompt.md
+      pipeline.toml    order = ["plan", "build", "verify", "review", "learn"]
       intents.toml     global intents: meaning (Jev's criteria), goes_to, do
 
 - `phase.toml`: `name`, `takes` (input record), `output`, `time_box`. No agent field: a phase
   never names its agent.
+- Two prompts in one phase: a folder with a `project.md` uses it, in place of `prompt.md`, for a
+  task of that phase with no Tasks row (no `ab.row`). Review's `prompt.md` reviews one row's PR;
+  its `project.md` is the project's review (`packages/cli/src/phases.ts`, runner
+  `buildPhasePrompt`).
 - Config files say how the platform runs; board documents (org rules doc, PRDs) hold what agents
   know. No separate rules repo.
 
@@ -33,11 +41,11 @@ Six phases, in this default order (`pipeline.toml`):
 
   | intent | goes to |
   |---|---|
-  | question | Intake: research, answer, stop |
-  | work | Intake: PRD with Tasks, then the owner's approval, then Build |
-  | change | Intake: update the PRD (Tasks included); running tasks are told |
+  | question | Plan: research, answer, stop |
+  | work | Plan: PRD with Tasks, then the owner's approval, then Build |
+  | change | Plan: update the PRD (Tasks included); running tasks are told |
   | rule | the org rules doc (`rules update`) |
-  | close | Ship: wrap up and close the project |
+  | close | Review, for the whole project (`project review <name>`): merge every PR, close |
   | unclear | back to the owner with one question |
 
 - Jev classifies every new request the owner starts, from any surface: a thread in `main`,
@@ -55,9 +63,9 @@ Six phases, in this default order (`pipeline.toml`):
 - Commands: `prd show`, `prd update --reason --file`, `prd append <section> <text>`. Every
   write names the version it read; a stale write is refused (re-read and retry).
 - A PRD write posts a notice to every running task in the project: "PRD v3 → v4: <reason>".
-- PRD template (`phases/intake/prd.md`, sections marked * are required to move on): Source*,
-  Goal*, Acceptance, Scope, Verify plan, Decisions*, Research notes, Unknowns, Tasks*, Log.
-  Tasks is one row per build task: `id | what | files | after | agent`.
+- PRD template (`phases/plan/prd.md`, sections marked * are required to move on): Source*,
+  Goal*, Acceptance, Scope, Verify plan, Decisions*, Design, Research notes, Unknowns, Tasks*, Log.
+  Tasks is one row per build task: `id | what | files | after | agent | base | verify`.
 - One org rules doc (org context, key `rules`), same mechanics: `rules update`. Org-wide notes
   and standing rules move there. Sent with every phase prompt.
 
@@ -72,7 +80,13 @@ Six phases, in this default order (`pipeline.toml`):
   itself; there is no per-task skills column.
 - The owner's request is quoted inside `<owner_request>` tags; a PRD inside `<prd>`, a task
   inside `<task>`.
-- The drafts for Intake and Build are in the review page; port them as written.
+- Every phase's prompt is the review page's latest draft, ported 2026-12-11: review's `prompt.md`
+  holds the per-PR merge-ready steps, its `project.md` the project's ask, merge and close.
+- Placeholders a phase task fills from the board (runner `buildPhasePrompt`): `{{base}}` (`ab.base`),
+  `{{pr}}` and `{{head_sha}}` (`ab.pr`, `ab.head`), `{{returned}}` (a section with the findings
+  verify or review sent back), `{{proof}}` (verify's result, for review), `{{prs}}` and `{{misses}}`
+  (protocol `Read.report`, for the project's review and learn). Each gets a line saying so when the
+  board has no data.
 
 ## Agents and routes
 
@@ -85,12 +99,12 @@ Six phases, in this default order (`pipeline.toml`):
       build.web = "devin-cloud"   build.backend = "claude"   review = "codex"   verify = "claude"
       # no route: open for any bot to claim (pull)
 
-- Intake fills each Tasks row's agent from the routes. The owner changes any of them at approval.
+- Plan fills each Tasks row's agent from the routes. The owner changes any of them at approval.
   Precedence: task override (`approve --agent T2=…`, or editing the row) > route > open (pull).
 
 ## The one human gate
 
-- Intake writes the PRD with its Tasks, saves it, then asks once: `ask --owner-call --approval`.
+- Plan writes the PRD with its Tasks, saves it, then asks once: `ask --owner-call --approval`.
 - The owner approves with `agent-board approve <project> [--agent T2=grok-cloud]`, owner token
   only, from any surface (CLI, gateway MCP/HTTP). No agent can approve; `relay` does not count.
 - Approve labels the project `approved` and the board starts one build task per Tasks row, with
@@ -98,8 +112,9 @@ Six phases, in this default order (`pipeline.toml`):
 - `agent-board release show <project>` prints the release request: PRD summary, open decisions
   with defaults, and a swarm table (task, files, build/verify/review agent) generated by the
   board from the PRD, not typed by an agent.
-- The board moves each task build → verify → review per `pipeline.toml`.
-- A builder's `ask`, or a task that keeps failing, starts a short Intake run with intent
+- The board moves each task build → verify → review per `pipeline.toml`, then reviews the
+  project once (see "Review: per PR, then the project").
+- A builder's `ask`, or a task that keeps failing, starts a short plan run with intent
   `change` that updates the PRD.
 
 ### As built (packages/protocol Release.ts, Approval.ts, ApprovalLive.ts, TalkLive.ts)
@@ -108,14 +123,15 @@ Six phases, in this default order (`pipeline.toml`):
   `ab.approval = <project>`; the project is the caller's, the task's, or the one its request was
   triaged for. The owner's `inbox` marks that task "awaiting approval".
 - Tasks rows: a Markdown table whose header row names its columns, in any order (`id`, `what`,
-  `files` required; `after`, `agent` optional). No header, or a row with an empty id, is a
+  `files` required; `after`, `agent`, `base`, `verify` optional; `base` goes on the build task as
+  `ab.base`, and `base` and `verify` follow the agent in its brief). No header, or a row with an empty id, is a
   problem that refuses approval. An optional
   `repo` (or `area`) column picks `build.<repo>`, else a file's `<area>:` prefix, else its first
   folder when a `build.<folder>` route exists. The row's agent counts for build only; verify and
   review come from `[routes]` (`verify`, `review`, or `verify.<area>`); no route: open.
-- Per row the board runs the phases from `build` up to (not including) `ship` in `pipeline.toml`'s
-  order. Roles: build → implementer, verify and review → reviewer, intake → orchestrator. Every
-  phase task is in `p/<project>/work`, kind `assign`.
+- Per row the board runs the phases from `build` through `review` in `pipeline.toml`'s order.
+  Roles: build → implementer, verify and review → reviewer, plan and learn → orchestrator. Every
+  row's phase task is in `p/<project>/work`, kind `assign`; learn is in `p/<project>`.
 - `approve` refuses any role but the owner (strict or not), a PRD with problems (no Goal, no Tasks
   rows, an unknown or circular `after`, a blocking decision without a default), and a second
   approval. It checks the PRD with any `--agent` edits before writing anything, so a refused
@@ -129,18 +145,25 @@ Six phases, in this default order (`pipeline.toml`):
   (its claim retired) can run again and makes only the missing rows. A build task's `needs` are
   the build tasks of the rows in its `after`. Once every row has its task, approve labels the
   project's note in `context/org` `ab.approved = <PRD version>` and replies as the owner in each
-  waiting approval thread, naming the ask, so the intake's watch wakes the intake task.
-- `done` on a phase task makes the next phase's task from `ab.next`, assigned from it. `ask` on a
-  phase task (build, verify, review) makes a task for the orchestrator in `p/<project>`, kind
-  `ask`, labelled `ab.phase = intake`, `ab.intent = change`, about the asking task; its answer
-  wakes the task. `fail` on a phase task reopens it the first time (`ab.failures = 1`); the second
-  time it stays failed and the same intake task is made, kind `failed`, whose answer reopens it.
+  waiting approval thread, naming the ask, so the take-in watch wakes the plan task.
+- `done` on a phase task records the PR link and head SHA its result names (`ab.pr`, `ab.head`),
+  then makes the next phase's task from `ab.next`, assigned from it. `ask` on a phase task (build,
+  verify, review) makes a task for the orchestrator in `p/<project>`, kind `ask`, labelled
+  `ab.phase = plan`, `ab.intent = change`, about the asking task; its answer wakes the task. `fail`
+  on a build task reopens it the first time (`ab.failures = 1`); the second time it stays failed
+  and the same plan task is made, kind `failed`, whose answer reopens it.
+- `fail` on a row's verify or review task sends the row back to build: the task fails with the
+  findings, and the board makes a new build task for the row (`ab.returned` = the failed task,
+  `ab.returns` counted), assigned from it, with the first build's agent and `ab.next`, carrying the
+  branch, worktree and PR. Its prompt shows the findings (`{{returned}}`); verify and review run
+  again after it. The second send-back of a row goes to a plan `change` instead, like a second
+  failure.
 
 Labels on every phase task, for the runner and gateway to read:
 
 | label | value |
 |---|---|
-| `ab.phase` | `build`, `verify`, `review` (`intake` on the change task) |
+| `ab.phase` | `build`, `verify`, `review` (no `ab.row`: the project's review), `learn` (`plan` on the change task) |
 | `ab.agent` | the resolved agent (an `[agents]` name); absent: open for any bot |
 | `ab.row` | the PRD Tasks row id (`T2`) |
 | `ab.next` | the phases still to come, `verify:claude review:codex` (`-`: open) |
@@ -148,6 +171,10 @@ Labels on every phase task, for the runner and gateway to read:
 | `ab.failures` | how many times it failed |
 | `ab.ticket` | the PRD's ticket (Source), on build tasks; names the branch |
 | `ab.branch`, `ab.workspace` | written by whoever makes the worktree or clone; copied to the next phase's task; fill `{{branch}}` and `{{workspace}}` |
+| `ab.base` | the row's `base` cell at approval, else the base the runner cut the branch from; copied along; fills `{{base}}` |
+| `ab.pr`, `ab.head` | the PR link and head SHA a phase's `done` names (build's first); copied along; fill `{{pr}}`, `{{head_sha}}` |
+| `ab.close` | the phases that close the project, with agents (`review:codex learn:-`), from approval; copied along |
+| `ab.returned`, `ab.returns` | on a build task verify or review sent back: that task, and how many send-backs the row has had |
 
 The phase prompt fills `{{prd}}`, `{{prd_version}}`, `{{org_rules}}` (the rules doc, else the
 notes) and `{{open_projects}}`: protocol `phaseDocs(project)` reads them from the board, for
@@ -157,7 +184,7 @@ notes) and `{{open_projects}}`: protocol `phaseDocs(project)` reads them from th
 
 - A task labelled `ab.phase` gets that phase's prompt; one without gets `roles.<role>.phase`'s,
   else its role's prompt as before. Take-in labels each new thread of the owner's in main
-  `ab.phase = intake`, so the orchestrator's session gets the intake prompt.
+  `ab.phase = plan`, so the orchestrator's session gets the plan prompt.
 - Standing sessions (orchestrator, lead): the phase prompt ends with the standing text and the
   task's id, and it is also the follow-up a running standing session is sent; no time box (one
   session holds many tasks). A one-task session's time box runs per claim, so waiting on an
@@ -166,12 +193,43 @@ notes) and `{{open_projects}}`: protocol `phaseDocs(project)` reads them from th
   `#123`); the branch is then `<ticket>-<slug>-<task id>`.
 - A runner claims only tasks whose `ab.agent` has `reach = "local"` in `[agents]`, or that have no
   `ab.agent`; a cloud agent's task stays for its cloud host or a pull bot.
-- Before a build session it makes the worktree and labels the task `ab.branch` and `ab.workspace`
-  (with the session's start line); verify and review inherit them and run in that worktree when it
-  is on the machine.
+- An `[agents.<name>]` entry may name a `harness` and `model`. A local session of a task whose
+  `ab.agent` names that agent runs them over its role's (when they differ from the role's harness):
+  built in, `claude` runs claude and `codex` runs codex, so a review routed to codex is a different
+  model family from the builder.
+- Before a build session it makes the worktree, cut from `ab.base` (else origin/HEAD, then recorded
+  as `ab.base`), and labels the task `ab.branch` and `ab.workspace` (with the session's start line);
+  verify and review inherit them and run in that worktree when it is on the machine. A build task
+  sent back inherits them too and goes on in the same worktree.
 - The gateway serves `release_show` and `approve` to owner tokens (planned with the gateway
   machine's `[routes]` and pipeline), and `ask` takes `approval`; the CLI's remote mode has
   `release show` and `approve`.
+
+## Review: per PR, then the project
+
+As built (packages/protocol Closing.ts, TalkLive.ts, TakeInLive.ts, ReadLive.ts `report`).
+
+- Each row's review reviews its PR and, on approve, gets it merge-ready: conflicts, triage of every
+  PR thread, red checks, the final PR body, and verify's proof and its own approval at the current
+  head. It never merges. A change to the code goes back to build with `fail`.
+- When a row's review is `done` and every row's latest phase task is a completed review, the board
+  starts one review of the whole project: a review task with no `ab.row` in `p/<project>/work`,
+  routed per `ab.close` (`[routes] review` at approval), its `ab.next` the phases after it (learn).
+  It is posted under the id `ab:review:<project>`, so two reviews finishing at once start one.
+- `agent-board project review <name>` (owner or orchestrator; what the close intent runs) starts
+  it at once, whatever the rows' state; it gives the same task when one exists.
+- Its prompt is review's `project.md`, with `{{prs}}`: one line per row's PR from the project's
+  report. It asks the owner once with `ask --owner-call`: a project-level phase task has no thread
+  of the owner's, so the ask is a new thread in main (`❓ <project>: <question>`, `ab.asking`), shown
+  in the owner's `inbox` and `question`; the take-in watch passes the owner's reply on and wakes the
+  task (it never takes an agent's thread in as a request). On the owner's yes it merges in the
+  order of the Tasks' `after`, moves the ticket, removes the worktrees and branches, and posts
+  `agent-board report --project <name>` as the closing report.
+- Its `done` starts learn (orchestrator, `p/<project>`), whose `{{misses}}` are the report's misses:
+  failures, time-outs, send-backs, and the questions and failures raised to the plan phase.
+- `agent-board report --project <name>` (read only): per row its latest phase task and state, PR,
+  head, worktree (present on this machine or removed), failures, time-outs and send-backs; the
+  project-level tasks; the misses.
 
 ## Code, not prompts
 
@@ -180,7 +238,8 @@ notes) and `{{open_projects}}`: protocol `phaseDocs(project)` reads them from th
 - Worktrees: before a build session the runner runs `git worktree add` (branch named by the org
   rule) and starts the session there; today every session starts in the main checkout
   (`packages/runner/src/Runner.ts:348`). Cloud agents get a branch name in their own clone.
-  Ship removes the worktree after merge. The runner also makes sure the checkout exists.
+  The project's review removes the worktrees after merge (`agent-board worktree remove <task>`).
+  The runner also makes sure the checkout exists.
 - Build: test first for bug fixes only.
 
 ## Access, push and pull
@@ -189,7 +248,7 @@ notes) and `{{open_projects}}`: protocol `phaseDocs(project)` reads them from th
   checks behind `strict = false` (`packages/protocol/src/chain.ts`). As built: `strict` in
   config.toml, false when absent, passed to the protocol as `Caller.strict`; a Caller without it
   (the gateway's, today) stays strict. Owner-only actions (`approve`, `rules update`) never relax;
-  the rule intent's intake appends to the rules doc's Log with `remember` instead.
+  the rule intent's plan run appends to the rules doc's Log with `remember` instead.
 - Push and pull share one core: both end with a per-task token. Push: a cloud host starts the
   vendor session and renews the claim. Pull: a bot's identity token claims through the gateway.
 - Skills are served by the board: MCP tool `get_skill`, CLI `agent-board skill show`, or inlined,

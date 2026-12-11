@@ -151,8 +151,16 @@ export const AgentEntry = Schema.Struct({
   skills: Schema.Literals(["cli", "mcp", "inline"]).annotate({
     description: "How it gets skills: cli (agent-board skill show), mcp (the get_skill tool) or inline (in its prompt).",
   }),
-  /** A few words on what it is, shown beside its name in the intake prompt's Agents section. */
-  about: Schema.optionalKey(Schema.String.annotate({ description: "A few words on what it is, shown beside its name in the intake prompt." })),
+  /** A few words on what it is, shown beside its name in the plan prompt's Agents section. */
+  about: Schema.optionalKey(Schema.String.annotate({ description: "A few words on what it is, shown beside its name in the plan prompt." })),
+  /** For reach = local: the harness (a key of `harnesses`) a session of a task routed here runs, over its role's. */
+  harness: Schema.optionalKey(Schema.String.annotate({
+    description: "For reach = local: the harness (a key of harnesses) a session of a task routed to this agent runs, over its role's.",
+  })),
+  /** For reach = local: the model (a key of `models`, or a raw id for the harness) such a session gets, over its role's. */
+  model: Schema.optionalKey(Schema.String.annotate({
+    description: "For reach = local: the model (a key of models, or a raw id for the harness) a session of a task routed to this agent gets, over its role's.",
+  })),
 })
 export type AgentEntry = typeof AgentEntry.Type
 
@@ -350,6 +358,11 @@ const expand = (
  * `<role>.model`; a model named in `models` brings its harness and id, any other value is passed as
  * the id to the role's harness. `from` is the runner's environment, for `$NAME` values;
  * `resolveRef` reads `op://` values (see `expand`).
+ *
+ * `agent`: the `[agents]` entry the task is routed to (its `ab.agent`). When that entry names a
+ * `model`, or a `harness` other than the role's, they win over the role's and the board's: a review routed to `codex` runs
+ * codex, whatever the reviewer role's own harness is. The role's `command` and `args` belong to
+ * its own harness, so they are left out then; its env, prompt and phase stay.
  */
 export const resolveAgent = (
   config: AgentsConfig,
@@ -357,15 +370,31 @@ export const resolveAgent = (
   boardSettings: Readonly<Record<string, string | undefined>> = {},
   from: Readonly<Record<string, string | undefined>> = {},
   resolveRef?: ResolveRef,
+  agent?: string,
 ): Result.Result<SessionAgent, AgentsError> => {
   const file = config.file
-  const own: RoleAgent = role === "owner" ? {} : file.roles?.[role] ?? {}
-  const modelName = own.model ?? boardSettings[`${role}.model`]
+  const roleOwn: RoleAgent = role === "owner" ? {} : file.roles?.[role] ?? {}
+  const routed = agent === undefined ? undefined : file.agents?.[agent]
+  // The role's own harness, as it would resolve: an agent naming that same harness changes nothing.
+  const roleModel = roleOwn.model ?? boardSettings[`${role}.model`]
+  const roleHarness = (roleModel === undefined ? undefined : file.models?.[roleModel]?.harness) ?? roleOwn.harness ?? file.defaultHarness ?? "claude"
+  const byAgent = routed?.model !== undefined || (routed?.harness !== undefined && routed.harness !== roleHarness)
+  const { command: _command, args: _args, model: _model, harness: _harness, ...kept } = roleOwn
+  const own: RoleAgent = byAgent
+    ? { ...kept, ...(routed!.harness === undefined ? {} : { harness: routed!.harness }), ...(routed!.model === undefined ? {} : { model: routed!.model }) }
+    : roleOwn
+  const modelName = own.model ?? (byAgent ? undefined : boardSettings[`${role}.model`])
   const named = modelName === undefined ? undefined : file.models?.[modelName]
   const harnessName = named?.harness ?? own.harness ?? file.defaultHarness ?? "claude"
   const harness = file.harnesses?.[harnessName]
   if (harness === undefined) {
-    const via = named !== undefined ? `model ${modelName}` : own.harness !== undefined ? `role ${role}` : "defaultHarness"
+    const via = named !== undefined
+      ? `model ${modelName}`
+      : routed?.harness !== undefined
+      ? `agent ${agent}`
+      : own.harness !== undefined
+      ? `role ${role}`
+      : "defaultHarness"
     const known = Object.keys(file.harnesses ?? {})
     return Result.fail(
       new AgentsError({

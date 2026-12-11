@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { join, resolve } from "node:path"
 import { Effect, Layer, Option } from "effect"
 import { FetchHttpClient } from "effect/http"
-import { Board, Intake, MessageId, protocolLayer, TaskId } from "@agent-board/protocol"
+import { Board, TakeIn, MessageId, protocolLayer, TaskId } from "@agent-board/protocol"
 import { MAIN, runCliHere, type ServedBoard, serveBoard, tempDir, until } from "./cli-board.ts"
 import { defaultMachine } from "../../packages/cli/src/settings.ts"
 
@@ -170,7 +170,7 @@ export class World {
   }
 
   /**
-   * The owner starts a thread in main (the CLI's `request`), and the orchestrator's intake takes it
+   * The owner starts a thread in main (the CLI's `request`), and the orchestrator's take-in watch takes it
    * in: by the runner when one runs, else here, as the runner would. Returns the task made for it.
    */
   async request(text: string): Promise<string> {
@@ -185,7 +185,7 @@ export class World {
     return (await run(Board.use((b) => b.thread(MessageId.make(task))))).replies.map((m) => m.text)
   }
 
-  /** The orchestrator's task for a thread in main (the thread itself), once the intake has made it one. */
+  /** The orchestrator's task for a thread in main (the thread itself), once the take-in watch has made it one. */
   async taskFor(thread: string): Promise<string> {
     const layer = protocolLayer({ url: this.board.url, token: this.board.token }, {
       role: "orchestrator",
@@ -193,9 +193,9 @@ export class World {
       project: Option.none(),
       task: Option.none(),
     })
-    const run = <A, E>(effect: Effect.Effect<A, E, Board | Intake>) => Effect.runPromise(effect.pipe(Effect.provide(layer)))
+    const run = <A, E>(effect: Effect.Effect<A, E, Board | TakeIn>) => Effect.runPromise(effect.pipe(Effect.provide(layer)))
     const isTask = () => run(Board.use((b) => b.task(TaskId.make(thread)))).then(() => true, () => false)
-    if (this.runners.length === 0) await run(Intake.use((i) => i.thread(MessageId.make(thread))))
+    if (this.runners.length === 0) await run(TakeIn.use((i) => i.thread(MessageId.make(thread))))
     await until(isTask, 15_000, `the orchestrator's task for #${thread}`)
     return thread
   }

@@ -52,17 +52,26 @@ Nothing after it is seen.
 - `agent-board wait` (orchestrator and lead): you assigned work and must wait for it. Your task
   waits until every task you assigned from it is done; a new session picks it up then.
 
-## Phases: approval, build, verify, review
+## Phases: plan, build, verify, review, learn
 
-- Intake saves the PRD with its Tasks (`prd update`), then asks once for approval:
+- Plan saves the PRD with its Tasks (`prd update`), then asks once for approval:
   `agent-board ask --owner-call --approval "<what to approve>"`. Then stop. Only the owner
   approves (`agent-board approve <project> [--agent T2=<agent>]`); no agent can, and `relay` does
   not count. On approval the board starts one build task per Tasks row, after the rows its
   `after` names. `agent-board release show <project>` prints what the owner approves: the goal,
   open decisions with defaults, and each task's build, verify and review agent.
 - A build, verify or review task (its thread says which phase): `done` hands it on (the board
-  makes the next phase's task); `ask` goes to a short intake run that updates the PRD, and your
-  task waits for its answer; a first `fail` runs the task again, a second goes to intake.
+  makes the next phase's task); build's `done` names the PR link and head SHA, which the board
+  records for verify and review. `ask` goes to a short plan run that updates the PRD, and your
+  task waits for its answer. A build's first `fail` runs it again, a second goes to plan. A verify
+  or review `fail` sends the row back to build with your findings, in the same branch; a second
+  send-back goes to plan.
+- Once every row's review is done, the board starts one review of the whole project. It asks the
+  owner once with `agent-board ask --owner-call` (a new thread in main), merges every PR on the
+  owner's yes, and closes the project; then learn. `agent-board project review <name>` (owner or
+  orchestrator, the close intent) starts it at once.
+- `agent-board report --project <name>`: read only. Each task's latest phase and state, its PR,
+  its worktree (present or removed), failures, time-outs and send-backs; then every miss.
 
 ## Handing work down (orchestrator and lead)
 
@@ -105,8 +114,8 @@ Context is what every session starts with, kept on the board.
   project), on whatever version is current. `--role r` keeps a separate note aimed at one role.
 - `agent-board setting set <key> <value>`: a setting. Keys: `repo`,
   `working_directory.<machine>`, `<role>.model`.
-- `agent-board worktree remove <task>`: after a build task's PR merged, remove the worktree the
-  runner made for it. Never the main checkout; the branch stays.
+- `agent-board worktree remove <task>`: after a row's PR merged, remove the worktree the
+  runner made for it (name any of the row's phase tasks). Never the main checkout; the branch stays.
 - `agent-board context show`: every setting and note in your project. `context history <key or
   id>` shows past values (`prd` or `rules` for every version of a document); `context remove <key or id>` removes one.
 - `agent-board role show <role>`: a role's description.

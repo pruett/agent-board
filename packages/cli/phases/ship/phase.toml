@@ -1,5 +1,0 @@
-# The ship phase (docs/design/phases.md, "Phases"). A phase never names its agent.
-name = "ship"
-takes = "a reviewed PR, or a project to close"
-output = "the PR merged and its worktree removed"
-time_box = "20m"

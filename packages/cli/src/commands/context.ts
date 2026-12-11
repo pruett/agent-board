@@ -22,6 +22,7 @@ import { asCaller } from "../who.ts"
 import { callGateway, remoteMode } from "../remote.ts"
 import { docRefused, prd } from "./prd.ts"
 import { rules } from "./rules.ts"
+import { projectReview } from "./closing.ts"
 
 const projectFlag = Flag.String("project").pipe(
   Flag.withDescription("The project; default your session's project, else the org"),
@@ -105,7 +106,7 @@ export const projectList = Command.make(
 
 export const project = Command.make("project").pipe(
   Command.withDescription("Projects"),
-  Command.withSubcommands([projectNew, projectList, projectClose]),
+  Command.withSubcommands([projectNew, projectList, projectReview, projectClose]),
 )
 
 export const settingSet = Command.make(

@@ -110,7 +110,10 @@ describe("worktree: checkout, worktree and cleanup", () => {
     // The main checkout stays on its branch.
     expect(git(checkout, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main")
     const again = await run_(ensureWorktree(checkout, t))
-    expect(Result.isSuccess(again) && again.success).toEqual(made.success)
+    // The same worktree and branch back; no base, since nothing was cut now.
+    const { base, ...kept } = made.success
+    expect(base).toBe("origin/HEAD")
+    expect(Result.isSuccess(again) && again.success).toEqual(kept)
   })
 
   test("two tasks with the same ticket and title, at once, each get their own worktree and branch", async () => {
@@ -125,7 +128,8 @@ describe("worktree: checkout, worktree and cleanup", () => {
     expect(a.success.path).not.toBe(b.success.path)
     // The same task again: the same worktree and branch back.
     const again = await run_(ensureWorktree(checkout, makeTask("1", "implementer", "suppco", "LIN-5 Fix login")))
-    expect(Result.isSuccess(again) && again.success).toEqual(a.success)
+    const { base: _base, ...keptA } = a.success
+    expect(Result.isSuccess(again) && again.success).toEqual(keptA)
   })
 
   test("prepareWorkspace clones the checkout, then adds the worktree", async () => {
@@ -147,7 +151,7 @@ describe("worktree: checkout, worktree and cleanup", () => {
     expect(existsSync(made.success.path)).toBe(false)
     expect(existsSync(join(checkout, "README.md"))).toBe(true)
     expect(git(checkout, "worktree", "list")).not.toContain("ab-412")
-    // The branch stays (Ship merged it; deleting it is the remote's business).
+    // The branch stays (the project's review merged it; deleting it is the remote's business).
     expect(git(checkout, "branch", "--list", "ab-412")).toContain("ab-412")
     // None left: nothing to do.
     const none = await run_(removeWorktree(checkout, "412"))
@@ -225,7 +229,7 @@ describe("worktree: the runner", () => {
     expect(spec.env.AGENT_BOARD_BRANCH).toBe("ab-412")
     expect(spec.prompt.startsWith("You are at the build phase of agent-board.")).toBe(true)
     expect(spec.prompt).toContain(`<task>\n${row}\n</task>`)
-    expect(spec.prompt).toContain(`You are in ${worktree}, on branch ab-412, made for this task.`)
+    expect(spec.prompt).toContain(`You are in ${worktree}, on branch ab-412, cut from origin/HEAD for this task.`)
     expect(board.calls.started[0]!.where).toContain(`worktree ${worktree} on ab-412`)
    }, 30_000)
 

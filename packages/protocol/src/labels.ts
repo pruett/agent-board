@@ -85,8 +85,9 @@ export const label = {
    */
   timedOut: "ab.timed-out",
   /**
-   * Phase task root: the phase it is a task of (`build`, `verify`, `review`; `intake` for the short
-   * intake run a builder's question or a failing task starts). docs/design/phases.md, "The one human gate".
+   * Phase task root: the phase it is a task of (`build`, `verify`, `review`; `review` without
+   * `ab.row` for the project's review, `learn` after it; `plan` for the short plan run a builder's
+   * question or a failing task starts). docs/design/phases.md, "The one human gate".
    */
   phase: "ab.phase",
   /** Phase task root: the agent it is routed to (a name in `[agents]`); absent when open for any bot. */
@@ -100,7 +101,7 @@ export const label = {
   next: "ab.next",
   /** Phase task root: the PRD version the owner approved it from (`5`). */
   prdVersion: "ab.prd",
-  /** Phase task root: how many times it has failed; the second failure starts an intake `change`. */
+  /** Phase task root: how many times it has failed; the second failure starts a plan `change`. */
   failures: "ab.failures",
   /**
    * Build task root: the project's ticket (`LIN-42`, `#123`), from its PRD's Source at approval; the
@@ -111,6 +112,24 @@ export const label = {
   branch: "ab.branch",
   /** Phase task root: where its session works (a worktree path), set with its branch. */
   workspace: "ab.workspace",
+  /**
+   * Phase task root: the branch or commit its branch is cut from (`origin/main`): the PRD Tasks row's
+   * `base` cell at approval, else the base the runner cut the worktree from. Copied to later phases.
+   */
+  base: "ab.base",
+  /** Phase task root: the PR its row's build opened, as its `done` named it (a link). Copied to later phases. */
+  pr: "ab.pr",
+  /** Phase task root: the PR's head commit, as the last phase's `done` named it. Copied to later phases. */
+  head: "ab.head",
+  /**
+   * Phase task root: the phases that close the project once every row's review is done, with each
+   * one's agent, as `ab.next` writes them (`review:codex learn:-`). Written at approval, copied along.
+   */
+  close: "ab.close",
+  /** Build task root: the verify or review task that sent the work back, whose result holds the findings. */
+  returned: "ab.returned",
+  /** Phase task root: how many times verify or review sent its row back to build; the second goes to a plan `change`. */
+  returns: "ab.returns",
   /**
    * Main thread root, and the `❓` reply in it: the project whose PRD waits for the owner's approval
    * (`ask --approval`). Cleared from the root once the owner approves.

@@ -10,7 +10,7 @@ import { join } from "node:path"
 import { Context, Effect, Layer, Option, Redacted } from "effect"
 import { hashToken } from "@board/auth-token"
 import { BotTokenStore, issue } from "@agent-board/bot-tokens"
-import { Board, Claims, Entries, Intake, MessageId, protocolLayer, type Role, Talk, TaskId } from "@agent-board/protocol"
+import { Board, Claims, Entries, TakeIn, MessageId, protocolLayer, type Role, Talk, TaskId } from "@agent-board/protocol"
 import { type Gateway, makeGateway } from "@agent-board/gateway"
 import { commandPath, worksRemotely } from "../packages/cli/src/remote.ts"
 import { sessionOf, World } from "./support/cli-world.ts"
@@ -53,7 +53,7 @@ const as = <A, E>(role: Role, effect: Effect.Effect<A, E, any>, opts: { task?: s
 /** The owner's request, triaged by the orchestrator, gives a lead task in P, which the lead claims. */
 const leadTask = async (text: string) => {
   const posted = await as("owner", Talk.use((t) => t.request(text)))
-  await as("orchestrator", Intake.use((i) => i.thread(MessageId.make(posted.id))))
+  await as("orchestrator", TakeIn.use((i) => i.thread(MessageId.make(posted.id))))
   const orch = await as("orchestrator", Claims.use((c) => c.next(["orchestrator"])))
   if (Option.isNone(orch)) throw new Error("no orchestrator task")
   const req = orch.value.task.id
@@ -100,7 +100,7 @@ beforeAll(async () => {
       // The shipped [routes] and pipeline, as this test machine's config has them.
       releasePlan: {
         routes: { build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" },
-        order: ["intake", "build", "verify", "review", "ship", "learn"],
+        order: ["plan", "build", "verify", "review", "learn"],
       },
       log: (line) => lines.push(line),
     },

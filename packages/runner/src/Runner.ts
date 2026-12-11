@@ -25,13 +25,14 @@ import {
   type Claim,
   Claims,
   Entries,
-  Intake,
+  TakeIn,
   type Orphan,
   phaseDocs,
   Read,
   RecordedSession,
   type Role,
   type TaskId,
+  Thread,
 } from "@agent-board/protocol"
 import { statSync } from "node:fs"
 import { type AgentsConfig, type AgentsError, resolveAgent, type ResolveRef } from "./agents.ts"
@@ -399,7 +400,8 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     const dir = workingDirectory(task, resolved, config.defaultRoot)
     const agents = yield* config.agents()
     const agent = yield* Effect.fromResult(
-      resolveAgent(agents, task.for, resolved.settings, config.hostEnv ?? process.env, config.resolveRef),
+      // The task's routed agent (ab.agent) may name its own harness and model: review routed to codex runs codex.
+      resolveAgent(agents, task.for, resolved.settings, config.hostEnv ?? process.env, config.resolveRef, thread.agent),
     )
     const texts = yield* Effect.fromResult(promptTexts(agents.file))
     const secretValues = [...agent.secrets, ...Object.values(config.secretEnv ?? {})].filter((s) => s.length > 0)
@@ -417,14 +419,19 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     // A build session gets its own worktree and branch, from the project's checkout (cloned when
     // missing), and its task is labelled with both (ab.branch, ab.workspace). A later phase's task
     // inherits those labels: its session runs in that worktree when it is on this machine. Every
-    // other session runs in the checkout as before.
-    let workspace: Pick<Workspace, "path" | "branch"> | undefined
-    if (phase === buildPhase) {
-      const made = yield* Effect.result(prepareWorkspace({ checkout: dir.path, repo: resolved.settings.repo, task, ticket: thread.ticket }))
+    // other session runs in the checkout as before. A build task verify or review sent back carries
+    // the row's worktree and branch, and its session goes on there. A new branch is cut from the
+    // row's base (ab.base), else the remote's default branch, which is then recorded as ab.base.
+    let workspace: Pick<Workspace, "path" | "branch" | "base"> | undefined
+    const inherited = thread.workspace !== undefined && thread.branch !== undefined && isDirectory(thread.workspace)
+    if (phase === buildPhase && !inherited) {
+      const made = yield* Effect.result(
+        prepareWorkspace({ checkout: dir.path, repo: resolved.settings.repo, task, ticket: thread.ticket, base: thread.base }),
+      )
       if (Result.isFailure(made)) return yield* cannotStart(made.failure.reason)
       workspace = made.success
-    } else if (phase !== undefined && thread.workspace !== undefined && thread.branch !== undefined && isDirectory(thread.workspace)) {
-      workspace = { path: thread.workspace, branch: thread.branch }
+    } else if (phase !== undefined && inherited) {
+      workspace = { path: thread.workspace!, branch: thread.branch! }
     }
     const cwd = workspace?.path ?? dir.path
     const base = sessionEnv({ task, machine: config.machine, ...(workspace === undefined ? {} : { workspace }) })
@@ -441,14 +448,21 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     // the worktree and its branch. A role that stands is also told how a standing session takes its
     // tasks and this task's id. That text is also the follow-up a running standing session (Herdr's)
     // is sent, so it gets the phase's prompt too, not the bare task.
+    // A project-level phase (the project's review, learn) reads the project whole: {{prs}}, {{misses}}.
+    const report = phase !== undefined && thread.row === undefined && Option.isSome(task.project) &&
+        (phase === "learn" || phase === "review")
+      ? yield* Read.use((r) => r.report(task.project.pipe(Option.getOrThrow))).pipe(Effect.option, Effect.map(Option.getOrUndefined))
+      : undefined
     const phasePrompt = phase === undefined ? undefined : standingPhasePrompt(
       (yield* Effect.fromResult(agentPhasePrompt(agents, {
         ...(yield* phaseDocs(task.project)),
         phase,
         role: task.for,
         notes: resolved.notes,
-        thread,
+        // A worktree cut now names its base before the board has it.
+        thread: workspace?.base !== undefined && thread.base === undefined ? new Thread({ ...thread, base: workspace.base }) : thread,
         workspace: cwd,
+        ...(report === undefined ? {} : { report }),
       }))).replace(/\{\{\s*branch\s*\}\}/g, (whole) => workspace?.branch ?? whole),
       task.for,
       task.id,
@@ -502,7 +516,9 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     })
     // One attempt only: a start line that committed but lost its reply must not be posted twice.
     // A worktree made here is written on the task, for the phases after it.
-    const made = phase === buildPhase && workspace !== undefined ? { path: workspace.path, branch: workspace.branch } : undefined
+    const made = phase === buildPhase && workspace !== undefined
+      ? { path: workspace.path, branch: workspace.branch, ...(workspace.base === undefined ? {} : { base: workspace.base }) }
+      : undefined
     yield* Claims.use((claims) => claims.started(claim, where, record, made)).pipe(
       Effect.catchTag("BoardError", (e) => Effect.logWarning("start line not posted", { reason: redactAll(e.reason) })),
     )
@@ -645,8 +661,8 @@ export const run: Effect.Effect<never, never, Runner | Claims | Read | Entries |
   yield* adoptOrphans(config, supervising, slots, sessions)
   // The orchestrator's runner also watches main: 👀, a task per thread of the owner's, replies passed on.
   if (config.roles.includes("orchestrator")) {
-    const intake = yield* Effect.serviceOption(Intake)
-    if (Option.isSome(intake)) yield* Effect.forkScoped(intake.value.run)
+    const takeIn = yield* Effect.serviceOption(TakeIn)
+    if (Option.isSome(takeIn)) yield* Effect.forkScoped(takeIn.value.run)
   }
 
   // Close what the host keeps open for a project the board no longer has (`project close`).

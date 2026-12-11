@@ -73,7 +73,7 @@ as `agent-board request` makes it, so Jev classifies it and the orchestrator tak
 other token stays out of `main`.
 
 1. Mint a second board token for the gateway that may read and post in `main` (`approve` answers
-   the intake's approval ask there) and reach `p/` and `context/` (the rules doc, its notices to
+   the plan phase's approval ask there) and reach `p/` and `context/` (the rules doc, its notices to
    running tasks, and the build tasks `approve` starts):
 
    ```sh
@@ -261,7 +261,7 @@ the table, the endpoints and the tools differ).
 | `renew` | `{task}` | `{ok}` | held by this token |
 | `done` | `{task, result}` | `{ok}` | held |
 | `fail` | `{task, reason}` | `{ok}` | held |
-| `ask` | `{task, question, ownerCall?, approval?}` | `TaskRef` | held; the claim ends until answered, then `claim` again. `approval` (an owner call) asks the owner to approve the project's PRD; only the intake may |
+| `ask` | `{task, question, ownerCall?, approval?}` | `TaskRef` | held; the claim ends until answered, then `claim` again. `approval` (an owner call) asks the owner to approve the project's PRD; only the plan phase (the orchestrator) may |
 | `wait` | `{task}` | `{ok}` | held; lead |
 | `assign` | `{task, to, brief, after?, project?}` | `TaskRef` | held; lead, only in its project |
 | `answer` | `{ask, text, response?}` | `{ok}` | a question for the role, in the project, not claimed by someone else |

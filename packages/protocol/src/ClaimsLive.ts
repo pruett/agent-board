@@ -114,6 +114,7 @@ export const ClaimsLive = (options: ClaimsOptions = {}): Layer.Layer<Claims, nev
       ) {
         yield* board.addLabels(claim.task.id, {
           ...(workspace === undefined ? {} : { [label.branch]: workspace.branch, [label.workspace]: workspace.path }),
+          ...(workspace?.base === undefined ? {} : { [label.base]: workspace.base }),
           [label.sessionMachine]: session.machine,
           [label.sessionHost]: session.host,
           [label.sessionId]: session.id,

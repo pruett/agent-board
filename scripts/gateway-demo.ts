@@ -18,7 +18,7 @@ import { McpClient, McpProtocol, type McpSchema } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
 import { hashToken } from "@board/auth-token"
 import { BotTokenStore, issue } from "@agent-board/bot-tokens"
-import { Claims, Intake, MessageId, protocolLayer, type Role, Talk, TaskId } from "@agent-board/protocol"
+import { Claims, TakeIn, MessageId, protocolLayer, type Role, Talk, TaskId } from "@agent-board/protocol"
 import { makeGateway } from "@agent-board/gateway"
 import { World } from "../test/support/cli-world.ts"
 
@@ -93,7 +93,7 @@ try {
   /** The owner asks; the orchestrator triages it to `project` and assigns its lead. The lead task's id. */
   const leadTask = async (text: string, project: string) => {
     const posted = await as("owner", Talk.use((t) => t.request(text)))
-    await as("orchestrator", Intake.use((i) => i.thread(MessageId.make(posted.id))))
+    await as("orchestrator", TakeIn.use((i) => i.thread(MessageId.make(posted.id))))
     const orch = await as("orchestrator", Claims.use((c) => c.next(["orchestrator"])))
     if (Option.isNone(orch)) throw new Error("no orchestrator task")
     const req = orch.value.task.id

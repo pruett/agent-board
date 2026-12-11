@@ -20,6 +20,7 @@ import {
   Task,
   TaskId,
   type TaskState,
+  ProjectReport,
   Thread,
   ThreadMessage,
 } from "@agent-board/protocol"
@@ -242,9 +243,10 @@ export class FakeBoard {
       Effect.sync(() => {
         const held = this.tasks.get(id)!
         const labels = labelsOf(held.task)
-        const extra = (["phase", "branch", "workspace", "ticket"] as const).flatMap((k) => labels[`ab.${k}`] === undefined ? [] : [[k, labels[`ab.${k}`]!]])
+        const extra = (["phase", "branch", "workspace", "ticket", "row", "base", "pr", "head", "agent"] as const).flatMap((k) => labels[`ab.${k}`] === undefined ? [] : [[k, labels[`ab.${k}`]!]])
         return new Thread({ task: held.task, messages: held.messages, ...Object.fromEntries(extra) })
       }),
+    report: (project) => Effect.succeed(new ProjectReport({ project, rows: [], closing: [], misses: [] })),
   }))
 
   readonly entries = Layer.succeed(Entries, Entries.of({

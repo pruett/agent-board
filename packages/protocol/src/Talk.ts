@@ -24,7 +24,7 @@ export interface AskOptions {
   /** Only the owner can answer it (`ab.owner-call`). */
   readonly ownerCall?: boolean
   /**
-   * The intake asks the owner to approve the project's PRD (`ab.approval` on the thread in main);
+   * The plan asks the owner to approve the project's PRD (`ab.approval` on the thread in main);
    * an owner call. The owner answers with `approve`, which starts the build.
    */
   readonly approval?: boolean
@@ -34,9 +34,9 @@ export interface AskOptions {
  * The talking verbs: request, assign, ask, answer, relay, done, fail, wait, cancel.
  *
  * Phase tasks (labelled `ab.phase`, made by `approve`): `done` makes the next phase's task (build →
- * verify → review, per `ab.next`); `ask` starts a short intake run with intent `change` in the
+ * verify → review, per `ab.next`); `ask` starts a short plan run with intent `change` in the
  * project, not a lead's answer; `fail` runs the task again once, and on a second failure starts that
- * intake `change` too, which reopens it when answered.
+ * plan `change` too, which reopens it when answered.
  */
 export class Talk extends Context.Service<Talk, {
   /** Owner only: a task for the orchestrator, in main. */

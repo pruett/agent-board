@@ -61,6 +61,55 @@ export class Thread extends Schema.Class<Thread>("@agent-board/protocol/Thread")
   workspace: Schema.optionalKey(Schema.String),
   /** The project's ticket a build task's branch is named for (`ab.ticket`), when set. */
   ticket: Schema.optionalKey(Schema.String),
+  /** The `[agents]` entry a phase task is routed to (`ab.agent`); absent when open for any bot. */
+  agent: Schema.optionalKey(Schema.String),
+  /** A phase task's PRD Tasks row (`ab.row`); absent on a project-level one (the project's review, learn). */
+  row: Schema.optionalKey(Schema.String),
+  /** What its branch is cut from (`ab.base`), when known. */
+  base: Schema.optionalKey(Schema.String),
+  /** The row's PR (`ab.pr`) and its head commit (`ab.head`), as build's or a later phase's `done` named them. */
+  pr: Schema.optionalKey(Schema.String),
+  head: Schema.optionalKey(Schema.String),
+  /** A build task verify or review sent back: that task's findings (its full failure result). */
+  returned: Schema.optionalKey(Schema.String),
+  /** A review task: the verify task's result it follows, the proof. */
+  proof: Schema.optionalKey(Schema.String),
+}) {}
+
+/** One Tasks row of a project, as `report` reads it: its latest phase task and what happened on the way. */
+export class RowReport extends Schema.Class<RowReport>("@agent-board/protocol/RowReport")({
+  row: Schema.String,
+  /** The row's latest phase task, its phase and where it stands. */
+  task: TaskId,
+  phase: Schema.String,
+  state: TaskState,
+  pr: Schema.optionalKey(Schema.String),
+  head: Schema.optionalKey(Schema.String),
+  branch: Schema.optionalKey(Schema.String),
+  workspace: Schema.optionalKey(Schema.String),
+  /** Failures across the row's phase tasks (`ab.failures`), time-outs among them, and send-backs to build. */
+  failures: Schema.Number,
+  timedOut: Schema.Number,
+  returns: Schema.Number,
+}) {}
+
+/** A project-level phase task (the project's review, learn): its id, phase and where it stands. */
+export class ClosingTask extends Schema.Class<ClosingTask>("@agent-board/protocol/ClosingTask")({
+  task: TaskId,
+  phase: Schema.String,
+  state: TaskState,
+}) {}
+
+/**
+ * A project read whole (`agent-board report --project`): one line per Tasks row, its project-level
+ * tasks, and its misses, one line each: a failure, a time-out, a send-back to build, or a question
+ * a phase task asked, with the task and its words.
+ */
+export class ProjectReport extends Schema.Class<ProjectReport>("@agent-board/protocol/ProjectReport")({
+  project: Schema.String,
+  rows: Schema.Array(RowReport),
+  closing: Schema.Array(ClosingTask),
+  misses: Schema.Array(Schema.String),
 }) {}
 
 /** A question waiting on the owner: the task it holds up, the thread in main to answer in, and the question. */
@@ -97,6 +146,8 @@ export class Read extends Context.Service<Read, {
    * closed ones from the last `days` (default 7). Any other role gets an empty list.
    */
   requests(days?: number): Effect.Effect<ReadonlyArray<Task>, BoardError>
+  /** A project's rows, project-level tasks and misses, from its phase tasks. Read only, open to every role. */
+  report(project: string): Effect.Effect<ProjectReport, BoardError>
   /** Owner only: the questions waiting on the owner, oldest first, with each one's text. Any other role gets none. */
   questions(): Effect.Effect<ReadonlyArray<OwnerQuestion>, BoardError>
   /**

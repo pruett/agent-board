@@ -1,5 +1,5 @@
 /**
- * The one human gate (docs/design/phases.md, "The one human gate"): the intake saves a project's PRD
+ * The one human gate (docs/design/phases.md, "The one human gate"): the plan saves a project's PRD
  * and asks once for approval (`ask --owner-call --approval`); the owner reads the release request the
  * board makes from the PRD (`release show`) and approves it (`approve`), optionally changing a row's
  * agent. Approving labels the project approved and starts one build task per Tasks row; nothing
@@ -25,7 +25,7 @@ export interface Approved {
   readonly version: number
   /** The build task made for each row, in the order made. */
   readonly tasks: ReadonlyArray<{ readonly row: string; readonly id: TaskId; readonly agent: string | undefined }>
-  /** The approval asks the owner's approval answered (the intake's tasks, woken by the owner's reply). */
+  /** The approval asks the owner's approval answered (the plan's tasks, woken by the owner's reply). */
   readonly answered: ReadonlyArray<TaskId>
 }
 
@@ -48,6 +48,13 @@ export class Approval extends Context.Service<Approval, {
   approve(project: string, plan: ReleasePlan, overrides?: ReadonlyArray<AgentOverride>): Effect.Effect<Approved, ProtocolError | StaleVersion>
   /** Owner only: the projects waiting on the owner's approval, oldest thread first; none for anyone else. */
   pending(): Effect.Effect<ReadonlyArray<PendingApproval>, ProtocolError>
+  /**
+   * The owner or the orchestrator (the close intent): hand the project to its review now, the
+   * project-level review task that asks the owner once to merge every PR and closes the project
+   * (Closing.ts), `project review`. Started once: a second call, or one after every row's review started it, gives
+   * the same task. Refused for a project with no approved tasks.
+   */
+  reviewProject(project: string): Effect.Effect<TaskId, ProtocolError>
 }>()("@agent-board/protocol/Approval") {}
 
 /** What a phase prompt fills from the board: the project's PRD and its version, the org rules doc, the open projects. */

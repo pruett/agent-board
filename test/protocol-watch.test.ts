@@ -91,7 +91,7 @@ describe("protocol-watch", () => {
           yield* step(() => as("owner", Talk.use((t) => t.answer(ask.id, "us-east"))))
           yield* arrives(mark, "the answered ask", about(ask.id, "main"))
 
-          yield* step(() => tb.intake(ask.id))
+          yield* step(() => tb.takeIn(ask.id))
           yield* step(() => claimed("orchestrator"))
           mark = seen.length
           yield* step(() => talk("orchestrator", request.id, (t) => t.done("watched")))
@@ -277,7 +277,7 @@ describe("protocol-watch-faults", () => {
   })
   afterAll(() => tb.close())
 
-  /** The owner's request, taken in by the orchestrator's intake so it is a task in main. */
+  /** The owner's request, taken in by the orchestrator's take-in watch so it is a task in main. */
   const post = (text: string) => Effect.promise(() => tb.request(text))
   const saw = (seen: ReadonlyArray<BoardChange>, id: TaskId) => seen.some((c) => Option.contains(c.task, id))
   const until = (what: string, done: () => boolean) =>

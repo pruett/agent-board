@@ -1,6 +1,6 @@
 /**
  * The phases (docs/design/phases.md, "Phases"): each a folder with `phase.toml`, `prompt.md` and any
- * other Markdown files its prompt names (intake's `prd.md`), the pipeline's order in
+ * other Markdown files its prompt names (plan's `prd.md`), the pipeline's order in
  * `pipeline.toml`, and the intents in `intents.toml`. Shipped in the binary from `packages/cli/phases/`
  * (and `packages/protocol/intents.toml`); the machine's files in `~/.config/agent-board/` win over
  * them:
@@ -11,6 +11,10 @@
  *     pipeline.toml              merged key by key (so `order` is replaced whole)
  *     intents.toml               merged key by key, per intent
  *
+ * Two prompts in one phase: a phase whose folder has a `project.md` uses it, in place of `prompt.md`,
+ * for a task with no PRD Tasks row (no `ab.row`): review's `project.md` is the project's review,
+ * which merges every row's PR; `prompt.md` is the review of one row's PR (runner `buildPhasePrompt`).
+ *
  * A folder under `phases/` that ships with nothing is a new phase when it has a phase.toml (it needs a
  * prompt.md too); one without is skipped with a warning. A phase whose files do not load is kept in
  * `broken` with the reason: only a session or command that uses it fails. A phase.toml never names
@@ -20,17 +24,16 @@ import { Effect, FileSystem, Path, Result, Schema } from "effect"
 import { builtInIntents, IntentsFile } from "@agent-board/protocol"
 import { AgentsError, mergeLayers, type Phase, PhaseFile, type PhaseSet, PipelineFile } from "@agent-board/runner"
 import pipelineToml from "../phases/pipeline.toml" with { type: "toml" }
-import intakeToml from "../phases/intake/phase.toml" with { type: "toml" }
-import intakePrompt from "../phases/intake/prompt.md" with { type: "text" }
-import intakePrd from "../phases/intake/prd.md" with { type: "text" }
+import planToml from "../phases/plan/phase.toml" with { type: "toml" }
+import planPrompt from "../phases/plan/prompt.md" with { type: "text" }
+import planPrd from "../phases/plan/prd.md" with { type: "text" }
 import buildToml from "../phases/build/phase.toml" with { type: "toml" }
 import buildPrompt from "../phases/build/prompt.md" with { type: "text" }
 import verifyToml from "../phases/verify/phase.toml" with { type: "toml" }
 import verifyPrompt from "../phases/verify/prompt.md" with { type: "text" }
 import reviewToml from "../phases/review/phase.toml" with { type: "toml" }
 import reviewPrompt from "../phases/review/prompt.md" with { type: "text" }
-import shipToml from "../phases/ship/phase.toml" with { type: "toml" }
-import shipPrompt from "../phases/ship/prompt.md" with { type: "text" }
+import reviewProject from "../phases/review/project.md" with { type: "text" }
 import learnToml from "../phases/learn/phase.toml" with { type: "toml" }
 import learnPrompt from "../phases/learn/prompt.md" with { type: "text" }
 import { phaseSkills } from "./skills.ts"
@@ -44,11 +47,10 @@ interface Shipped {
 
 /** The shipped phases, by name. */
 export const shippedPhases: Readonly<Record<string, Shipped>> = {
-  intake: { toml: intakeToml, md: { "prompt.md": intakePrompt, "prd.md": intakePrd } },
+  plan: { toml: planToml, md: { "prompt.md": planPrompt, "prd.md": planPrd } },
   build: { toml: buildToml, md: { "prompt.md": buildPrompt } },
   verify: { toml: verifyToml, md: { "prompt.md": verifyPrompt } },
-  review: { toml: reviewToml, md: { "prompt.md": reviewPrompt } },
-  ship: { toml: shipToml, md: { "prompt.md": shipPrompt } },
+  review: { toml: reviewToml, md: { "prompt.md": reviewPrompt, "project.md": reviewProject } },
   learn: { toml: learnToml, md: { "prompt.md": learnPrompt } },
 }
 

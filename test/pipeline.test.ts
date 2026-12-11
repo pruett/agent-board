@@ -4,7 +4,7 @@
  * ab.phase choosing the prompt with no role setting, the worktree written on the build task and
  * inherited by verify and review, and claims only for agents this machine runs. Then one owner
  * request on a real board in memory, with runners on a fake host and the test playing each agent:
- * intake → approval → two builds → verify → review.
+ * plan → approval → two builds → verify → review.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdirSync, realpathSync } from "node:fs"
@@ -18,8 +18,8 @@ import {
   Claims,
   Classifier,
   Entries,
-  Intake,
-  IntakeLive,
+  TakeIn,
+  TakeInLive,
   MessageId,
   type ReleasePlan,
   type Role,
@@ -100,7 +100,7 @@ describe("pipeline: what the runner gives each phase session", () => {
   test("a task labelled ab.phase gets that phase's prompt with no role setting; a task without one keeps its role's prompt", async () => {
     const board = new FakeBoard()
     const host = new FakeHost()
-    board.add(withLabels(makeTask("9", "reviewer", "suppco"), { "ab.phase": "review" }))
+    board.add(withLabels(makeTask("9", "reviewer", "suppco"), { "ab.phase": "review", "ab.row": "T1" }))
     board.add(makeTask("10", "reviewer", "suppco"))
     await withRunner(board, host, TestClock.adjust("1 second"), { agents: agentsWith(await phases()) })
     const byTask = (id: string) => host.starts.find((s) => s.env.AGENT_BOARD_TASK === id)!
@@ -118,7 +118,8 @@ describe("pipeline: what the runner gives each phase session", () => {
     board.resolved = () => ({ settings: { repo: remote }, workingDirectory: Option.some(checkout), roleDescription: Option.none(), notes: [] })
     await withRunner(board, host, until(() => host.starts.length > 0), { agents: agentsWith(await phases()) })
     const worktree = worktreePath(checkout, "412")
-    expect(board.calls.started[0]!.workspace).toEqual({ path: worktree, branch: "ab-412" })
+    // Cut from the remote's default branch, recorded as the task's base.
+    expect(board.calls.started[0]!.workspace).toEqual({ path: worktree, branch: "ab-412", base: "origin/HEAD" })
   }, 30_000)
 
   test("a verify task that inherited ab.branch and ab.workspace runs in that worktree, with both in its env and prompt", async () => {
@@ -127,23 +128,24 @@ describe("pipeline: what the runner gives each phase session", () => {
     const host = new FakeHost()
     board.add(withLabels(makeTask("13", "reviewer", "suppco", "T1 | Export | backend/x.ts | - | claude"), {
       "ab.phase": "verify",
+      "ab.row": "T1",
       "ab.branch": "ab-12",
       "ab.workspace": worktree,
     }))
     // A worktree that is not on this machine: the checkout as before, the labels still in the prompt.
-    board.add(withLabels(makeTask("14", "reviewer", "suppco"), { "ab.phase": "review", "ab.branch": "ab-11", "ab.workspace": "/nowhere/ab-11" }))
+    board.add(withLabels(makeTask("14", "reviewer", "suppco"), { "ab.phase": "review", "ab.row": "T2", "ab.branch": "ab-11", "ab.workspace": "/nowhere/ab-11" }))
     board.resolved = () => ({ settings: {}, workingDirectory: Option.some("/srv/suppco"), roleDescription: Option.none(), notes: [] })
     await withRunner(board, host, TestClock.adjust("1 second"), { agents: agentsWith(await phases()) })
     const verify = host.starts.find((s) => s.env.AGENT_BOARD_TASK === "13")!
     expect(verify.cwd).toBe(worktree)
     expect(verify.env.AGENT_BOARD_WORKSPACE).toBe(worktree)
     expect(verify.env.AGENT_BOARD_BRANCH).toBe("ab-12")
-    expect(verify.prompt).toContain(`The build's work is in ${worktree}, on branch ab-12.`)
+    expect(verify.prompt).toContain(`You are in ${worktree}, checked out at that commit.`)
     expect(board.calls.started.find((s) => s.task === "13")!.workspace).toBeUndefined()
     const review = host.starts.find((s) => s.env.AGENT_BOARD_TASK === "14")!
     expect(review.cwd).toBe("/srv/suppco")
     expect(review.env.AGENT_BOARD_WORKSPACE).toBeUndefined()
-    expect(review.prompt).toContain("The build's work is in /nowhere/ab-11, on branch ab-11.")
+    expect(review.prompt).toContain("You are in /nowhere/ab-11, checked out at that commit.")
   })
 
   test("the runner claims only tasks for an agent it runs (reach = local) or for none; a cloud agent's stay", async () => {
@@ -159,19 +161,40 @@ describe("pipeline: what the runner gives each phase session", () => {
     expect(board.calls.nextAgents[0]).toEqual(["claude", "codex"])
   })
 
-  test("ship's prompt says to remove the build task's worktree after merge", async () => {
-    expect((await phases()).phases.ship!.prompt).toContain("`agent-board worktree remove <task>`")
+  test("the project's review prompt says to remove the worktrees after merge", async () => {
+    expect((await phases()).phases.review!.files.project).toContain("`agent-board worktree remove <task>`")
+  })
+
+  test("a review task with no Tasks row (the project's review) gets review's project.md, with the project's PRs from its report", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(withLabels(makeTask("30", "reviewer", "suppco", "review of suppco: every task's review is done."), { "ab.phase": "review" }))
+    await withRunner(board, host, TestClock.adjust("1 second"), { agents: agentsWith(await phases()) })
+    const prompt = host.starts.find((s) => s.env.AGENT_BOARD_TASK === "30")!.prompt
+    expect(prompt.startsWith("You are at the review phase of agent-board, for the whole project.")).toBe(true)
+    expect(prompt).toContain("<prs>\nNo task of this project has a PR recorded.\n</prs>")
+    expect(prompt).toContain("`agent-board report --project suppco`")
+  })
+
+  test("a task routed to an agent that names a harness runs that harness: review routed to codex runs codex", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(withLabels(makeTask("40", "reviewer", "suppco"), { "ab.phase": "review", "ab.row": "T1", "ab.agent": "codex" }))
+    board.add(withLabels(makeTask("41", "reviewer", "suppco"), { "ab.phase": "verify", "ab.row": "T1", "ab.agent": "claude" }))
+    await withRunner(board, host, TestClock.adjust("1 second"), { agents: agentsWith(await phases()) })
+    expect(host.starts.find((s) => s.env.AGENT_BOARD_TASK === "40")!.command[0]).toBe("codex")
+    expect(host.starts.find((s) => s.env.AGENT_BOARD_TASK === "41")!.command[0]).toBe("claude")
   })
 })
 
 describe("pipeline: standing sessions (orchestrator, lead) and phase prompts", () => {
-  const orchestratorTask = (id: string, intake: boolean) => {
+  const orchestratorTask = (id: string, plan: boolean) => {
     // The owner's request, as take-in makes it: a request in main from the owner.
     const t = new Task({ ...makeTask(id, "orchestrator", undefined, `Owner request ${id}: add a dark mode`), kind: "request" })
-    return intake ? withLabels(t, { "ab.phase": "intake" }) : t
+    return plan ? withLabels(t, { "ab.phase": "plan" }) : t
   }
 
-  test("a standing orchestrator's intake tasks have no time box: held past 30 minutes, none is failed", async () => {
+  test("a standing orchestrator's plan tasks have no time box: held past 30 minutes, none is failed", async () => {
     const board = new FakeBoard()
     const host = new FakeHost()
     for (const id of ["1", "2", "3"]) board.add(orchestratorTask(id, true))
@@ -182,23 +205,23 @@ describe("pipeline: standing sessions (orchestrator, lead) and phase prompts", (
     expect(["1", "2", "3"].map((id) => board.state(id))).toEqual(["claimed", "claimed", "claimed"])
   })
 
-  test("an intake task's follow-up (what a running standing session is sent) is its filled intake prompt, with the standing text and its id", async () => {
+  test("a plan task's follow-up (what a running standing session is sent) is its filled plan prompt, with the standing text and its id", async () => {
     const board = new FakeBoard()
     const host = new FakeHost()
     board.add(orchestratorTask("7", true))
     board.add(orchestratorTask("8", false))
     await withRunner(board, host, TestClock.adjust("1 second"), { roles: ["orchestrator"], maxSessions: 5, agents: agentsWith(await phases()) })
     const by = (id: string) => host.starts.find((s) => s.env.AGENT_BOARD_TASK === id)!
-    const intake = by("7")
-    expect(intake.prompt.startsWith("You are at the intake phase of agent-board.")).toBe(true)
-    expect(intake.prompt).toContain("<owner_request>\nOwner request 7: add a dark mode\n</owner_request>")
-    expect(intake.followUp).toBe(intake.prompt)
-    expect(intake.prompt).toContain("Standing session (no AGENT_BOARD_TASK)")
-    expect(intake.prompt.trimEnd().endsWith("This is task #7: pass `--task 7` to assign, ask, wait, done and fail for it.")).toBe(true)
+    const plan = by("7")
+    expect(plan.prompt.startsWith("You are at the plan phase of agent-board.")).toBe(true)
+    expect(plan.prompt).toContain("<owner_request>\nOwner request 7: add a dark mode\n</owner_request>")
+    expect(plan.followUp).toBe(plan.prompt)
+    expect(plan.prompt).toContain("Standing session (no AGENT_BOARD_TASK)")
+    expect(plan.prompt.trimEnd().endsWith("This is task #7: pass `--task 7` to assign, ask, wait, done and fail for it.")).toBe(true)
     // A task without ab.phase keeps the role's prompt and its plain task message, standing text included.
     const plain = by("8")
     expect(plain.prompt).toContain("Standing session (no AGENT_BOARD_TASK)")
-    expect(plain.followUp).not.toContain("intake phase")
+    expect(plain.followUp).not.toContain("plan phase")
     expect(plain.followUp).toContain("pass `--task 8`")
   })
 
@@ -277,7 +300,7 @@ describe("pipeline: one owner request, end to end on the board", () => {
   ].join("\n")
   const plan: ReleasePlan = {
     routes: { build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" },
-    order: ["intake", "build", "verify", "review", "ship", "learn"],
+    order: ["plan", "build", "verify", "review", "learn"],
   }
 
   let tb: TestBoard
@@ -319,27 +342,27 @@ describe("pipeline: one owner request, end to end on the board", () => {
     tb.close()
   })
 
-  test("intake → approval → two builds in their own worktrees → verify → review, each session with its phase prompt", async () => {
+  test("plan → approval → two builds in their own worktrees → verify → review, each session with its phase prompt", async () => {
     // The owner's request; Jev's proposal goes in before the orchestrator's task is made.
     const posted = await as("owner", Talk.use((t) => t.request(REQUEST)))
     const jev = Layer.succeed(Classifier, Classifier.of({ propose: () => Effect.succeed(Option.some({ intent: "work" as const, probability: 0.93, project: Option.some(P) })) }))
-    await Effect.runPromise(Intake.use((i) => i.thread(MessageId.make(posted.id))).pipe(Effect.provide(IntakeLive.pipe(Layer.provide(Layer.merge(tb.boardAs("orchestrator"), jev))))))
-    const intakeTask = posted.id as TaskId
+    await Effect.runPromise(TakeIn.use((i) => i.thread(MessageId.make(posted.id))).pipe(Effect.provide(TakeInLive.pipe(Layer.provide(Layer.merge(tb.boardAs("orchestrator"), jev))))))
+    const planTask = posted.id as TaskId
 
-    // Take-in labels the request ab.phase = intake, so the orchestrator's session gets the intake
+    // Take-in labels the request ab.phase = plan, so the orchestrator's session gets the plan
     // prompt with the owner's words and Jev's line.
-    expect((await task(intakeTask)).labels).toMatchObject({ "ab.phase": "intake", "ab.intent.proposed": `work 0.93 ${P}` })
-    const intake = await waitFor("the intake session", () => sessions(intakeTask)[0])
-    expect(intake.prompt.startsWith("You are at the intake phase of agent-board.")).toBe(true)
-    expect(intake.prompt).toContain(`<owner_request>\n${REQUEST}\n</owner_request>`)
-    expect(intake.prompt).toContain(`Jev classified this request as work (p 0.93), project ${P}:`)
-    expect(intake.prompt).toContain(`- ${P}`)
+    expect((await task(planTask)).labels).toMatchObject({ "ab.phase": "plan", "ab.intent.proposed": `work 0.93 ${P}` })
+    const planSession = await waitFor("the plan session", () => sessions(planTask)[0])
+    expect(planSession.prompt.startsWith("You are at the plan phase of agent-board.")).toBe(true)
+    expect(planSession.prompt).toContain(`<owner_request>\n${REQUEST}\n</owner_request>`)
+    expect(planSession.prompt).toContain(`Jev classified this request as work (p 0.93), project ${P}:`)
+    expect(planSession.prompt).toContain(`- ${P}`)
 
-    // The intake agent writes the PRD with two Tasks rows and asks once for approval.
-    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: "exports", projects: [P] })), { task: intakeTask })
+    // The plan agent writes the PRD with two Tasks rows and asks once for approval.
+    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: "exports", projects: [P] })), { task: planTask })
     const prd = await as("orchestrator", Entries.use((e) => e.doc({ project: P })))
     await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P }, PRD, prd.version, "first draft")))
-    await as("orchestrator", Talk.use((t) => t.ask("Approve the exports plan?", { approval: true })), { task: intakeTask })
+    await as("orchestrator", Talk.use((t) => t.ask("Approve the exports plan?", { approval: true })), { task: planTask })
     expect(await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all" })))).toEqual([])
 
     // The owner approves: one build task per row, each routed to claude (local).
@@ -364,7 +387,7 @@ describe("pipeline: one owner request, end to end on the board", () => {
       expect(build.prompt.startsWith("You are at the build phase of agent-board.")).toBe(true)
       expect(build.prompt).toContain(`<task>\n${row}\n</task>`)
       expect(build.prompt).toContain(`<prd>\n${PRD.trim()}\n</prd>`)
-      expect(build.prompt).toContain(`You are in ${worktree}, on branch ${build.env.AGENT_BOARD_BRANCH}`)
+      expect(build.prompt).toContain(`You are in ${worktree}, on branch ${build.env.AGENT_BOARD_BRANCH}, cut from origin/HEAD`)
       const labels = await waitFor(`ab.workspace on ${id}`, async () => {
         const l = (await task(id)).labels
         return l["ab.workspace"] === undefined ? undefined : l
@@ -376,7 +399,7 @@ describe("pipeline: one owner request, end to end on the board", () => {
     // T1's build is done: its verify task, then its review task, run in T1's worktree.
     const worktree = worktreePath(checkout, t1)
     const branch = sessions(t1)[0]!.env.AGENT_BOARD_BRANCH!
-    await as("implementer", Talk.use((t) => t.done("PR #7 opened; checks pass")), { project: P, task: t1 })
+    await as("implementer", Talk.use((t) => t.done("PR https://github.com/acme/shop/pull/7 opened at 4f1c2a9; checks pass")), { project: P, task: t1 })
     for (const [phase, result] of [["verify", "verified"], ["review", "approve"]] as const) {
       const next = await waitFor(`the ${phase} task`, async () =>
         (await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all", labels: { "ab.row": "T1", "ab.phase": phase } }))))[0])
@@ -385,7 +408,7 @@ describe("pipeline: one owner request, end to end on the board", () => {
       expect(session.cwd).toBe(worktree)
       expect(session.env).toMatchObject({ AGENT_BOARD_WORKSPACE: worktree, AGENT_BOARD_BRANCH: branch, AGENT_BOARD_ROLE: "reviewer" })
       expect(session.prompt.startsWith(`You are at the ${phase} phase of agent-board.`)).toBe(true)
-      expect(session.prompt).toContain(`The build's work is in ${worktree}, on branch ${branch}.`)
+      expect(session.prompt).toContain(`https://github.com/acme/shop/pull/7 at commit 4f1c2a9. You are in ${worktree}, checked out at that commit.`)
       await as("reviewer", Talk.use((t) => t.done(result)), { project: P, task: next.id as TaskId })
     }
     const t1Tasks = await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all", labels: { "ab.row": "T1" } })))

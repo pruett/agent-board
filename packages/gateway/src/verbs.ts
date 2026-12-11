@@ -328,7 +328,7 @@ const fail = verb({
 const ask = verb({
   name: "ask",
   description:
-    "Ask the role above about a task this token holds, with your recommendation, rather than guess; the task waits (and its claim ends) until answered, then claim gives it back with the answer in its thread. ownerCall: only the owner can decide it (a lead's question). approval: intake asks the owner to approve the project's saved PRD (an owner call); the owner answers with approve.",
+    "Ask the role above about a task this token holds, with your recommendation, rather than guess; the task waits (and its claim ends) until answered, then claim gives it back with the answer in its thread. ownerCall: only the owner can decide it (a lead's question). approval: the plan phase asks the owner to approve the project's saved PRD (an owner call); the owner answers with approve.",
   payload: Schema.Struct({
     task: TaskIdIn,
     question: Text,
