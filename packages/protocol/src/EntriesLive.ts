@@ -5,10 +5,13 @@
  */
 import { Effect, Layer, Option, Result, Schema } from "effect"
 import { Board, type Message, type TaskId, type ThreadSummary } from "./Board.ts"
+import { appendToSection, type DocKey, DocKey as DocKeySchema, docKeyOf, docNotice } from "./Doc.ts"
 import { Caller } from "./Caller.ts"
 import { contextRefusal, orgContextChannel, projectChannel, projectContextChannel, refusal, workChannel, type Role, Role as RoleSchema } from "./chain.ts"
 import {
   Entries,
+  type DocVersion,
+  type DocWritten,
   type Entry,
   type EntryVersion,
   type Note,
@@ -21,8 +24,8 @@ import {
   type SessionContext,
   SettingKey,
 } from "./Entries.ts"
-import { BoardError, NotAllowed, UnknownSetting } from "./errors.ts"
-import { fits, label } from "./internal.ts"
+import { BoardError, NotAllowed, StaleVersion, UnknownSetting } from "./errors.ts"
+import { allProjects, fits, label } from "./internal.ts"
 
 type Kind = Entry["kind"]
 
@@ -106,6 +109,8 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
         }
         case "role":
           return Option.map(Schema.decodeUnknownOption(RoleSchema)(key), (r) => ({ kind: "role", role: r, text }) as const)
+        case "doc":
+          return Option.map(Schema.decodeUnknownOption(DocKeySchema)(key), (k) => ({ kind: "doc", key: k, text }) as const)
         default:
           return Option.none()
       }
@@ -113,7 +118,7 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
 
     const show = Effect.fn("Entries.show")(function*(scope: Scope) {
       const found: Array<ScopedEntry> = []
-      for (const kind of ["setting", "note", "role"] as const) {
+      for (const kind of ["setting", "note", "role", "doc"] as const) {
         for (const t of oncePerKey(yield* threadsOf(scope, kind)).filter(live)) {
           const value = current(t)
           if (Option.isNone(value)) continue
@@ -139,7 +144,7 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
      * id derived from scope, kind and key, so concurrent writers share one root), then reply the
      * value and bring it back if it was retired.
      */
-    const write = Effect.fnUntraced(function*(scope: Scope, kind: "setting" | "role", key: string, text: string) {
+    const write = Effect.fnUntraced(function*(scope: Scope, kind: "setting" | "role" | "doc", key: string, text: string, replyId?: string) {
       yield* fits(kind, text)
       const channel = channelOf(scope)
       const found = yield* find(scope, kind, key)
@@ -155,11 +160,12 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
               })),
             )),
         )
-      yield* board.reply(root.id, text)
+      const reply = yield* board.reply(root.id, text, undefined, replyId)
       if (root.labels[label.retired] !== undefined) {
         const { [label.retired]: _, ...rest } = root.labels
         yield* board.setLabels(root.id, rest)
       }
+      return reply
     })
 
     const retire = Effect.fnUntraced(function*(scope: Scope, kind: Kind, key: string, operation: string) {
@@ -203,8 +209,112 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
     })
 
     const history = Effect.fn("Entries.history")(function*(scope: Scope, keyOrId: string) {
+      if (keyOrId === docKeyOf(scope)) return yield* versions(scope, "doc", keyOrId, "history")
       const isSetting = Result.isSuccess(Schema.decodeUnknownResult(SettingKey)(keyOrId))
       return yield* versions(scope, isSetting ? "setting" : "note", keyOrId, "history")
+    })
+
+    // --- Documents: the PRD and the rules doc. Version n is the nth reply in the entry's thread;
+    // version n+1 is written under a reply id derived from it, so two writers of one version can't both land.
+
+    const docRead = Effect.fnUntraced(function*(scope: Scope) {
+      const key = docKeyOf(scope)
+      const found = yield* find(scope, "doc", key)
+      if (Option.isNone(found)) {
+        const none: DocVersion = { key, version: 0, text: "", at: Option.none(), by: Option.none() }
+        return none
+      }
+      const { replies } = yield* board.thread(found.value.root.id)
+      const last = replies.at(-1)
+      const now: DocVersion = {
+        key,
+        version: replies.length,
+        text: last?.text ?? "",
+        at: Option.fromNullishOr(last?.at),
+        by: Option.fromNullishOr(last === undefined ? undefined : last.labels[label.from] ?? last.author),
+      }
+      return now
+    })
+
+    const stale = (key: DocKey, read: number, current: number) =>
+      new StaleVersion({
+        doc: key,
+        read,
+        current,
+        reason: `the ${key === "prd" ? "PRD" : "rules doc"} is at v${current}, not v${read} as read: someone wrote since; ` +
+          `re-read it (${key} show) and retry on the new version`,
+      })
+
+    /** Tell each running task in the scope's project (every project, for the org) that the document changed. */
+    const notify = Effect.fnUntraced(function*(scope: Scope, key: DocKey, text: string) {
+      const channels = scope === "org" ? [allProjects] : [projectChannel(scope.project), workChannel(scope.project)]
+      const told: Array<TaskId> = []
+      for (const channel of channels) {
+        const running = yield* board.listTasks(channel, { state: "claimed" }).pipe(
+          Effect.catch((e) =>
+            Effect.logWarning("doc notice: could not list running tasks", { channel, reason: e.reason }).pipe(Effect.as([]))
+          ),
+        )
+        for (const t of running) {
+          if (told.includes(t.id)) continue
+          // A notice that can't be posted doesn't undo the write: the task reads the document anyway.
+          const posted = yield* board.reply(t.id, text, { [label.notice]: key }).pipe(
+            Effect.as(true),
+            Effect.catch((e) => Effect.logWarning("doc notice: not posted", { task: t.id, reason: e.reason }).pipe(Effect.as(false))),
+          )
+          if (posted) told.push(t.id)
+        }
+      }
+      return told
+    })
+
+    /** Write version `read + 1` of the scope's document, if `read` is still current, and tell running tasks. */
+    const docWrite = Effect.fnUntraced(function*(scope: Scope, text: string, read: number, reason: string) {
+      const key = docKeyOf(scope)
+      yield* fits(key, text)
+      const now = yield* docRead(scope)
+      if (now.version !== read) return yield* stale(key, read, now.version)
+      const to = read + 1
+      const written = yield* write(scope, "doc", key, text, `ab:${channelOf(scope)}:doc:${key}:v${to}`).pipe(
+        Effect.catchIf((e) => e.code === "duplicate_id", () => Effect.fail(stale(key, read, to))),
+      )
+      // The same principal writing under a taken version id gets the first write back: theirs, not ours.
+      if (written.text !== text) return yield* stale(key, read, to)
+      const notified = yield* notify(scope, key, docNotice(key, read, to, reason))
+      const done: DocWritten = { key, from: read, to, notified }
+      return done
+    })
+
+    const doc = Effect.fn("Entries.doc")(function*(scope: Scope) {
+      return yield* docRead(scope)
+    })
+
+    const docUpdate = Effect.fn("Entries.docUpdate")(function*(scope: Scope, text: string, read: number, reason: string) {
+      yield* mayChange(`${docKeyOf(scope)} update`)
+      return yield* docWrite(scope, text, read, reason)
+    })
+
+    /** Appending is open to whoever may remember. */
+    const mayAppend = (verb: string) =>
+      Option.match(refusal(role, "remember"), {
+        onNone: () => Effect.void,
+        onSome: (reason) => Effect.fail(new NotAllowed({ role, verb, reason })),
+      })
+
+    const docAppend = Effect.fn("Entries.docAppend")(function*(scope: Scope, section: string, text: string, read: number) {
+      yield* mayAppend(`${docKeyOf(scope)} append`)
+      const now = yield* docRead(scope)
+      if (now.version !== read) return yield* stale(now.key, read, now.version)
+      return yield* docWrite(scope, appendToSection(now.text, section, text), read, `added to ${section}`)
+    })
+
+    const docLog = Effect.fn("Entries.docLog")(function*(scope: Scope, text: string) {
+      yield* mayAppend("remember")
+      const line = `- ${role}: ${text.trim().split("\n").join("\n  ")}`
+      const attempt = docRead(scope).pipe(
+        Effect.flatMap((now) => docWrite(scope, appendToSection(now.text, "Log", line), now.version, "added to Log")),
+      )
+      return yield* attempt.pipe(Effect.retry({ times: 3, while: (e) => e._tag === "StaleVersion" }))
     })
 
     const roleShow = Effect.fn("Entries.roleShow")(function*(of: Role) {
@@ -313,6 +423,10 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
       roleEdit,
       roleHistory,
       roleReset,
+      doc,
+      docUpdate,
+      docAppend,
+      docLog,
       resolve,
       projects,
       closedProjects,

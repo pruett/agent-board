@@ -3,13 +3,13 @@ import { homedir } from "node:os"
 import { ChildProcessSpawner } from "effect/process"
 import { Console, Duration, Effect, FileSystem, Layer, Logger, Option, Path, Redacted, Result, Schema, Semaphore } from "effect"
 import { Command, Flag } from "effect/cli"
-import { Entries, protocolLayer, Read, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
+import { protocolLayer, Read, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
 import { Host, run as runRunner, Runner, type RunnerConfig, SessionSpec, withPreflight } from "@agent-board/runner"
 import * as Headless from "@agent-board/host-headless"
 import * as Herdr from "@agent-board/host-herdr"
 import * as Rex from "@agent-board/host-rex"
 import { manual } from "../assets.ts"
-import { jevClassifier } from "../jev.ts"
+import { jevClassifier, openProjects } from "../jev.ts"
 import { loadAgents, opReferences, sessionAgent, sessionSecretEnv } from "../agentsConfig.ts"
 import { readOpRef, readOpRefAsync } from "../opRef.ts"
 import { configOpRefs, opSocketPath, serveOpShare } from "../opShare.ts"
@@ -254,7 +254,7 @@ export const runner = Command.make(
     const typesafeKey = fallbackKey === undefined || fallbackKey === "" ? undefined : Redacted.make(fallbackKey)
     const classifier = typesafeKey === undefined ? undefined : jevClassifier({
       key: typesafeKey,
-      projects: Entries.use((e) => e.projects()).pipe(
+      projects: openProjects.pipe(
         Effect.provide(protocolLayer(boardConfig, caller("orchestrator"))),
         Effect.orElseSucceed(() => []),
       ),

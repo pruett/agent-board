@@ -6,7 +6,7 @@
  */
 import { Cause, Effect, flow, Layer, Option, Redacted, Schedule, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { Classifier, IntentKind, intentKinds, intentMeaning, type Proposal } from "@agent-board/protocol"
+import { Classifier, Entries, IntentKind, intentKinds, intentMeaning, type OpenProject, openProject, projectLine, type Proposal } from "@agent-board/protocol"
 
 /** Pinned, so a new Jev release changes answers only when we choose it. */
 export const model = "jev-1.14.0"
@@ -18,42 +18,51 @@ export const aboutProjectYes = 0.7
 /** What Jev can't know from one message. */
 const organization =
   "The owner runs a group of AI agents. Each message the owner posts goes to the orchestrator, which hands work " +
-  "to one lead per project. `projects` lists the projects that exist now."
+  "to one lead per project. `projects` lists the projects that exist now, one per line as " +
+  "`name: goal · ticket id` from the project's PRD, or the name alone when it has none."
 
-/** The request body: the state Jev reads and the questions it answers. All wording lives here and in `intentMeaning`. */
-export const request = (text: string, projects: ReadonlyArray<string>) => ({
-  model,
-  state: {
-    organization,
-    message: text,
-    ...(projects.length > 0 ? { projects } : {}),
-  },
-  questions: {
-    intent: {
-      type: "choice",
-      instructions: "What does the owner want from `message`?",
-      criteria: Object.fromEntries(intentKinds.map((k) => [k, intentMeaning[k]])),
+/**
+ * The request body: the state Jev reads and the questions it answers. All wording lives here and in
+ * `intentMeaning`. Each open project is a line, `name: <PRD goal> · <ticket id>` (the name alone
+ * without a PRD); a bare name is a project without one.
+ */
+export const request = (text: string, open: ReadonlyArray<OpenProject | string>) => {
+  const all = open.map((p): OpenProject => (typeof p === "string" ? { name: p } : p))
+  const projects = all.map((p) => p.name)
+  return {
+    model,
+    state: {
+      organization,
+      message: text,
+      ...(all.length > 0 ? { projects: all.map(projectLine) } : {}),
     },
-    // Asked speculatively; code reads `project` only when this says yes.
-    ...(projects.length > 0
-      ? {
-        aboutProject: {
-          type: "noul",
-          instructions: "Is `message` about one of the projects in `projects`?",
-          criteria: {
-            true: "The message names one of the projects, or plainly means its work",
-            false: "The message names no project in `projects`, or is about something new",
+    questions: {
+      intent: {
+        type: "choice",
+        instructions: "What does the owner want from `message`?",
+        criteria: Object.fromEntries(intentKinds.map((k) => [k, intentMeaning[k]])),
+      },
+      // Asked speculatively; code reads `project` only when this says yes.
+      ...(projects.length > 0
+        ? {
+          aboutProject: {
+            type: "noul",
+            instructions: "Is `message` about one of the projects in `projects`?",
+            criteria: {
+              true: "The message names one of the projects, or plainly means its work",
+              false: "The message names no project in `projects`, or is about something new",
+            },
           },
-        },
-        project: {
-          type: "choice",
-          instructions: "Which project in `projects` is `message` about?",
-          criteria: Object.fromEntries(projects.map((p) => [p, null])),
-        },
-      }
-      : {}),
-  },
-})
+          project: {
+            type: "choice",
+            instructions: "Which project in `projects` (named before its colon) is `message` about?",
+            criteria: Object.fromEntries(projects.map((p) => [p, null])),
+          },
+        }
+        : {}),
+    },
+  }
+}
 
 const ChoiceAnswer = Schema.Struct({
   type: Schema.tag("choice"),
@@ -85,12 +94,13 @@ const isOverloaded = (error: unknown) =>
   HttpClientError.isHttpClientError(error) && error.reason._tag === "StatusCodeError" && error.reason.response.status === 529
 
 /**
- * Jev as the intake's classifier. `projects` lists the projects that exist when a request comes in.
+ * Jev as the intake's classifier. `projects` lists the open projects when a request comes in, each
+ * with its PRD's goal and ticket id when it has a PRD (`openProjects`).
  * A failed call proposes nothing and is logged: it is never read as an answer.
  */
 export const jevClassifier = (options: {
   readonly key: Redacted.Redacted<string>
-  readonly projects: Effect.Effect<ReadonlyArray<string>>
+  readonly projects: Effect.Effect<ReadonlyArray<OpenProject | string>>
 }): Layer.Layer<Classifier> =>
   Layer.effect(
     Classifier,
@@ -124,3 +134,16 @@ export const jevClassifier = (options: {
       return Classifier.of({ propose })
     }),
   ).pipe(Layer.provide(FetchHttpClient.layer))
+
+/** Every open project with its PRD's goal and ticket id; a project whose PRD can't be read is its name alone. */
+export const openProjects = Entries.use((e) =>
+  e.projects().pipe(
+    Effect.flatMap((names) =>
+      Effect.forEach(names, (name) =>
+        e.doc({ project: name }).pipe(
+          Effect.map((d) => openProject(name, d.text)),
+          Effect.orElseSucceed((): OpenProject => ({ name })),
+        ))
+    ),
+  )
+)

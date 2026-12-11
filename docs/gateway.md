@@ -236,6 +236,11 @@ the table, the endpoints and the tools differ).
 | `cancel` | `{task, reason}` | `{ok}` | in the project; assigned by the role |
 | `remember` | `{text, role?, project?}` | `{ok, project, role}` | a note in the project's context only, never the org's, always aimed at one role: the bot's own when `role` is absent, or one below it (a contributor can't aim at the lead, a lead can't aim at the orchestrator); never for every role. Answers where it went |
 | `context` | `{project?}` | `Entry[]` (each with `from`) | own project: its settings and notes, as `context show` prints them |
+| `prd_show` | `{project?}` | `{doc, version, text, at, by}` | own project's PRD; version 0 before the first write |
+| `prd_update` | `{text, version, reason, project?}` | `{doc, from, version, notified}` | own project; not a contributor. `version` is the one read: a stale one is `409 Conflict` with `code: stale_version` (read again, retry). Running tasks in the project get "PRD v3 → v4: <reason>" |
+| `prd_append` | `{section, text, version, project?}` | `{doc, from, version, notified}` | own project, any role; adds to the end of one section (made if missing); stale as for `prd_update` |
+| `rules_show` | `{}` | `{doc, version, text, at, by}` | the org rules doc |
+| `rules_update` | `{text, version, reason}` | `{doc, from, version, notified}` | not a contributor; stale as for `prd_update`; running tasks in every project are told |
 
 Not exposed: `request`, `relay`, `triage`, `questions`, settings and role edits, and anything in
 `main`.
@@ -335,6 +340,9 @@ and flags never change them. Each command calls `POST /v1/<verb>` with the verb 
 | `done`, `fail`, `ask`, `wait`, `assign` | same | on `--task <id>` (the one `claim` gave), else `AGENT_BOARD_TASK` |
 | `answer`, `cancel` | same | |
 | `remember`, `context show` | `remember`, `context` | the token's project only |
+
+`prd` and `rules` are not in remote mode yet: a bot reads and writes them with the `prd_*` and
+`rules_*` verbs over HTTP or MCP. The gateway's `remember` still makes a note aimed at one role.
 
 Every other command (`runner`, `up`, `map`, `board serve`, `token`, `gateway serve`, `request`, …)
 is refused before it runs: `<command> works only with the board on its own machine; this

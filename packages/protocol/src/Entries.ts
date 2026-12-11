@@ -6,7 +6,8 @@
 import { Context, type DateTime, type Effect, type Option, Schema } from "effect"
 import { Role } from "./chain.ts"
 import type { TaskId } from "./Board.ts"
-import type { BoardError, ProtocolError, UnknownSetting } from "./errors.ts"
+import { DocKey } from "./Doc.ts"
+import type { BoardError, ProtocolError, StaleVersion, UnknownSetting } from "./errors.ts"
 
 /** Where an entry lives: the org, or one project. */
 export const Scope = Schema.Union([Schema.Literal("org"), Schema.Struct({ project: Schema.String })])
@@ -37,6 +38,13 @@ export type Note = typeof Note.Type
 export const RoleDescription = Schema.Struct({ kind: Schema.Literal("role"), role: Role, text: Schema.String })
 export type RoleDescription = typeof RoleDescription.Type
 
+/**
+ * A board document: a project's PRD (key `prd`) or the org rules doc (key `rules`). Each write is
+ * a new version in the entry's history; its version number counts them.
+ */
+export const Doc = Schema.Struct({ kind: Schema.Literal("doc"), key: DocKey, text: Schema.String })
+export type Doc = typeof Doc.Type
+
 /** The org note that says a project exists; the orchestrator reads it in its prompt. */
 export const projectNote = (name: string): string => `Project ${name} exists: its lead works in p/${name}.`
 
@@ -44,8 +52,8 @@ export const projectNote = (name: string): string => `Project ${name} exists: it
 export const projectOfNote = (text: string): string | undefined =>
   /^Project ([a-z0-9][a-z0-9-]*) exists: its lead works in p\/\1\.$/.exec(text)?.[1]
 
-/** One entry of context: a setting, a note or a role description. */
-export const Entry = Schema.Union([Setting, Note, RoleDescription])
+/** One entry of context: a setting, a note, a role description or a document. */
+export const Entry = Schema.Union([Setting, Note, RoleDescription, Doc])
 export type Entry = typeof Entry.Type
 
 /** An entry and the scope it came from. */
@@ -53,6 +61,24 @@ export type ScopedEntry = Entry & { readonly from: Scope }
 
 /** One past version of an entry: when it was set and by whom. */
 export type EntryVersion = Entry & { readonly at: DateTime.Utc; readonly by: string }
+
+/** A document as it is now: its version (0 before the first write) and text (empty before it). */
+export interface DocVersion {
+  readonly key: DocKey
+  readonly version: number
+  readonly text: string
+  /** When the current version was written and by whom; none before the first write. */
+  readonly at: Option.Option<DateTime.Utc>
+  readonly by: Option.Option<string>
+}
+
+/** What a document write did: the version it replaced, the new one, and the running tasks told. */
+export interface DocWritten {
+  readonly key: DocKey
+  readonly from: number
+  readonly to: number
+  readonly notified: ReadonlyArray<TaskId>
+}
 
 /** Who a session runs as and where; what `resolve` needs to gather its context. */
 export interface SessionContext {
@@ -73,7 +99,7 @@ export interface Resolved {
   readonly notes: ReadonlyArray<Note>
 }
 
-/** The context verbs: show, set, remember, remove, history; role show, edit, history, reset; resolve. */
+/** The context verbs: show, set, remember, remove, history; role show, edit, history, reset; documents; resolve. */
 export class Entries extends Context.Service<Entries, {
   /** Every entry in a scope. */
   show(scope: Scope): Effect.Effect<ReadonlyArray<ScopedEntry>, BoardError>
@@ -108,6 +134,21 @@ export class Entries extends Context.Service<Entries, {
    * Its own context stays, so making it again brings it back. Returns the tasks canceled.
    */
   closeProject(name: string, reason: string): Effect.Effect<ReadonlyArray<TaskId>, ProtocolError>
+  /** The scope's document: the org rules doc, or the project's PRD. */
+  doc(scope: Scope): Effect.Effect<DocVersion, BoardError>
+  /**
+   * Replace the scope's document with `text`, as a new version. `read` is the version the writer
+   * read (`doc`); when it is no longer current the write is refused with StaleVersion. Each running
+   * task in the project (every project, for the rules doc) gets a notice: "PRD v3 → v4: <reason>".
+   */
+  docUpdate(scope: Scope, text: string, read: number, reason: string): Effect.Effect<DocWritten, ProtocolError | StaleVersion>
+  /** Add `text` at the end of one section of the scope's document (made if missing), as `docUpdate` does. */
+  docAppend(scope: Scope, section: string, text: string, read: number): Effect.Effect<DocWritten, ProtocolError | StaleVersion>
+  /**
+   * `remember` into the document: add a line to its Log section on whatever version is current,
+   * retrying when another write lands first. Open to every role, as remember is.
+   */
+  docLog(scope: Scope, text: string): Effect.Effect<DocWritten, ProtocolError | StaleVersion>
   /** Everything one session needs: effective settings, its working directory, its role description, its notes. */
   resolve(session: SessionContext): Effect.Effect<Resolved, BoardError>
 }>()("@agent-board/protocol/Entries") {}

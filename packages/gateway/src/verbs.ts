@@ -11,7 +11,7 @@
  * What a bot posts is untrusted text: capped in size, free of control characters, and stored as
  * plain text, never interpreted.
  */
-import { Context, Effect, Option, Schema } from "effect"
+import { Context, DateTime, Effect, Option, Schema } from "effect"
 import {
   Board,
   type BoardError,
@@ -19,7 +19,13 @@ import {
   type Caller,
   type Claims,
   Claims as ClaimsService,
+  Doc,
+  DocKey,
+  type DocVersion,
+  type DocWritten,
   Entries,
+  type Scope as ScopeType,
+  type StaleVersion,
   heldBy,
   holderOf,
   mainChannel,
@@ -44,7 +50,7 @@ import {
   workChannel,
 } from "@agent-board/protocol"
 import type { ResolvedBot } from "@agent-board/bot-tokens"
-import { Refused, type VerbError } from "./errors.ts"
+import { Conflict, Refused, type VerbError } from "./errors.ts"
 
 /** The protocol's services, as the bot, over the gateway's own board token. */
 export type Protocol = Talk | Read | Entries | Claims | Board | Caller
@@ -392,6 +398,7 @@ export const ContextEntry = Schema.Union([
   Schema.Struct({ ...Setting.fields, from: Scope }),
   Schema.Struct({ ...Note.fields, from: Scope }),
   Schema.Struct({ ...RoleDescription.fields, from: Scope }),
+  Schema.Struct({ ...Doc.fields, from: Scope }),
 ])
 
 const context = verb({
@@ -406,6 +413,122 @@ const context = verb({
       const p = yield* projectFor(project, "context")
       return yield* asBot(Entries.use((e) => e.show({ project: p })))
     }),
+})
+
+// ---------------------------------------------------------------------------------------------
+// Board documents: the project's PRD and the org rules doc. Every write names the version it read.
+
+/** A version a bot read: 0 before the first write. */
+const VersionIn = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0, { message: "must be a version: 0 or more" }))
+
+/** Why a document changes, as running tasks are told: one line of plain text. */
+const Reason = Schema.String.check(
+  Schema.isMinLength(1, { message: "must not be empty" }),
+  Schema.isMaxLength(300, { message: "must be at most 300 characters" }),
+  plain,
+)
+
+/** A section's name: a few words. */
+const SectionIn = Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9 _-]{0,39}$/, { message: "must be a section name, like Log or Decisions" }))
+
+/** A document as `prd_show` and `rules_show` give it. */
+export const DocShown = Schema.Struct({
+  doc: DocKey,
+  version: Schema.Number,
+  text: Schema.String,
+  at: Schema.NullOr(Schema.String),
+  by: Schema.NullOr(Schema.String),
+})
+
+/** What a document write did: the version replaced, the new one, the running tasks told. */
+export const DocChanged = Schema.Struct({
+  doc: DocKey,
+  from: Schema.Number,
+  version: Schema.Number,
+  notified: Schema.Array(Schema.String),
+})
+
+const shown = (d: DocVersion): typeof DocShown.Type => ({
+  doc: d.key,
+  version: d.version,
+  text: d.text,
+  at: Option.match(d.at, { onNone: () => null, onSome: DateTime.formatIso }),
+  by: Option.getOrNull(d.by),
+})
+
+const changed = (w: DocWritten): typeof DocChanged.Type => ({ doc: w.key, from: w.from, version: w.to, notified: [...w.notified] })
+
+/** A stale write is a conflict the bot fixes by re-reading. */
+const staleIsConflict = <A, E>(effect: Effect.Effect<A, E | StaleVersion, Protocol>) =>
+  effect.pipe(
+    Effect.catchIf(
+      (e): e is StaleVersion => (e as { readonly _tag?: string })._tag === "StaleVersion",
+      (e) => Effect.fail(new Conflict({ code: "stale_version", message: e.reason })),
+    ),
+  )
+
+const docRead = (scope: ScopeType) => asBot(Entries.use((e) => e.doc(scope))).pipe(Effect.map(shown))
+
+const prd_show = verb({
+  name: "prd_show",
+  description:
+    "This token's project's PRD: its text and version (0 when there is none yet). The PRD is the project's only memory: read it before working, and pass its version to prd_update or prd_append.",
+  payload: Schema.Struct({ project: Schema.optionalKey(ProjectIn) }),
+  success: DocShown,
+  posting: false,
+  handler: ({ project }) =>
+    Effect.gen(function*() {
+      const p = yield* projectFor(project, "prd_show")
+      return yield* docRead({ project: p })
+    }),
+})
+
+const prd_update = verb({
+  name: "prd_update",
+  description:
+    "Replace this token's project's PRD with text, on the version you read with prd_show; if someone wrote since, it is refused (Conflict, stale_version): read it again and retry. Running tasks in the project are told \"PRD v3 → v4: <reason>\".",
+  payload: Schema.Struct({ project: Schema.optionalKey(ProjectIn), text: Text, version: VersionIn, reason: Reason }),
+  success: DocChanged,
+  posting: true,
+  handler: ({ project, text, version, reason }) =>
+    Effect.gen(function*() {
+      const p = yield* projectFor(project, "prd_update")
+      return changed(yield* asBot(staleIsConflict(Entries.use((e) => e.docUpdate({ project: p }, text, version, reason)))))
+    }),
+})
+
+const prd_append = verb({
+  name: "prd_append",
+  description:
+    "Add text at the end of one section of this token's project's PRD (Log, Decisions, Research notes, …; made if missing), on the version you read with prd_show; a stale version is refused as for prd_update.",
+  payload: Schema.Struct({ project: Schema.optionalKey(ProjectIn), section: SectionIn, text: Text, version: VersionIn }),
+  success: DocChanged,
+  posting: true,
+  handler: ({ project, section, text, version }) =>
+    Effect.gen(function*() {
+      const p = yield* projectFor(project, "prd_append")
+      return changed(yield* asBot(staleIsConflict(Entries.use((e) => e.docAppend({ project: p }, section, text, version)))))
+    }),
+})
+
+const rules_show = verb({
+  name: "rules_show",
+  description: "The org rules doc: the standing rules every agent works by, with its version (0 when there is none yet).",
+  payload: Schema.Struct({}),
+  success: DocShown,
+  posting: false,
+  handler: () => docRead("org"),
+})
+
+const rules_update = verb({
+  name: "rules_update",
+  description:
+    "Replace the org rules doc with text, on the version you read with rules_show; a stale version is refused (Conflict, stale_version). Only a role that may change context (not a contributor) may; running tasks are told.",
+  payload: Schema.Struct({ text: Text, version: VersionIn, reason: Reason }),
+  success: DocChanged,
+  posting: true,
+  handler: ({ text, version, reason }) =>
+    asBot(staleIsConflict(Entries.use((e) => e.docUpdate("org", text, version, reason)))).pipe(Effect.map(changed)),
 })
 
 /**
@@ -428,6 +551,11 @@ export const verbs = {
   cancel,
   remember,
   context,
+  prd_show,
+  prd_update,
+  prd_append,
+  rules_show,
+  rules_update,
 } as const
 
 export type Verbs = typeof verbs
