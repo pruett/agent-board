@@ -92,7 +92,14 @@ Backups: `agent-board board backup` writes `pg_dump -Fc` dumps to
 git clone git@github.com:pruett/agent-board.git ~/Projects/personal/agent-board
 cd ~/Projects/personal/agent-board && bun install   # also applies the Board patch
 bun test
+bun run install:cli                                  # builds ~/.local/bin/agent-board from this checkout
 ```
+
+`install:cli` is also how you update the CLI after pulling main: it builds from the checkout,
+swaps the binary in with a rename (a running runner or board serve keeps running), keeps the one
+it replaced at `~/.local/state/agent-board/backups/agent-board.previous`, and prints the new
+`--version`, which names the commit (`0.1.0 (28f4ccd)`, `+dirty` for uncommitted changes).
+Restart the runner and `board serve` to run it. `AGENT_BOARD_BIN` installs somewhere else.
 
 Two things stay out of git on purpose. Recreate them on each machine:
 

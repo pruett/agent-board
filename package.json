@@ -12,6 +12,7 @@
     "vb": "bun --no-env-file scripts/vb.ts",
     "agent-board": "bun --no-env-file packages/cli/src/main.ts",
     "build:cli": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig packages/cli/src/main.ts --outfile dist/agent-board",
+    "install:cli": "bun --no-env-file scripts/install-cli.ts",
     "release": "bun --no-env-file scripts/release.ts",
     "gateway-demo": "bun --no-env-file scripts/gateway-demo.ts"
   },

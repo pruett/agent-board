@@ -9,5 +9,8 @@ import pkg from "../package.json" with { type: "json" }
 /** What `--skill` prints and the top of every prompt. */
 export const manual: string = manualText
 
-/** The CLI's version. */
-export const version: string = pkg.version
+/** The commit a binary was built from; `bun run install:cli` defines it (`--define`). */
+declare const AGENT_BOARD_COMMIT: string | undefined
+
+/** The CLI's version, with the commit it was built from when the build named one: `0.1.0 (28f4ccd)`. */
+export const version: string = typeof AGENT_BOARD_COMMIT === "string" ? `${pkg.version} (${AGENT_BOARD_COMMIT})` : pkg.version

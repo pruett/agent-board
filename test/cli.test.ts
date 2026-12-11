@@ -274,6 +274,24 @@ describe("cli-build", () => {
     const role = Bun.spawnSync([out, "--version"], { cwd: tempDir("ab-empty"), env: cleanEnv(), stdout: "pipe" })
     expect(role.stdout.toString()).toContain("agent-board v")
   }, 120_000)
+
+  test("install:cli installs a binary whose --version names the commit, and keeps the one it replaces", () => {
+    const dir = tempDir("ab-install")
+    const bin = join(dir, "bin", "agent-board")
+    const env = { ...cleanEnv(), AGENT_BOARD_BIN: bin, XDG_STATE_HOME: join(dir, "state") }
+    const install = () => Bun.spawnSync([process.execPath, "run", "install:cli"], { cwd: ROOT, env, stdout: "pipe", stderr: "pipe" })
+
+    const first = install()
+    expect(first.exitCode, first.stderr.toString()).toBe(0)
+    const sha = Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"], { cwd: ROOT, stdout: "pipe" }).stdout.toString().trim()
+    const version = Bun.spawnSync([bin, "--version"], { env: cleanEnv(), stdout: "pipe" }).stdout.toString()
+    expect(version).toContain(`(${sha}`)
+    expect(first.stdout.toString()).toContain(`installed ${bin}`)
+
+    expect(install().exitCode).toBe(0)
+    const previous = join(dir, "state", "agent-board", "backups", "agent-board.previous")
+    expect(Bun.spawnSync([previous, "--version"], { env: cleanEnv(), stdout: "pipe" }).stdout.toString()).toContain(`(${sha}`)
+  }, 180_000)
 })
 
 /**
