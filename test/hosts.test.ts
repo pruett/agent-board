@@ -486,7 +486,7 @@ describe("host-herdr", () => {
  * exits in memory. No test prints an env value.
  */
 describe("host-rex", () => {
-  const { boardName, hq, hqLabel, layerNoDeps, postgresName, runnerName, projectLabel, RexCommands } = Rex
+  const { boardName, gatewayName, hq, hqLabel, layerNoDeps, postgresName, runnerName, projectLabel, RexCommands } = Rex
   type CommandResult = Rex.CommandResult
   interface FakeBlock { id: string; label: string; window: string; exit: number | null; status?: string }
   interface FakeSession { id: string; label: string; blocks: Array<FakeBlock> }
@@ -878,6 +878,63 @@ describe("host-rex", () => {
       expect(fake.sessions[0]!.blocks.filter((b) => ["block:b", "block:p", "block:r"].includes(b.id))).toEqual([])
       expect(fake.calls.filter((c) => c[1] === "window" && c[2] === "new")).toHaveLength(1)
       expect(out.every((p) => p.started)).toBe(true)
+    })
+
+    describe("with the gateway (#16776)", () => {
+      const withGateway = [...panes, { name: gatewayName, cwd: "/home", argv: ["agent-board", "gateway", "serve"] }]
+      const logsWith = (fake: ReturnType<typeof fakeRex>) =>
+        Effect.runPromise(Effect.gen(function*() {
+          const h = yield* hq
+          return yield* h.logs("block:o", withGateway)
+        }).pipe(Effect.provide(fake.layer)))
+
+      test("no logs tab: ab-gateway opens under ab-board, in the one logs tab", async () => {
+        const fake = fakeRex([{ id: "session:hq", label: hqLabel, blocks: [{ ...orchestrator }] }])
+        const out = await logsWith(fake)
+        expect(tabOf(fake, "logs")).toEqual([boardName, gatewayName, postgresName, runnerName])
+        expect(fake.calls.filter((c) => c[1] === "window" && c[2] === "new")).toHaveLength(1)
+        expect(out.find((p) => p.name === gatewayName)?.started).toBe(true)
+      })
+
+      test("board, postgres and runner live: only ab-gateway is started, split below ab-board's slot", async () => {
+        const fake = fakeRex([{ id: "session:hq", label: hqLabel, blocks: [
+          { ...orchestrator },
+          { id: "block:b", label: boardName, window: "logs", exit: null },
+          { id: "block:p", label: postgresName, window: "logs", exit: null },
+          { id: "block:r", label: runnerName, window: "logs", exit: null },
+        ] }])
+        const out = await logsWith(fake)
+        expect(tabOf(fake, "logs")).toEqual([boardName, gatewayName, postgresName, runnerName])
+        expect(out.filter((p) => p.started).map((p) => p.name)).toEqual([gatewayName])
+        const made = creates(fake)
+        expect(made).toHaveLength(1)
+        expect(made[0]!.slice(-3)).toEqual(["agent-board", "gateway", "serve"])
+      })
+
+      test("ab-gateway already running: up creates no pane", async () => {
+        const fake = fakeRex([{ id: "session:hq", label: hqLabel, blocks: [
+          { ...orchestrator },
+          { id: "block:b", label: boardName, window: "logs", exit: null },
+          { id: "block:g", label: gatewayName, window: "logs", exit: null },
+          { id: "block:p", label: postgresName, window: "logs", exit: null },
+          { id: "block:r", label: runnerName, window: "logs", exit: null },
+        ] }])
+        const out = await logsWith(fake)
+        expect(creates(fake)).toEqual([])
+        expect(out.find((p) => p.name === gatewayName)).toEqual({ name: gatewayName, blockId: "block:g", started: false })
+      })
+
+      test("up's gateway pane: only with [gateway], [board] and Postgres ready", async () => {
+        const { gatewayPane } = await import("../packages/cli/src/commands/up.ts")
+        const self = ["agent-board"]
+        expect(gatewayPane({ gateway: false, board: true }, true, self, "/home")).toEqual({})
+        expect(gatewayPane({ gateway: true, board: true }, true, self, "/home")).toEqual({
+          pane: { name: gatewayName, cwd: "/home", argv: ["agent-board", "gateway", "serve"] },
+        })
+        expect(gatewayPane({ gateway: true, board: false }, true, self, "/home").pane).toBeUndefined()
+        expect(gatewayPane({ gateway: true, board: false }, true, self, "/home").line).toStartWith("gateway: not started ([gateway] needs a [board] table")
+        expect(gatewayPane({ gateway: true, board: true }, false, self, "/home")).toEqual({ line: "gateway: not started (Postgres is not ready)" })
+      })
     })
 
     test("dead ab-runner beside a live ab-board: only the runner is restarted, below ab-postgres", async () => {

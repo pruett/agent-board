@@ -15,12 +15,14 @@ export const mapName = "ab-map"
 export const runnerName = "ab-runner"
 /** The local board server's pane (`agent-board board serve`), at the top of HQ's logs tab; `up` opens it when config.toml has `[board]`. */
 export const boardName = "ab-board"
-/** The pane tailing the brew Postgres log, under `ab-board` in the logs tab; `up` opens it with the board. */
+/** The gateway's pane (`agent-board gateway serve`), under `ab-board` in the logs tab; `up` opens it when config.toml has `[gateway]`. */
+export const gatewayName = "ab-gateway"
+/** The pane tailing the brew Postgres log, under the board's and the gateway's panes in the logs tab; `up` opens it with the board. */
 export const postgresName = "ab-postgres"
 
 /** HQ's logs tab: its title, and its panes top to bottom. */
 export const logsTitle = "logs"
-export const logsOrder: ReadonlyArray<string> = [boardName, postgresName, runnerName]
+export const logsOrder: ReadonlyArray<string> = [boardName, gatewayName, postgresName, runnerName]
 
 /** The blocks that mark a session as HQ, whatever it is called now. */
 export const hqMarkers: ReadonlySet<string> = new Set([standingName("orchestrator"), mapName, runnerName])

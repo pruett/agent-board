@@ -179,7 +179,7 @@ bot ──https──▶ Cloudflare edge ──▶ cloudflared (LaunchAgent) ─
    agent keeps the config in one place, needs no root and no copy in `/etc`.
 
    ```sh
-   agent-board gateway serve            # in its own Rex block, if it isn't running
+   agent-board up                       # starts gateway serve in HQ's logs tab (ab-gateway), if it isn't running
    cloudflared service install
    launchctl print gui/$(id -u)/com.cloudflare.cloudflared | grep -E 'state|pid'
    cloudflared tunnel info agent-board-gw                 # lists a connector once it is up; needs cert.pem

@@ -66,7 +66,8 @@ when it is down (`brew services start postgresql@18`; launchd keeps it up across
 that), creates the `agent_board` database when it is missing, and reports `postgres: running`,
 `started` or `failed: <reason>`. Then it opens `board serve` in Rex HQ's logs tab (the `ab-board`
 pane beside the runner) and the brew Postgres log under it (`ab-postgres`, tailing
-`$(brew --prefix)/var/log/postgresql@18.log`). When Postgres fails, `up` says why and does not
+`$(brew --prefix)/var/log/postgresql@18.log`). With a `[gateway]` table too, it opens
+`gateway serve` under the board (`ab-gateway`) and prints a `gateway:` line. When Postgres fails, `up` says why and does not
 start `board serve`. An explicit `databaseUrl` wins over the default; `up` starts the brew service
 only for a database on this machine.
 

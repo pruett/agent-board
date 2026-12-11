@@ -31,6 +31,7 @@ export {
   expectedLabel,
   hqLabel,
   boardName,
+  gatewayName,
   logsOrder,
   logsTitle,
   mapName,
@@ -330,7 +331,7 @@ export const hq = Effect.gen(function*() {
     })
 
   /**
-   * HQ's one logs tab: `wanted` (any of ab-board, ab-postgres, ab-runner) stacked top to bottom in
+   * HQ's one logs tab: `wanted` (any of ab-board, ab-gateway, ab-postgres, ab-runner) stacked top to bottom in
    * that order. The tab is the window titled "logs" (the one holding our panes, when several are),
    * else the window holding any of them; only when there is neither is a new tab opened. A pane
    * live anywhere in HQ is left where it is; a missing one is split above the next pane of its tab

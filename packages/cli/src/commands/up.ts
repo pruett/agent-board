@@ -7,7 +7,8 @@
  *
  * Rex: one Rex session, `🧭 agent-board`, whose HQ tab holds the orchestrator on the left and, on
  * the right, the HQ map (every project session and its agents, live); one logs tab holding, top to
- * bottom, `board serve` (`ab-board`) and the brew Postgres log tailed (`ab-postgres`) when
+ * bottom, `board serve` (`ab-board`), `gateway serve` (`ab-gateway`) when config.toml also has a
+ * `[gateway]` table, and the brew Postgres log tailed (`ab-postgres`) when
  * config.toml has a `[board]` table, after `up` has the board's Postgres running (brew services
  * start postgresql@18) with its database (createdb), and the runner (`ab-runner`). `up` adds only
  * the missing panes, in their slots, and never opens a second logs tab. The runner opens each
@@ -26,7 +27,7 @@ import { Refused, refused } from "../errors.ts"
 import { agentTexts, loadMachineAgents, rolePrompt, sessionAgent, sessionSecretEnv } from "../agentsConfig.ts"
 import { brewLogPath, describeCheck, ensurePostgres } from "../postgres.ts"
 import { writeHqRecord } from "../hqWatch.ts"
-import { detectHost, readBoardConfig, readSettings, type Settings } from "../settings.ts"
+import { detectHost, readBoardConfig, readRawConfig, readSettings, type Settings } from "../settings.ts"
 import { sessionBinDir } from "../sessionBin.ts"
 import { asCaller } from "../who.ts"
 
@@ -112,6 +113,23 @@ export const self = (): ReadonlyArray<string> =>
     ? [process.execPath, "--no-env-file", process.argv[1]]
     : [process.execPath]
 
+/**
+ * The gateway's pane in HQ's logs tab, or why `up` leaves it out. No `[gateway]` table: nothing, and
+ * no line. `gateway serve` reads bot tokens from the board's Postgres, so it needs `[board]` and a
+ * Postgres that is ready (`ready`: Postgres came up, or the gateway is running already).
+ */
+export const gatewayPane = (
+  config: { readonly gateway: boolean; readonly board: boolean },
+  ready: boolean,
+  program: ReadonlyArray<string>,
+  cwd: string,
+): { readonly pane?: Rex.LogsPane; readonly line?: string } => {
+  if (!config.gateway) return {}
+  if (!config.board) return { line: "gateway: not started ([gateway] needs a [board] table: bot tokens live in the board's database)" }
+  if (!ready) return { line: "gateway: not started (Postgres is not ready)" }
+  return { pane: { name: Rex.gatewayName, cwd, argv: [...program, "gateway", "serve"] } }
+}
+
 /** HQ in Rex: the orchestrator on the left, the HQ map on the right, the service panes in one logs tab. */
 const upRex = Effect.fn(function*(settings: Settings) {
   if (!Bun.which("rex")) return yield* new Refused({ message: "rex is not on the PATH; agent-board up --host rex needs Rex" })
@@ -148,16 +166,19 @@ const upRex = Effect.fn(function*(settings: Settings) {
     )
   }
 
-  // The logs tab: board serve on top, the Postgres log under it, the runner at the bottom. With a
+  // The logs tab: board serve on top, gateway serve under it (with a [gateway] table), then the
+  // Postgres log, the runner at the bottom. With a
   // [board] table, this machine serves the board: its Postgres first; one that will not come up
   // stops serve.
   const wanted: Array<Rex.LogsPane> = [{ name: Rex.runnerName, cwd: homedir(), argv: [...self(), "runner", "--host", "rex"] }]
   let postgresFailed: string | undefined
+  let postgresReady = true
   const board = yield* readBoardConfig()
   if (Option.isSome(board)) {
     const serving = yield* run(hq.live(Rex.boardName)).pipe(Effect.mapError(toRefused))
     const check = yield* ensurePostgres(Redacted.value(board.value.databaseUrl))
     yield* Console.log(describeCheck(check))
+    postgresReady = check.state !== "failed"
     if (Option.isNone(serving) && check.state === "failed") {
       postgresFailed = check.reason
       yield* Console.log("board: not started (Postgres is not ready)")
@@ -167,7 +188,23 @@ const upRex = Effect.fn(function*(settings: Settings) {
     const log = brewLogPath()
     if (log !== undefined) wanted.push({ name: Rex.postgresName, cwd: homedir(), argv: ["tail", "-n", "50", "-F", log] })
   }
-  const what: Record<string, string> = { [Rex.runnerName]: "runner", [Rex.boardName]: "board", [Rex.postgresName]: "postgres log" }
+  // Only whether the table is there: `gateway serve` reads and checks it (and its tokens) itself.
+  const hasGateway = (yield* readRawConfig()).gateway !== undefined
+  const gatewayUp = hasGateway ? yield* run(hq.live(Rex.gatewayName)).pipe(Effect.mapError(toRefused)) : Option.none<string>()
+  const gateway = gatewayPane(
+    { gateway: hasGateway, board: Option.isSome(board) },
+    postgresReady || Option.isSome(gatewayUp),
+    self(),
+    homedir(),
+  )
+  if (gateway.pane !== undefined) wanted.push(gateway.pane)
+  if (gateway.line !== undefined) yield* Console.log(gateway.line)
+  const what: Record<string, string> = {
+    [Rex.runnerName]: "runner",
+    [Rex.boardName]: "board",
+    [Rex.gatewayName]: "gateway",
+    [Rex.postgresName]: "postgres log",
+  }
   for (const pane of yield* run(hq.logs(orchestrator.value, wanted)).pipe(Effect.mapError(toRefused))) {
     yield* Console.log(`${what[pane.name]}: ${pane.started ? "started in the logs tab" : "running"} (${pane.blockId})`)
   }
@@ -229,4 +266,4 @@ export const up = Command.make(
     yield* Console.log(`HQ: ${Herdr.hqName}`)
     if (check?.state === "failed") return yield* new Refused({ message: `postgres: ${check.reason}` })
   }),
-).pipe(Command.withDescription("Open HQ in Herdr or Rex: the orchestrator, idle, and this machine's runner (and in Rex, the HQ map); with [board] in config.toml, the board's Postgres (started with brew services, its database created) and in Rex board serve and the Postgres log; safe to rerun"))
+).pipe(Command.withDescription("Open HQ in Herdr or Rex: the orchestrator, idle, and this machine's runner (and in Rex, the HQ map); with [board] in config.toml, the board's Postgres (started with brew services, its database created) and in Rex board serve and the Postgres log, and with [gateway] too, gateway serve; safe to rerun"))
