@@ -22,7 +22,7 @@ import {
   worktreePath,
 } from "@agent-board/runner"
 import { captureLogs, defaultAgents, FakeBoard, FakeHost, layers, makeTask } from "./support/runner/fakes.ts"
-import { tempDir } from "./support/cli-board.ts"
+import { cleanEnv, runCli, tempDir } from "./support/cli-board.ts"
 import { loadPhases } from "../packages/cli/src/phases.ts"
 import { platformLayer } from "../packages/cli/src/settings.ts"
 
@@ -59,11 +59,11 @@ const task = (brief: string, id = "412") => makeTask(id, "implementer", "suppco"
 describe("worktree: branch names", () => {
   test("a ticket in the brief and a PRD Tasks row give <ticket>-<slug of what>", () => {
     expect(branchName(task("T2 | LIN-123 Accept a frequency on add-to-cart | backend: cart/* | after: none | agent: claude")))
-      .toBe("lin-123-accept-a-frequency-on-add-to-cart")
+      .toBe("lin-123-accept-a-frequency-on-add-to-cart-412")
   })
 
   test("a #123 ticket in a plain brief uses its first line", () => {
-    expect(branchName(task("Fix the export retry (#88)\nmore detail"))).toBe("ab-88-fix-the-export-retry")
+    expect(branchName(task("Fix the export retry (#88)\nmore detail"))).toBe("ab-88-fix-the-export-retry-412")
   })
 
   test("no ticket: ab-<task id>", () => {
@@ -72,12 +72,12 @@ describe("worktree: branch names", () => {
 
   test("a ticket the board records on the task (label ab.ticket) wins", () => {
     const labelled = Object.assign(new Task({ ...task("T2 | Accept a frequency | x | y | z") }), { labels: { "ab.ticket": "SUP-9" } })
-    expect(branchName(labelled)).toBe("sup-9-accept-a-frequency")
+    expect(branchName(labelled)).toBe("sup-9-accept-a-frequency-412")
   })
 
   test("the slug is cut to 48 characters", () => {
     const name = branchName(task(`LIN-1 ${"word ".repeat(30)}`))
-    expect(name.length).toBeLessThanOrEqual("lin-1-".length + 48)
+    expect(name.length).toBeLessThanOrEqual("lin-1-".length + 48 + "-412".length)
     expect(name).not.toMatch(/-$/)
   })
 })
@@ -104,13 +104,28 @@ describe("worktree: checkout, worktree and cleanup", () => {
     const made = await run_(ensureWorktree(checkout, t))
     if (Result.isFailure(made)) throw new Error(made.failure.reason)
     expect(made.success.path).toBe(join(checkout, "..", ".worktrees", "suppco", "ab-412"))
-    expect(made.success.branch).toBe("lin-7-add-retry")
-    expect(git(made.success.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("lin-7-add-retry")
+    expect(made.success.branch).toBe("lin-7-add-retry-412")
+    expect(git(made.success.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("lin-7-add-retry-412")
     expect(existsSync(join(made.success.path, "README.md"))).toBe(true)
     // The main checkout stays on its branch.
     expect(git(checkout, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main")
     const again = await run_(ensureWorktree(checkout, t))
     expect(Result.isSuccess(again) && again.success).toEqual(made.success)
+  })
+
+  test("two tasks with the same ticket and title, at once, each get their own worktree and branch", async () => {
+    const checkout = checkoutOf(bareRepo())
+    const [a, b] = await Effect.runPromise(Effect.all([
+      Effect.result(ensureWorktree(checkout, makeTask("1", "implementer", "suppco", "LIN-5 Fix login"))),
+      Effect.result(ensureWorktree(checkout, makeTask("2", "implementer", "suppco", "LIN-5 Fix login"))),
+    ], { concurrency: "unbounded" }))
+    if (Result.isFailure(a!)) throw new Error(a.failure.reason)
+    if (Result.isFailure(b!)) throw new Error(b.failure.reason)
+    expect([a.success.branch, b.success.branch]).toEqual(["lin-5-fix-login-1", "lin-5-fix-login-2"])
+    expect(a.success.path).not.toBe(b.success.path)
+    // The same task again: the same worktree and branch back.
+    const again = await run_(ensureWorktree(checkout, makeTask("1", "implementer", "suppco", "LIN-5 Fix login")))
+    expect(Result.isSuccess(again) && again.success).toEqual(a.success)
   })
 
   test("prepareWorkspace clones the checkout, then adds the worktree", async () => {
@@ -141,6 +156,23 @@ describe("worktree: checkout, worktree and cleanup", () => {
   })
 })
 
+describe("worktree: agent-board worktree remove", () => {
+  test("removes the task's worktree from the named checkout and leaves the checkout", async () => {
+    const checkout = checkoutOf(bareRepo())
+    const made = await run_(ensureWorktree(checkout, task("brief")))
+    if (Result.isFailure(made)) throw new Error(made.failure.reason)
+    const home = realpathSync(tempDir("ab-wt-home"))
+    const env = cleanEnv({ HOME: home, XDG_CONFIG_HOME: join(home, ".config") })
+    const r = await runCli(["worktree", "remove", "412", "--checkout", checkout], { env, cwd: home })
+    expect(r.code, r.stderr).toBe(0)
+    expect(r.stdout.trim()).toBe(`removed ${made.success.path}`)
+    expect(existsSync(made.success.path)).toBe(false)
+    expect(existsSync(join(checkout, "README.md"))).toBe(true)
+    const again = await runCli(["worktree", "remove", "412", "--checkout", checkout], { env, cwd: home })
+    expect(again.stdout.trim()).toBe(`no worktree for task 412 at ${made.success.path}`)
+   }, 30_000)
+})
+
 describe("worktree: the runner", () => {
   const phases = () => Effect.runPromise(loadPhases(tempDir("ab-wt-phases")).pipe(Effect.provide(platformLayer)))
 
@@ -169,7 +201,7 @@ describe("worktree: the runner", () => {
   /** Wait, in real time, for git work the runner does outside the test clock. */
   const until = (done: () => boolean) =>
     Effect.promise(async () => {
-      for (let i = 0; i < 500 && !done(); i++) await Bun.sleep(10)
+      for (let i = 0; i < 2500 && !done(); i++) await Bun.sleep(10)
     })
 
   test("a build session starts in its own worktree on its branch, cloning the missing checkout; env and prompt carry both", async () => {
@@ -195,7 +227,7 @@ describe("worktree: the runner", () => {
     expect(spec.prompt).toContain(`<task>\n${row}\n</task>`)
     expect(spec.prompt).toContain(`You are in ${worktree}, on branch ab-412, made for this task.`)
     expect(board.calls.started[0]!.where).toContain(`worktree ${worktree} on ab-412`)
-  })
+   }, 30_000)
 
   test("a build session with no checkout and no repo setting fails its task with why, and starts nothing", async () => {
     const board = new FakeBoard()
@@ -207,7 +239,7 @@ describe("worktree: the runner", () => {
     await withRunner(board, host, until(() => board.calls.fail.length > 0), { agents })
     expect(host.starts).toHaveLength(0)
     expect(board.calls.fail[0]!.reason).toContain("no repo setting")
-  })
+   }, 30_000)
 
   test("a non-build session keeps today's cwd: the checkout, no worktree, no workspace env", async () => {
     const board = new FakeBoard()

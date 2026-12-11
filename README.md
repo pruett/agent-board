@@ -274,13 +274,15 @@ role's `roles.<role>.phase`; a role with no phase runs as before.
   session there. The worktree is `<checkout's parent>/.worktrees/<checkout's name>/ab-<task id>`;
   a later session of the task gets the same one back. Branch rule (no org rule is read yet): a
   ticket in the brief (`LIN-123`, `#123`, or the task's `ticket`/`ab.ticket`) gives
-  `<ticket>-<slug>`, the slug from the PRD Tasks row's "what" cell (else the brief's first line), at
-  most 48 characters; otherwise `ab-<task id>`. The worktree and branch reach the session in its
+  `<ticket>-<slug>-<task id>`, the slug from the PRD Tasks row's "what" cell (else the brief's first
+  line), at most 48 characters; otherwise `ab-<task id>`. The task id keeps every task on its own
+  branch, even two of one ticket. The worktree and branch reach the session in its
   environment, `AGENT_BOARD_WORKSPACE` and `AGENT_BOARD_BRANCH`, and fill the phase prompt's
   `{{workspace}}` and `{{branch}}`. Every other session keeps the checkout as its working directory.
-  Ship removes a task's worktree after merge with `removeWorktree(checkout, taskId)` from
-  `@agent-board/runner`, which removes only that worktree (never the main checkout) and keeps the
-  branch.
+  Ship removes a task's worktree after merge with `agent-board worktree remove <task>`
+  (`--checkout <path>` to name the checkout; default the one the runner uses here), which wraps
+  `removeWorktree(checkout, taskId)` from `@agent-board/runner`: it removes only that worktree
+  (never the main checkout) and keeps the branch.
 - *Time boxes.* Each phase's `time_box` is a clock started with the session (an adopted session
   keeps what it had left). At the limit the runner stops the session through the host and fails the
   task with the reason `time box: the <phase> phase's time box of <time_box> ran out…` and the label

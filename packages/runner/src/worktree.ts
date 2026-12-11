@@ -8,8 +8,9 @@
  * `/srv/.worktrees/suppco/ab-412`, beside the checkout and never inside it.
  *
  * Branch rule (no org rule is read yet): a task whose brief names a ticket (`LIN-123`, `#123`) gets
- * `<ticket>-<slug>`, the slug made from the PRD Tasks row's "what" cell (or the brief's first line),
- * lower case, at most 48 characters; any other task gets `ab-<task id>`. A ticket the board records
+ * `<ticket>-<slug>-<task id>`, the slug made from the PRD Tasks row's "what" cell (or the brief's
+ * first line), lower case, at most 48 characters; any other task gets `ab-<task id>`. The task id
+ * makes the branch unique per task, so two tasks of one ticket never share a branch. A ticket the board records
  * on the task (`ticket`, or the label `ab.ticket`) wins over one found in the brief.
  */
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs"
@@ -61,7 +62,8 @@ export const branchName = (task: Task): string => {
   const what = cells.length > 1 ? cells[1]! : brief.split("\n")[0]!
   const slug = slugify(what.replace(ticket, ""), 48)
   const id = slugify(ticket, 24)
-  const name = slug === "" ? id : `${id}-${slug}`
+  // The task id keeps two tasks of one ticket and title on their own branches.
+  const name = `${slug === "" ? id : `${id}-${slug}`}-${slugify(task.id, 24) || "task"}`
   return /^[0-9]/.test(name) ? `ab-${name}` : name
 }
 

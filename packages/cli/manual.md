@@ -92,6 +92,8 @@ Context is what every session starts with, kept on the board.
   project), on whatever version is current. `--role r` keeps a separate note aimed at one role.
 - `agent-board setting set <key> <value>`: a setting. Keys: `repo`,
   `working_directory.<machine>`, `<role>.model`.
+- `agent-board worktree remove <task>`: after a build task's PR merged, remove the worktree the
+  runner made for it. Never the main checkout; the branch stays.
 - `agent-board context show`: every setting and note in your project. `context history <key or
   id>` shows past values (`prd` or `rules` for every version of a document); `context remove <key or id>` removes one.
 - `agent-board role show <role>`: a role's description.
