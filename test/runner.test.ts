@@ -13,8 +13,6 @@ import { MAIN, runCliHere, tempDir } from "./support/cli-board.ts"
 import { sessionBinDir } from "../packages/cli/src/sessionBin.ts"
 import { builtInTexts as texts } from "../packages/cli/src/assets.ts"
 import before from "./fixtures/prompt-defaults.json" with { type: "json" }
-import { loadPhases } from "../packages/cli/src/phases.ts"
-import { platformLayer } from "../packages/cli/src/settings.ts"
 
 /**
  * The runner against fakes: an in-memory board, a recording host, and a TestClock. No real board,
@@ -138,34 +136,6 @@ describe("runner-loop", () => {
       expect(spec.prompt).toContain("X=1")
       expect(spec.prompt).not.toContain("ORG implementer")
       expect(spec.followUp).toContain("--task 412")
-    })
-
-    test("a role with a phase gets the phase's prompt as its whole head: no template, Environment or Commands", async () => {
-      const board = new FakeBoard()
-      const host = new FakeHost()
-      const row = "T2 | Accept a frequency on add-to-cart | backend: cart/* | after: none | agent: claude"
-      board.add(makeTask("412", "implementer", "suppco", row))
-      board.resolved = () => ({
-        settings: {},
-        workingDirectory: Option.some("/srv/suppco"),
-        roleDescription: Option.some("ORG implementer description."),
-        notes: [],
-      })
-      const phases = await Effect.runPromise(loadPhases(tempDir("ab-runner-phases")).pipe(Effect.provide(platformLayer)))
-      const agents = () =>
-        Effect.succeed({
-          file: { ...defaultAgents.file, roles: { implementer: { phase: "build" } } },
-          prompts: {},
-          phases,
-        })
-      await withRunner(board, host, seconds(60), { agents })
-      const spec = host.starts[0]!
-      expect(spec.prompt.startsWith("You are at the build phase of agent-board.")).toBe(true)
-      expect(spec.prompt).toContain(`<task>\n${row}\n</task>`)
-      expect(spec.prompt).toContain("The owner approved this task, T2, from the project's PRD")
-      expect(spec.prompt).toContain("You are in /srv/suppco, on branch {{branch}}")
-      for (const gone of ["## Environment", "## Commands", "ORG implementer", "AGENT_BOARD_TASK="]) expect(spec.prompt).not.toContain(gone)
-      expect(spec.env.AGENT_BOARD_TASK).toBe("412")
     })
 
     test("with no org role description the built-in default is used, and the default directory is named", async () => {

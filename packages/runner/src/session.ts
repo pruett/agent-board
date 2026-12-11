@@ -27,16 +27,22 @@ export const workingDirectory = (task: Task, resolved: Resolved, defaultRoot: st
 /**
  * The session's environment: who it runs as and where. No URL and no token: the session's CLI
  * reads both from this machine's settings file, so a shell profile cannot replace them and no
- * command line carries the token.
+ * command line carries the token. A build session also gets its worktree and branch as
+ * AGENT_BOARD_WORKSPACE and AGENT_BOARD_BRANCH (the values its prompt's {{workspace}} and
+ * {{branch}} are filled with).
  */
 export const sessionEnv = (options: {
   readonly task: Task
   readonly machine: string
+  readonly workspace?: { readonly path: string; readonly branch: string }
 }): Record<string, string> => ({
   AGENT_BOARD_ROLE: options.task.for,
   ...Option.match(options.task.project, { onNone: () => ({}), onSome: (project) => ({ AGENT_BOARD_PROJECT: project }) }),
   AGENT_BOARD_TASK: options.task.id,
   AGENT_BOARD_MACHINE: options.machine,
+  ...(options.workspace === undefined
+    ? {}
+    : { AGENT_BOARD_WORKSPACE: options.workspace.path, AGENT_BOARD_BRANCH: options.workspace.branch }),
 })
 
 /**

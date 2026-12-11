@@ -36,6 +36,7 @@ import { type AgentsConfig, type AgentsError, resolveAgent, type ResolveRef } fr
 import { Host, HostError, SessionHandle, SessionSpec } from "./Host.ts"
 import { agentPhasePrompt, buildPrompt, promptTexts, taskMessage } from "./prompt.ts"
 import { sessionEnv, sessionName, sessionPath, workingDirectory } from "./session.ts"
+import { prepareWorkspace, taskExtra, type Workspace } from "./worktree.ts"
 
 /** What the runner needs to know, as plain data. The CLI fills it in. */
 export interface RunnerConfig {
@@ -141,6 +142,34 @@ const spoken = (ms: number): string =>
     ? `${Math.round(ms / 60_000)} minutes`
     : `${Math.round(ms / 360_000) / 10} hours`
 
+/** The phase whose session builds in its own worktree. */
+const buildPhase = "build"
+
+/**
+ * A session's phase: the one the board records on its task (a `phase` field, or the label
+ * `ab.phase`, read defensively until the protocol declares it), else its role's `phase` setting.
+ * None: the role has no phase, and the session runs as before (no worktree, no time box).
+ */
+const phaseOf = (task: Claim["task"], agents: AgentsConfig): string | undefined =>
+  taskExtra(task, "phase") ?? (task.for === "owner" ? undefined : agents.file.roles?.[task.for]?.phase)
+
+/** A phase's time box: its `time_box` as written (`45m`) and in milliseconds. */
+interface TimeBox {
+  readonly phase: string
+  readonly text: string
+  readonly ms: number
+}
+
+const unitMs = { s: 1_000, m: 60_000, h: 3_600_000 } as const
+
+/** The phase's `time_box` from its `phase.toml`; none for a phase that is not loaded. */
+const timeBoxOf = (agents: AgentsConfig, phase: string | undefined): TimeBox | undefined => {
+  if (phase === undefined) return undefined
+  const text = agents.phases?.phases[phase]?.config.time_box
+  const m = text === undefined ? null : /^([0-9]+)(s|m|h)$/.exec(text)
+  return m === null ? undefined : { phase, text: text!, ms: Number(m[1]) * unitMs[m[2] as keyof typeof unitMs] }
+}
+
 /** The tasks this runner supervises now; the claim loop leaves them alone. */
 type Supervising = Set<TaskId>
 
@@ -185,6 +214,7 @@ const supervise = (
   startedAt: number,
   config: RunnerConfig,
   redact: Redact,
+  timeBox?: TimeBox,
 ) =>
   Effect.gen(function*() {
     const claims = yield* Claims
@@ -276,12 +306,40 @@ const supervise = (
       return false
     })
 
-    yield* check.pipe(
+    const watch = check.pipe(
       Effect.tapError((e) => Effect.logWarning("check failed", { reason: redact(reasonOf(e)) })),
       Effect.retry(backoff),
       Effect.orDie, // the backoff never ends
       Effect.repeat({ schedule: Schedule.spaced(config.checkEvery ?? Duration.seconds(15)), until: (closed) => closed }),
     )
+    if (timeBox === undefined) return yield* watch
+
+    // The phase's time box: a clock from the session's start. A session that closes its task in
+    // time ends the watch first and the clock with it; otherwise the clock stops the session and
+    // fails the task with "time box" and the label ab.timed-out.
+    const left = Math.max(0, timeBox.ms - ((yield* Clock.currentTimeMillis) - startedAt))
+    const inTime = yield* Effect.timeoutOption(watch, Duration.millis(left))
+    if (Option.isSome(inTime)) return
+    yield* host.stop(handle).pipe(
+      Effect.catchTag("HostError", (e) => Effect.logWarning("stop failed", { reason: redact(e.reason) })),
+    )
+    const reason = `time box: the ${timeBox.phase} phase's time box of ${timeBox.text} ran out; the session was stopped`
+    const timeOut = Effect.gen(function*() {
+      const claim = yield* Ref.get(current)
+      const now = yield* claims.state(claim)
+      // The task closed or was parked as the clock ran out: it is no longer this session's to fail.
+      if (!now.held && !now.lapsed) return false
+      const held = now.held ? claim : yield* claims.reclaim(claim.task)
+      yield* claims.fail(held, reason, { timedOut: timeBox.text })
+      return true
+    })
+    const failed = yield* timeOut.pipe(
+      Effect.tapError((e) => Effect.logWarning("time box: fail retried", { reason: redact(e.reason) })),
+      Effect.retry({ schedule: backoff, times: 5 }),
+      Effect.catchTag("BoardError", (e) =>
+        Effect.logWarning("time box: task not failed", { reason: redact(e.reason) }).pipe(Effect.as(false))),
+    )
+    if (failed) yield* Effect.logWarning("timed out").pipe(Effect.annotateLogs({ reason, timeBox: timeBox.text }))
   }).pipe(
     Effect.ensuring(Effect.sync(() => supervising.delete(first.task.id))),
     Effect.catchCause((cause) => Effect.logError("supervision ended unexpectedly", redact(Cause.pretty(cause)))),
@@ -322,7 +380,25 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     const secretValues = [...agent.secrets, ...Object.values(config.secretEnv ?? {})].filter((s) => s.length > 0)
     const redactAll = secretValues.length === 0 ? redact : (text: string) => redactor(secretValues)(redact(text))
     if (agent.unset.length > 0) yield* Effect.logWarning("agents file names unset variables", { unset: agent.unset.join(",") })
-    const base = sessionEnv({ task, machine: config.machine })
+    const phase = phaseOf(task, agents)
+    /** Fail the task with why it could not start, so its parent hears; the runner goes on. */
+    const cannotStart = (why: string) =>
+      Effect.gen(function*() {
+        const reason = redactAll(`could not start a session: ${why}`).slice(0, 3000)
+        yield* Claims.use((claims) => claims.fail(claim, reason))
+        yield* Effect.logWarning("failed").pipe(Effect.annotateLogs({ reason }))
+        return Effect.void
+      })
+    // A build session gets its own worktree and branch, from the project's checkout (cloned when
+    // missing); every other session runs in the checkout as before.
+    let workspace: Workspace | undefined
+    if (phase === buildPhase) {
+      const made = yield* Effect.result(prepareWorkspace({ checkout: dir.path, repo: resolved.settings.repo, task }))
+      if (Result.isFailure(made)) return yield* cannotStart(made.failure.reason)
+      workspace = made.success
+    }
+    const cwd = workspace?.path ?? dir.path
+    const base = sessionEnv({ task, machine: config.machine, ...(workspace === undefined ? {} : { workspace }) })
     const hostEnv = config.hostEnv ?? process.env
     const env = {
       ...base,
@@ -331,14 +407,15 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       ...(config.binDir === undefined ? {} : { PATH: sessionPath(config.binDir, agent.env.PATH ?? hostEnv.PATH) }),
     }
     // A role with a phase gets the phase's prompt as its whole head (docs/design/phases.md, "Prompts").
-    const prompt = agent.phase !== undefined
-      ? yield* Effect.fromResult(agentPhasePrompt(agents, {
-        phase: agent.phase,
+    // {{workspace}} and {{branch}} are filled here: the worktree and its branch for a build session.
+    const prompt = phase !== undefined
+      ? (yield* Effect.fromResult(agentPhasePrompt(agents, {
+        phase,
         role: task.for,
         notes: resolved.notes,
         thread,
-        workspace: dir.path,
-      }))
+        workspace: cwd,
+      }))).replace(/\{\{\s*branch\s*\}\}/g, (whole) => workspace?.branch ?? whole)
       : buildPrompt({
         texts,
         ...(agent.template === undefined ? {} : { template: agent.template }),
@@ -354,7 +431,7 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       role: task.for,
       ...(Option.isSome(task.project) ? { project: task.project.value } : {}),
       name: sessionName(task),
-      cwd: dir.path,
+      cwd,
       command: agent.command,
       ...(agent.printArgs === undefined ? {} : { printArgs: agent.printArgs }),
       ...(agent.promptArgs === undefined ? {} : { promptArgs: agent.promptArgs }),
@@ -366,17 +443,16 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     const started = agent.unresolved.length > 0
       ? Result.fail(new HostError({ host: "runner", operation: "start", reason: agent.unresolved.join("; ") }))
       : yield* Host.use((h) => h.start(spec)).pipe(Effect.result)
-    if (Result.isFailure(started)) {
-      const reason = redactAll(`could not start a session: ${started.failure.reason}`)
-      yield* Claims.use((claims) => claims.fail(claim, reason))
-      yield* Effect.logWarning("failed").pipe(Effect.annotateLogs({ reason }))
-      return Effect.void
-    }
+    if (Result.isFailure(started)) return yield* cannotStart(started.failure.reason)
     const handle = started.success
     const startedAt = yield* Clock.currentTimeMillis
 
     const where = redactAll(
-      [handle.host, handle.where, ...(dir.isDefault ? [`default directory ${dir.path}`] : [])].join(" · "),
+      [
+        handle.host,
+        handle.where,
+        ...(workspace !== undefined ? [`worktree ${workspace.path} on ${workspace.branch}`] : dir.isDefault ? [`default directory ${dir.path}`] : []),
+      ].join(" · "),
     )
     const record = new RecordedSession({
       machine: config.machine,
@@ -390,7 +466,7 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       Effect.catchTag("BoardError", (e) => Effect.logWarning("start line not posted", { reason: redactAll(e.reason) })),
     )
     yield* Effect.logInfo("started").pipe(Effect.annotateLogs({ where }))
-    return supervise(supervising, claim, handle, startedAt, config, redactAll)
+    return supervise(supervising, claim, handle, startedAt, config, redactAll, timeBoxOf(agents, phase))
   })
 
 /**
@@ -466,11 +542,14 @@ const adoptOrphans = (config: RunnerConfig, supervising: Supervising, slots: Sem
         if (Result.isFailure(won)) continue
         claim = won.success
       }
+      // The time box runs from the session's own start, so an adopted session keeps what it had left.
+      const agents = yield* config.agents().pipe(Effect.option)
+      const timeBox = Option.isSome(agents) ? timeBoxOf(agents.value, phaseOf(orphan.task, agents.value)) : undefined
       yield* slots.take(1)
       yield* Effect.logInfo("adopted").pipe(log)
       yield* FiberSet.run(
         sessions,
-        supervise(supervising, claim, handle, orphan.session.startedAt, config, redact).pipe(Effect.ensuring(slots.release(1))),
+        supervise(supervising, claim, handle, orphan.session.startedAt, config, redact, timeBox).pipe(Effect.ensuring(slots.release(1))),
       )
     }
   })

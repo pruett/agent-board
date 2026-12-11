@@ -79,4 +79,9 @@ export const label = {
    * the lease matches `ab.claim`.
    */
   holder: "ab.holder",
+  /**
+   * Task root: the runner stopped its session at its phase's time box and failed the task
+   * (docs/design/phases.md, "Code, not prompts"); the value is the time box, e.g. `45m`.
+   */
+  timedOut: "ab.timed-out",
 } as const
