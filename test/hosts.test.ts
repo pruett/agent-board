@@ -649,6 +649,54 @@ describe("host-rex", () => {
     })
   })
 
+  describe("repair after a failed start (A7)", () => {
+    const failure = new HostError({ host: "rex", operation: "start", reason: "rex session.view printed something unexpected" })
+    const repair = (fake: ReturnType<typeof fakeRex>, s: SessionSpec) => run(fake, Host.use((h) => h.repair!(s, failure)))
+
+    test("an empty project session (every tab closed) is dropped, and the next start makes it again", async () => {
+      const fake = fakeRex([
+        { id: "session:hq", label: hqLabel, blocks: [] },
+        { id: "session:d", label: projectLabel("demo"), blocks: [] },
+      ])
+      await repair(fake, spec("implementer", "demo", "12"))
+      expect(fake.sessions.map((s) => s.label)).toEqual([hqLabel])
+      expect(fake.calls.some((c) => c[1] === "kill" && c[2] === "session:d")).toBe(true)
+      const started = await run(fake, Host.use((h) => h.start(spec("implementer", "demo", "12"))))
+      const demo = fake.sessions.find((s) => s.label === projectLabel("demo"))!
+      expect(demo.blocks.map((b) => b.id)).toEqual([started.id])
+    })
+
+    test("a stale block named for the spec is closed; the project's other blocks and session stay", async () => {
+      const fake = fakeRex([{ id: "session:d", label: projectLabel("demo"), blocks: [
+        { id: "block:l", label: "ab-lead-demo", window: "lead", exit: null },
+        { id: "block:old", label: "demo-12-implementer", window: "🔨 implementer 12", exit: null },
+        { id: "block:other", label: "demo-13-reviewer", window: "🔍 reviewer 13", exit: null },
+      ] }])
+      await repair(fake, spec("implementer", "demo", "12"))
+      expect(fake.sessions[0]!.blocks.map((b) => b.id)).toEqual(["block:l", "block:other"])
+    })
+
+    test("a live standing lead is left alone; a dead one is closed", async () => {
+      const fake = fakeRex([{ id: "session:d", label: projectLabel("demo"), blocks: [
+        { id: "block:l", label: "ab-lead-demo", window: "lead", exit: null },
+        { id: "block:x", label: "demo-13-reviewer", window: "🔍 reviewer 13", exit: null },
+      ] }])
+      await repair(fake, spec("lead", "demo", "1"))
+      expect(fake.sessions[0]!.blocks.map((b) => b.id)).toEqual(["block:l", "block:x"])
+      fake.sessions[0]!.blocks[0]!.exit = 1
+      await repair(fake, spec("lead", "demo", "1"))
+      expect(fake.sessions[0]!.blocks.map((b) => b.id)).toEqual(["block:x"])
+    })
+
+    test("HQ is never dropped, even when empty; a missing project session is nothing to repair", async () => {
+      const fake = fakeRex([{ id: "session:hq", label: hqLabel, blocks: [] }])
+      await repair(fake, spec("orchestrator", undefined, "7"))
+      await repair(fake, spec("implementer", "demo", "12"))
+      expect(fake.sessions.map((s) => s.label)).toEqual([hqLabel])
+      expect(fake.calls.some((c) => c[1] === "kill")).toBe(false)
+    })
+  })
+
   describe("session ids (#94)", () => {
     const apiArgs = (fake: ReturnType<typeof fakeRex>, method: string) =>
       fake.calls.filter((c) => c[1] === "api" && c[3] === method).map((c) => JSON.parse(c[4]!))

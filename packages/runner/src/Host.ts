@@ -1,6 +1,6 @@
 /**
  * Contract 3: a host is an app that sessions run inside (headless, Herdr, Rex, cloud). Six calls,
- * plain data in and out, so a host can become a separate program later.
+ * and an optional seventh (repair), plain data in and out, so a host can become a separate program later.
  */
 import { Context, type Effect, Schema } from "effect"
 
@@ -57,10 +57,16 @@ export class HostError extends Schema.TaggedError<HostError>()("HostError", {
   cause: Schema.optionalKey(Schema.Defect()),
 }) {}
 
-/** The host contract: start, status, stop, show; and the projects it keeps sessions open for. */
+/** The host contract: start, status, stop, show, repair; and the projects it keeps sessions open for. */
 export class Host extends Context.Service<Host, {
   /** Open a session for the spec; returns where it is running. */
   start(spec: SessionSpec): Effect.Effect<SessionHandle, HostError>
+  /**
+   * After `start(spec)` failed with `failure`: put right what the host can, so the next start of the
+   * same spec can work (Rex: drop an empty project session, close a stale block of the same name).
+   * The runner calls it between start attempts; a host without one is simply started again.
+   */
+  repair?(spec: SessionSpec, failure: HostError): Effect.Effect<void, HostError>
   /** Whether the session still runs, or its exit code. */
   status(handle: SessionHandle): Effect.Effect<SessionStatus, HostError>
   /** End the session. */

@@ -201,7 +201,11 @@ notes) and `{{open_projects}}`: protocol `phaseDocs(project)` reads them from th
 - Standing sessions (orchestrator, lead): the phase prompt ends with the standing text and the
   task's id, and it is also the follow-up a running standing session is sent; no time box (one
   session holds many tasks). A one-task session's time box runs per claim, so waiting on an
-  answer after `ask` does not count.
+  answer after `ask`, or on `wait`, does not count: the block stops the session and its clock, and
+  the session that takes the task once it is ready again gets the whole box.
+- A failed session start is tried 3 times (2 s, then 4 s apart), with the host's `repair` between
+  attempts (Rex: drop an empty project session, close a stale block of the session's name); only
+  then is the task failed, with each attempt's reason.
 - `approve` labels each build task `ab.ticket` with the PRD's ticket (its Source's `LIN-42` or
   `#123`); the branch is then `<ticket>-<slug>-<task id>`.
 - A runner claims only tasks whose `ab.agent` has `reach = "local"` in `[agents]`, or that have no

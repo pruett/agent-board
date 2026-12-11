@@ -68,6 +68,11 @@ export interface RunnerConfig {
    * one to run past it fails the task. Default 3.
    */
   readonly limitRestarts?: number
+  /**
+   * How long to wait after the first failed session start before the next attempt; doubled after
+   * each further one. A start is tried 3 times, with the host's repair between attempts. Default 2 seconds.
+   */
+  readonly startRetryDelay?: Duration.Input
   /** Where a project with no `working_directory.<machine>` runs: `<defaultRoot>/<project>`. */
   readonly defaultRoot: string
   /** The CLI's manual for agents; in the prompt only where the template asks for `{{manual}}`. */
@@ -121,6 +126,12 @@ const idle = Duration.seconds(1)
 
 /** The default session time limit. */
 const defaultLimit = Duration.minutes(120)
+
+/** How many times a session start is tried before its task is failed. */
+const startAttempts = 3
+
+/** The default wait before the second start attempt; doubled before each later one. */
+const defaultStartRetryDelay = Duration.seconds(2)
 
 /** The default number of limit restarts in a row before a task is failed. */
 const defaultLimitRestarts = 3
@@ -384,10 +395,60 @@ const secretsOf = (config: RunnerConfig, role: Role): ReadonlyArray<string> => {
 const redactor = (secrets: ReadonlyArray<string>): Redact => (text) =>
   secrets.reduce((out, secret) => out.split(secret).join("[redacted]"), text)
 
+/** "attempts 1-2: X; attempt 3: Y": each attempt's reason, the same one in a row said once. */
+const attemptsSaid = (reasons: ReadonlyArray<string>): string => {
+  const runs: Array<{ from: number; to: number; reason: string }> = []
+  reasons.forEach((reason, i) => {
+    const last = runs.at(-1)
+    if (last !== undefined && last.reason === reason) last.to = i + 1
+    else runs.push({ from: i + 1, to: i + 1, reason })
+  })
+  return runs.map((r) => `${r.from === r.to ? `attempt ${r.from}` : `attempts ${r.from}-${r.to}`}: ${r.reason}`).join("; ")
+}
+
+/**
+ * Start the session, up to 3 attempts: after a failed one the host repairs what it can (Rex: an empty
+ * project session, a stale block), the runner waits (2 s, then 4 s by default), and starts again.
+ * A start that never works fails with every attempt's reason, and a repair's when it failed too.
+ */
+const startWithRepair = (spec: SessionSpec, config: RunnerConfig, redact: Redact) =>
+  Effect.gen(function*() {
+    const host = yield* Host
+    // Each attempt's reason; the same reason in a row is said once ("attempts 1-3: …").
+    const reasons: Array<string> = []
+    let delay = Duration.fromInputUnsafe(config.startRetryDelay ?? defaultStartRetryDelay)
+    for (let attempt = 1;; attempt++) {
+      const started = yield* Effect.result(host.start(spec))
+      if (Result.isSuccess(started)) {
+        if (attempt > 1) yield* Effect.logInfo("started after a failed start").pipe(Effect.annotateLogs({ attempt }))
+        return started
+      }
+      const failure = started.failure
+      reasons.push(failure.reason)
+      if (attempt >= startAttempts) {
+        return Result.fail(new HostError({ host: failure.host, operation: "start", reason: attemptsSaid(reasons) }))
+      }
+      yield* Effect.logWarning("start failed; repairing and trying again").pipe(
+        Effect.annotateLogs({ attempt, reason: redact(failure.reason) }),
+      )
+      if (host.repair !== undefined) {
+        yield* host.repair(spec, failure).pipe(
+          Effect.catchTag("HostError", (e) =>
+            Effect.sync(() => {
+              reasons[reasons.length - 1] += ` (repair: ${e.reason})`
+            }).pipe(Effect.andThen(Effect.logWarning("repair failed", { reason: redact(e.reason) })))),
+        )
+      }
+      yield* Effect.sleep(delay)
+      delay = Duration.times(delay, 2)
+    }
+  })
+
 /**
  * Build the spec, start the session, record it and post the start line; returns the supervision.
- * A host that cannot start the session (a missing working directory, say) fails the task with the
- * reason, so its parent hears and the runner goes on to other tasks.
+ * A host that cannot start the session (a missing working directory, say) is repaired and tried
+ * again (startWithRepair); after the last attempt the task fails with every attempt's reason, so
+ * its parent hears and the runner goes on to other tasks.
  */
 const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, redact: Redact) =>
   Effect.gen(function*() {
@@ -495,7 +556,7 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     // An op:// value the runner could not read fails the task with why, like a host that cannot start.
     const started = agent.unresolved.length > 0
       ? Result.fail(new HostError({ host: "runner", operation: "start", reason: agent.unresolved.join("; ") }))
-      : yield* Host.use((h) => h.start(spec)).pipe(Effect.result)
+      : yield* startWithRepair(spec, config, redactAll)
     if (Result.isFailure(started)) return yield* cannotStart(started.failure.reason)
     const handle = started.success
     const startedAt = yield* Clock.currentTimeMillis

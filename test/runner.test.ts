@@ -6,14 +6,14 @@ import { Effect, Fiber, Layer, Option, Semaphore, Result, DateTime } from "effec
 import { TestClock } from "effect/testing"
 import { BoardError, Orphan, RecordedSession, Task, TaskId, MessageId, Thread, ThreadMessage, type Resolved } from "@agent-board/protocol"
 import { type Host, HostError, run, Runner, type RunnerConfig, preflight, SessionSpec, sessionPath, buildPrompt, sessionEnv, sessionName, taskMessage, workingDirectory } from "@agent-board/runner"
-import { baseConfig, captureLogs, defaultAgents, FakeBoard, FakeHost, layers, makeTask, note, type Overrides } from "./support/runner/fakes.ts"
+import { baseConfig, captureLogs, defaultAgents, FakeBoard, FakeHost, layers, makeTask, note, type Overrides, withLabels } from "./support/runner/fakes.ts"
 import { chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { MAIN, runCliHere, tempDir } from "./support/cli-board.ts"
 import { sessionBinDir } from "../packages/cli/src/sessionBin.ts"
 import { Schema } from "effect"
-import { AgentsFile, promptTexts } from "@agent-board/runner"
-import { templateConfig } from "./support/config-folder.ts"
+import { type AgentsConfig, AgentsFile, type PhaseSet, promptTexts } from "@agent-board/runner"
+import { completed, folderPhases, templateConfig } from "./support/config-folder.ts"
 import before from "./fixtures/prompt-defaults.json" with { type: "json" }
 
 /** The template config.toml's prompt texts. */
@@ -205,21 +205,84 @@ describe("runner-loop", () => {
       expect(board.calls.renew).toHaveLength(renewsWhenClosed)
     })
 
-    test("a failed start fails the task with the reason, and the runner goes on to other tasks", async () => {
+    test("a start that fails once is repaired and tried again: the session starts and nothing is failed", async () => {
       const board = new FakeBoard()
       const host = new FakeHost()
       host.startFailures = 1
       board.add(makeTask("1", "implementer", "suppco"))
-      board.add(makeTask("2", "implementer", "suppco"))
       const lines = await withRunner(board, host, seconds(5))
+      expect(host.repairs).toEqual([{ name: "suppco-1-implementer", reason: "no such directory" }])
+      expect(host.starts.map((s) => s.name)).toEqual(["suppco-1-implementer"])
+      expect(board.calls.fail).toEqual([])
+      expect(board.calls.release).toEqual([])
+      expect(board.calls.started).toHaveLength(1)
+      expect(board.state("1")).toBe("claimed")
+      expect(lines.filter((l) => l.message === "start failed; repairing and trying again")).toHaveLength(1)
+      expect(lines.find((l) => l.message === "started after a failed start")?.annotations.attempt).toBe(2)
+    })
+
+    test("the second attempt waits 2 seconds after the first, the third 4 after the second", async () => {
+      const board = new FakeBoard()
+      const host = new FakeHost()
+      host.startFailures = 2
+      board.add(makeTask("1", "implementer", "suppco"))
+      await withRunner(board, host, Effect.gen(function*() {
+        // The runner started at 10 ms (withRunner): the first attempt then, the second at 2.01 s, the third at 6.01 s.
+        yield* TestClock.adjust("1900 millis")
+        expect(host.repairs).toHaveLength(1)
+        expect(host.starts).toHaveLength(0)
+        yield* TestClock.adjust("200 millis")
+        expect(host.repairs).toHaveLength(2)
+        yield* TestClock.adjust("3800 millis")
+        expect(host.starts).toHaveLength(0)
+        yield* TestClock.adjust("200 millis")
+        expect(host.starts).toHaveLength(1)
+      }))
+      expect(board.calls.fail).toEqual([])
+    })
+
+    test("a start that fails 3 times fails the task with every attempt's reason, and the runner goes on to other tasks", async () => {
+      const board = new FakeBoard()
+      const host = new FakeHost()
+      host.startFailures = 3
+      board.add(makeTask("1", "implementer", "suppco"))
+      board.add(makeTask("2", "implementer", "suppco"))
+      const lines = await withRunner(board, host, seconds(10), { maxSessions: 1 })
+      expect(host.repairs).toHaveLength(2)
       expect(board.calls.release).toEqual([])
       expect(board.calls.fail).toHaveLength(1)
       expect(board.calls.fail[0]!.task).toBe("1")
-      expect(board.calls.fail[0]!.reason).toContain("could not start a session")
-      expect(board.calls.fail[0]!.reason).toContain("no such directory")
+      expect(board.calls.fail[0]!.reason).toBe(
+        "could not start a session: attempts 1-3: no such directory",
+      )
       expect(board.state("1")).toBe("failed")
       expect(host.starts.map((s) => s.name)).toEqual(["suppco-2-implementer"])
-      expect(lines.find((l) => l.message === "failed")?.annotations.reason).toContain("no such directory")
+      expect(lines.find((l) => l.message === "failed")?.annotations.reason).toContain("attempts 1-3: no such directory")
+    })
+
+    test("a host without repair is simply started again", async () => {
+      const board = new FakeBoard()
+      const host = new FakeHost()
+      host.startFailures = 1
+      board.add(makeTask("1", "implementer", "suppco"))
+      await withRunner(board, host, seconds(5), {}, { host: ({ repair: _, ...rest }) => rest })
+      expect(host.repairs).toEqual([])
+      expect(host.starts).toHaveLength(1)
+      expect(board.calls.fail).toEqual([])
+    })
+
+    test("a repair that fails is said in the task's reason, and the start is still tried again", async () => {
+      const board = new FakeBoard()
+      const host = new FakeHost()
+      host.startFailures = 3
+      board.add(makeTask("1", "implementer", "suppco"))
+      await withRunner(board, host, seconds(10), {}, {
+        host: (h) => ({ ...h, repair: () => Effect.fail(new HostError({ host: "fake", operation: "repair", reason: "rex kill failed" })) }),
+      })
+      expect(board.calls.fail).toEqual([{
+        task: "1",
+        reason: "could not start a session: attempts 1-2: no such directory (repair: rex kill failed); attempt 3: no such directory",
+      }])
     })
 
     test("a BoardError from state on one check does not end supervision", async () => {
@@ -770,7 +833,7 @@ describe("runner-preflight", () => {
       expect(host.starts).toEqual([])
       expect(board.calls.fail).toEqual([{
         task: "412",
-        reason: "could not start a session: agent-board is not on the session's PATH (/nowhere/ab-bin:/usr/bin:/bin); the agent could not reach the board",
+        reason: "could not start a session: attempts 1-3: agent-board is not on the session's PATH (/nowhere/ab-bin:/usr/bin:/bin); the agent could not reach the board",
       }])
     })
 
@@ -972,4 +1035,41 @@ describe("runner-prompt", () => {
       expect(env).toEqual({ AGENT_BOARD_ROLE: "orchestrator", AGENT_BOARD_TASK: "7", AGENT_BOARD_MACHINE: "m" })
     })
   })
+})
+
+describe("runner: time boxes pause while a task waits (A8)", () => {
+  const boxed = async (): Promise<() => Effect.Effect<AgentsConfig>> => {
+    const set = await folderPhases(completed(tempDir("ab-runner-boxed")))
+    const phases: PhaseSet = { ...set, phases: { ...set.phases, verify: { ...set.phases.verify!, config: { ...set.phases.verify!.config, time_box: "2m" } } } }
+    return () => Effect.succeed({ file: { ...defaultAgents.file, roles: {} }, prompts: {}, phases } as AgentsConfig)
+  }
+
+  for (const parked of ["blocked", "waiting"] as const) {
+    test(`a task ${parked} for 30 minutes spends none of its 2m time box; once it is ready again its next session gets the whole box`, async () => {
+      const board = new FakeBoard()
+      const host = new FakeHost()
+      board.add(withLabels(makeTask("9", "reviewer", "suppco"), { "ab.phase": "verify" }))
+      const agents = await boxed()
+      await Effect.gen(function*() {
+        const runner = yield* Effect.forkChild(run)
+        yield* Effect.gen(function*() {
+          yield* TestClock.adjust("90 seconds")
+          board.set("9", parked) // asked (blocked) or waiting on what it assigned: the clock stops with the session
+          yield* TestClock.adjust("30 minutes")
+          expect(host.stops).toEqual(["suppco-9-reviewer"])
+          expect(board.calls.fail).toEqual([])
+          board.set("9", "ready") // answered: the clock goes on in the next session
+          yield* TestClock.adjust("115 seconds")
+          expect(host.starts).toHaveLength(2)
+          expect(board.calls.fail).toEqual([])
+          yield* TestClock.adjust("20 seconds")
+        }).pipe(Effect.ensuring(Fiber.interrupt(runner)))
+      }).pipe(
+        Effect.provide(Layer.mergeAll(layers(board, host, { agents }), TestClock.layer())),
+        Effect.runPromise,
+      )
+      expect(board.calls.fail).toHaveLength(1)
+      expect(board.calls.fail[0]!.timedOut).toBe("2m")
+    })
+  }
 })
