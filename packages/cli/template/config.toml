@@ -338,3 +338,10 @@ do = "hand the project to its review with `agent-board project review <name>`; t
 meaning = "The message does not say what the owner wants, even to a careful reader."
 goes_to = "back to the owner with one question"
 do = "ask the owner one question, with your best guess."
+
+# The owner's working hours, local time, every day of the week. A question asked with
+# `agent-board ask --default "<answer>"` that nobody in main answers takes its default 2 hours after
+# it was asked when that falls inside these hours, else at the next workday start; the reply is
+# labelled ab.from=default. "09:00-18:00" when unset.
+[owner]
+workday = "09:00-18:00"

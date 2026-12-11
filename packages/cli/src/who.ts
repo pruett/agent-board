@@ -24,10 +24,12 @@ import {
   Role,
   type Talk,
   TaskId,
+  Workday,
+  type WorkdayHours,
 } from "@agent-board/protocol"
 import { Refused } from "./errors.ts"
 import { inSession } from "./opRef.ts"
-import { describeIssue, MachineName, readSettings, type Settings, settingsPath } from "./settings.ts"
+import { describeIssue, MachineName, readSettings, type Settings, settingsPath, readWorkday } from "./settings.ts"
 
 
 /** The session's environment, as the runner sets it. */
@@ -44,6 +46,8 @@ export interface Who {
   readonly caller: Caller["Service"]
   /** The settings file, when the caller is the owner outside a session. */
   readonly settings: Option.Option<Settings>
+  /** The owner's working day (`[owner] workday`), for a question's default. */
+  readonly workday: WorkdayHours
 }
 
 /** Read who is calling from the environment, else the settings file. */
@@ -78,6 +82,7 @@ export const whoIsCalling = (
           strict: settings.strict ?? false,
         },
         settings: Option.none(),
+        workday: yield* readWorkday(yield* settingsPath(env)),
       }
     }
     const settings = yield* readSettings(yield* settingsPath(env))
@@ -85,6 +90,7 @@ export const whoIsCalling = (
       board: { url: settings.url, token: Redacted.value(settings.token) },
       caller: { role: "owner", machine: settings.machine, project: Option.none(), task: Option.none(), strict: settings.strict ?? false },
       settings: Option.some(settings),
+      workday: yield* readWorkday(yield* settingsPath(env)),
     }
   })
 
@@ -105,5 +111,5 @@ export const asCaller = <A, E, R>(
     const task = options.task ?? Option.none()
     const who: Who = Option.isSome(task) ? { ...found, caller: { ...found.caller, task } } : found
     const layer: Layer.Layer<Protocol> = protocolLayer(who.board, who.caller)
-    return yield* f(who).pipe(Effect.provide(layer))
+    return yield* f(who).pipe(Effect.provide(layer), Effect.provideService(Workday, who.workday))
   }) as Effect.Effect<A, E | Refused, Exclude<R, Protocol> | FileSystem.FileSystem | Path.Path>

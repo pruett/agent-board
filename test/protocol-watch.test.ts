@@ -3,7 +3,24 @@
  */
 import { afterAll, beforeAll, describe, expect, test, afterEach, beforeEach } from "bun:test"
 import { Cause, Duration, Effect, Exit, Fiber, Option, Stream, Layer } from "effect"
-import { type BoardChange, Claims, Read, type Role, Talk, TaskId, Board, BoardError, Caller, ReadLive } from "@agent-board/protocol"
+import {
+  type BoardChange,
+  Claims,
+  dueAt,
+  MessageId,
+  parseWorkday,
+  Read,
+  type Role,
+  TakeIn,
+  TakeInLive,
+  Talk,
+  TaskId,
+  Board,
+  BoardError,
+  Caller,
+  ReadLive,
+} from "@agent-board/protocol"
+import { TestClock } from "effect/testing"
 import { startBoard, type TestBoard } from "./support/protocol-board.ts"
 import { HttpClient, HttpClientResponse } from "effect/http"
 
@@ -393,5 +410,136 @@ describe("protocol-board-errors", () => {
       expect(e.reason).toStartWith("unexpected answer from the board: ")
       expect(e.code).toBeUndefined()
     })
+  })
+})
+
+/**
+ * Questions with a default (PRD A6, D4): the take-in sweep answers a question still waiting on the
+ * owner at its due time with the default, as a reply labelled ab.from=default that wakes the asker.
+ * Due 2 hours after asking inside the owner's working day (09:00-18:00 local by default), else at the
+ * next workday start. The clock is TestClock, for both the ask and the sweep.
+ */
+describe("protocol-default-answers", () => {
+  let tb: TestBoard
+  beforeAll(async () => { tb = await startBoard([]) })
+  afterAll(() => tb.close())
+
+  /** Local time on a fixed day, so the cases read the same in any time zone. */
+  const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime()
+  const atTime = <A, E>(now: number, effect: Effect.Effect<A, E, any>) =>
+    Effect.runPromise(
+      Effect.gen(function*() {
+        yield* TestClock.setTime(now)
+        return yield* effect
+      }).pipe(Effect.provide(TestClock.layer())) as Effect.Effect<A, E>,
+    )
+  const board = <A>(f: (b: Board["Service"]) => Effect.Effect<A, BoardError>) =>
+    Effect.runPromise(Board.use(f).pipe(Effect.provide(tb.boardAs("owner"))))
+  /** The orchestrator asks the owner in its request's thread, at `now`. */
+  const askAt = (now: number, task: TaskId, question: string, options: { readonly default?: string; readonly ownerCall?: boolean }) =>
+    atTime(now, Talk.use((t) => t.ask(question, options)).pipe(Effect.provide(tb.as("orchestrator", { task }))))
+  /** The take-in sweep of one thread in main, at `now`. */
+  const sweepAt = (now: number, thread: TaskId) =>
+    atTime(now, TakeIn.use((i) => i.thread(MessageId.make(thread))).pipe(Effect.provide(TakeInLive.pipe(Layer.provide(tb.boardAs("orchestrator"))))))
+  const defaults = async (thread: TaskId) =>
+    (await board((b) => b.thread(MessageId.make(thread)))).replies.filter((m) => m.labels["ab.from"] === "default")
+  const stateOf = async (id: TaskId) => (await board((b) => b.task(id))).state
+  /** A request, claimed by the orchestrator, so it can ask. */
+  const claimedRequest = async (text: string) => {
+    const request = await tb.request(text)
+    const got = await Effect.runPromise(Claims.use((c) => c.next(["orchestrator"])).pipe(Effect.provide(tb.as("orchestrator"))))
+    expect(Option.getOrThrow(got).task.id).toBe(request.id)
+    return request.id
+  }
+  /** Close the request, so nothing is left ready for the next test. */
+  const finish = (id: TaskId) =>
+    Effect.runPromise(Effect.gen(function*() {
+      const got = yield* Claims.use((c) => c.next(["orchestrator"]))
+      expect(Option.getOrThrow(got).task.id).toBe(id)
+      yield* Talk.use((t) => t.done("ok"))
+    }).pipe(Effect.provide(tb.as("orchestrator", { task: id }))))
+
+  test("dueAt: 2 hours inside the working day, else the next workday start", () => {
+    const hours = Option.getOrThrow(parseWorkday("09:00-18:00"))
+    expect(dueAt(at(14, 10), hours)).toBe(at(14, 12))
+    expect(dueAt(at(14, 16), hours)).toBe(at(14, 18))
+    expect(dueAt(at(14, 16, 1), hours)).toBe(at(15, 9))
+    expect(dueAt(at(14, 23), hours)).toBe(at(15, 9))
+    expect(dueAt(at(14, 3), hours)).toBe(at(14, 9))
+    expect(dueAt(at(14, 7, 30), hours)).toBe(at(14, 9, 30))
+    expect(Option.isNone(parseWorkday("18:00-09:00"))).toBe(true)
+    expect(Option.isNone(parseWorkday("9-18"))).toBe(true)
+  })
+
+  test("inside the working day: answered with the default 2 hours after asking, waking the asker", async () => {
+    const id = await claimedRequest("default inside the workday")
+    await askAt(at(14, 10), id, "which region?", { default: "us-east-1", ownerCall: true })
+    const asked = (await board((b) => b.thread(MessageId.make(id)))).replies.find((m) => m.text.startsWith("❓ which region?"))!
+    expect(asked.labels["ab.default"]).toBe("us-east-1")
+    expect(asked.labels["ab.due"]).toBe(String(at(14, 12)))
+    expect(asked.text).toContain("Default if nobody answers by 2026-12-14 12:00: us-east-1")
+    expect(await stateOf(id)).toBe("blocked")
+
+    await sweepAt(at(14, 11, 59), id)
+    expect(await defaults(id)).toEqual([])
+    expect(await stateOf(id)).toBe("blocked")
+
+    await sweepAt(at(14, 12), id)
+    const posted = await defaults(id)
+    expect(posted.map((m) => [m.text, m.labels["ab.answers"], m.labels["ab.relayed"]])).toEqual([["us-east-1", id, id]])
+    expect(await stateOf(id)).toBe("ready")
+    expect((await board((b) => b.thread(MessageId.make(id)))).root.labels["ab.asking"]).toBeUndefined()
+
+    // Another sweep posts nothing more.
+    await sweepAt(at(14, 15), id)
+    expect((await defaults(id)).length).toBe(1)
+    await finish(id)
+  })
+
+  test("after hours: answered at the next workday start", async () => {
+    const id = await claimedRequest("default after hours")
+    await askAt(at(14, 17), id, "ship tonight?", { default: "no, tomorrow" })
+    await sweepAt(at(14, 19), id)
+    await sweepAt(at(15, 8, 59), id)
+    expect(await defaults(id)).toEqual([])
+    expect(await stateOf(id)).toBe("blocked")
+
+    await sweepAt(at(15, 9), id)
+    expect((await defaults(id)).map((m) => m.text)).toEqual(["no, tomorrow"])
+    expect(await stateOf(id)).toBe("ready")
+    await finish(id)
+  })
+
+  test("answered before it is due: no default is posted", async () => {
+    const id = await claimedRequest("default not needed")
+    await askAt(at(14, 10), id, "which table?", { default: "prices_v1" })
+    await Effect.runPromise(Talk.use((t) => t.answer(id, "prices_v2")).pipe(Effect.provide(tb.as("owner"))))
+    await sweepAt(at(14, 11), id)
+    expect(await stateOf(id)).toBe("ready")
+
+    await sweepAt(at(14, 13), id)
+    expect(await defaults(id)).toEqual([])
+    await finish(id)
+  })
+
+  test("an owner call without a default never auto-answers", async () => {
+    const id = await claimedRequest("no default")
+    await askAt(at(14, 10), id, "merge it?", { ownerCall: true })
+    await sweepAt(at(20, 12), id)
+    expect(await defaults(id)).toEqual([])
+    expect(await stateOf(id)).toBe("blocked")
+    await Effect.runPromise(Talk.use((t) => t.answer(id, "yes")).pipe(Effect.provide(tb.as("owner"))))
+    await sweepAt(at(20, 12), id)
+    await finish(id)
+  })
+
+  test("--default is refused with --approval, and when it is empty", async () => {
+    const id = await claimedRequest("refusals")
+    const refused = (options: { readonly default: string; readonly approval?: boolean }) =>
+      atTime(at(14, 10), Talk.use((t) => t.ask("approve?", options)).pipe(Effect.provide(tb.as("orchestrator", { task: id })), Effect.flip))
+    expect((await refused({ default: "yes", approval: true })).reason).toContain("--default does not go with --approval")
+    expect((await refused({ default: "  " })).reason).toContain("--default needs an answer")
+    expect(await stateOf(id)).toBe("claimed")
+    await Effect.runPromise(Talk.use((t) => t.done("ok")).pipe(Effect.provide(tb.as("orchestrator", { task: id }))))
   })
 })

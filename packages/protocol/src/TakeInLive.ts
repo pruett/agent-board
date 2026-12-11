@@ -1,5 +1,5 @@
 /** The orchestrator's watch on main, over Board. See TakeIn.ts. */
-import { Duration, Effect, Layer, Option, Schedule } from "effect"
+import { Clock, Duration, Effect, Layer, Option, Schedule } from "effect"
 import { Board, type Labels, type Message, type MessageId, TaskId } from "./Board.ts"
 import { mainChannel } from "./chain.ts"
 import type { BoardError } from "./errors.ts"
@@ -90,8 +90,11 @@ export const TakeInLive: Layer.Layer<TakeIn, never, Board> = Layer.effect(
           const asker = yield* board.task(TaskId.make(asking))
           if (asker.id !== root.id) {
             // Ends with the reply's message id: what an agent names to pass on an owner-call answer (answer --response).
-            const cite = ` (owner's reply ${reply.id})`
-            yield* board.reply(asker.id, fit(`answer: ${reply.text}`, MESSAGE_MAX - cite.length) + cite, { [label.from]: "owner" })
+            const byDefault = reply.labels[label.from] === "default"
+            const cite = byDefault ? ` (default reply ${reply.id}: nobody answered by its due time)` : ` (owner's reply ${reply.id})`
+            yield* board.reply(asker.id, fit(`answer: ${reply.text}`, MESSAGE_MAX - cite.length) + cite, {
+              [label.from]: byDefault ? "default" : "owner",
+            })
           }
           if (asker.state === "blocked") yield* board.unblock(asker.id)
           yield* rest.length === 0
@@ -124,8 +127,18 @@ export const TakeInLive: Layer.Layer<TakeIn, never, Board> = Layer.effect(
       let pending = askingIds(root.labels[label.asking])
       for (const reply of found.replies) {
         const by = reply.labels[label.from]
-        if ((by !== undefined && by !== "owner") || reply.labels[label.relayed] !== undefined) continue
+        if ((by !== undefined && by !== "owner" && by !== "default") || reply.labels[label.relayed] !== undefined) continue
         pending = yield* wake(root, pending, reply)
+      }
+      // A question with a default still waiting at its due time takes the default, as a reply that
+      // says nobody typed it (`ab.from` default); it wakes the asker as the owner's reply would.
+      const now = yield* Clock.currentTimeMillis
+      for (const id of pending) {
+        const asked = [root, ...found.replies].findLast((m) => m.labels[label.about] === id && m.labels[label.default] !== undefined)
+        const due = Number(asked?.labels[label.due])
+        if (asked === undefined || !Number.isFinite(due) || due > now) continue
+        const posted = yield* board.reply(root.id, asked.labels[label.default]!, { [label.from]: "default", [label.answers]: id }, `default-${id}`)
+        pending = yield* wake(root, pending, posted)
       }
       // A question whose task was cancelled, finished or let go some other way no longer waits on the owner.
       const still = yield* Effect.filter(pending, (id) =>

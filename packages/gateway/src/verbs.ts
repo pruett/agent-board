@@ -328,19 +328,24 @@ const fail = verb({
 const ask = verb({
   name: "ask",
   description:
-    "Ask the role above about a task this token holds, with your recommendation, rather than guess; the task waits (and its claim ends) until answered, then claim gives it back with the answer in its thread. ownerCall: only the owner can decide it (a lead's question). approval: the plan phase asks the owner to approve the project's saved PRD (an owner call); the owner answers with plan_approve.",
+    "Ask the role above about a task this token holds, with your recommendation, rather than guess; the task waits (and its claim ends) until answered, then claim gives it back with the answer in its thread. ownerCall: only the owner can decide it (a lead's question). approval: the plan phase asks the owner to approve the project's saved PRD (an owner call); the owner answers with plan_approve. default: the answer to take if nobody answers in time; a question waiting on the owner gets it 2 hours after asking inside the owner's working day, else at the next workday start (not with approval).",
   payload: Schema.Struct({
     task: TaskIdIn,
     question: Text,
     ownerCall: Schema.optionalKey(Schema.Boolean),
     approval: Schema.optionalKey(Schema.Boolean),
+    default: Schema.optionalKey(Text),
   }),
   success: TaskRef,
   posting: true,
-  handler: ({ task, question, ownerCall, approval }) =>
+  handler: ({ task, question, ownerCall, approval, default: byDefault }) =>
     Effect.gen(function*() {
       // An approval ask is an owner call, as `agent-board ask --approval` makes it.
-      const options = { ...(ownerCall || approval ? { ownerCall: true } : {}), ...(approval ? { approval: true } : {}) }
+      const options = {
+        ...(ownerCall || approval ? { ownerCall: true } : {}),
+        ...(approval ? { approval: true } : {}),
+        ...(byDefault === undefined ? {} : { default: byDefault }),
+      }
       return yield* onHeld(task, TalkService.use((t) => t.ask(question, options)))
     }),
 })

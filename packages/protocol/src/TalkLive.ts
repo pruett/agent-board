@@ -4,7 +4,7 @@
  * half-made question or a leaked claim. The caller's role and current task decide every channel,
  * label and recipient.
  */
-import { Effect, Layer, Option } from "effect"
+import { Clock, Effect, Layer, Option } from "effect"
 import { Board, type BoardTask, type Labels, type Message, MessageId, TaskId } from "./Board.ts"
 import { Caller } from "./Caller.ts"
 import { channelAbove, channelBelow, childrenOf, mainChannel, parentOf, projectChannel, refusal, type Verb } from "./chain.ts"
@@ -31,10 +31,21 @@ import {
 } from "./internal.ts"
 import { assignable, type Intent, intentLine, type IntentKind, projectsOf } from "./Intent.ts"
 import { TaskRef } from "./Read.ts"
-import { type Assignment, Talk } from "./Talk.ts"
+import { type AskOptions, type Assignment, Talk } from "./Talk.ts"
+import { dueAt, localTime, Workday } from "./Workday.ts"
 
 /** A task that is over: nothing more can be assigned from it or waited on. */
 const finished = (t: BoardTask) => t.state === "completed" || t.state === "failed" || t.state === "canceled"
+
+/** A default answer is a label value: VB keeps at most 256 characters. */
+const DEFAULT_MAX = 256
+
+/** The line a question to the owner ends with when it has a default: what it becomes, and when. */
+const defaultLine = (labels: Labels) => {
+  const answer = labels[label.default]
+  const due = labels[label.due]
+  return answer === undefined || due === undefined ? "" : `\n\nDefault if nobody answers by ${localTime(Number(due))}: ${answer}`
+}
 
 /** Run `undo` when `effect` fails, keeping the original failure. */
 const orUndo = <A, E, R, R2>(effect: Effect.Effect<A, E, R>, undo: Effect.Effect<unknown, BoardError, R2>) =>
@@ -185,7 +196,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
      * `change`, in the project: a task for the orchestrator (which runs the plan phase) about this one, that
      * updates the PRD and answers. This task waits, blocked, until then.
      */
-    const askPlan = (id: TaskId, mine: BoardTask, question: string, kind: "ask" | "failed", ownerCall: Labels) =>
+    const askPlan = (id: TaskId, mine: BoardTask, question: string, kind: "ask" | "failed", extra: Labels) =>
       Effect.gen(function*() {
         const project = Option.fromNullishOr(mine.labels[label.project]).pipe(Option.orElse(() => caller.project))
         if (Option.isNone(project)) return yield* refuse("ask", `#${id} is a ${mine.labels[label.phase]} task in no project`)
@@ -197,7 +208,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
             [label.phase]: "plan",
             [label.intent]: "change",
             ...(mine.labels[label.row] === undefined ? {} : { [label.row]: mine.labels[label.row]! }),
-            ...ownerCall,
+            ...extra,
           },
         })
         return made
@@ -208,10 +219,10 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
      * labelled `ab.asking` with this task, which waits, blocked. The owner answers in that thread; the
      * take-in watch passes the answer on and lets the task go, as for any question in main.
      */
-    const askInMain = (id: TaskId, mine: BoardTask, question: string) =>
+    const askInMain = (id: TaskId, mine: BoardTask, question: string, withDefault: Labels) =>
       Effect.gen(function*() {
         const project = mine.labels[label.project]
-        const text = `${project === undefined ? "" : `${project}: `}${question}`
+        const text = `${project === undefined ? "" : `${project}: `}${question}${defaultLine(withDefault)}`
         yield* fits("ask", text, "❓ ")
         yield* board.block(id, summary(question))
         const posted = yield* orUndo(
@@ -221,6 +232,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
             [label.about]: id,
             [label.ownerCall]: "true",
             [label.asking]: askingValue([id]),
+            ...withDefault,
             ...(project === undefined ? {} : { [label.project]: project }),
           }),
           board.unblock(id),
@@ -229,10 +241,28 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         return new TaskRef({ id: TaskId.make(posted.id), channel: mainChannel })
       })
 
-    const ask = Effect.fn("Talk.ask")(function*(question: string, options: { readonly ownerCall?: boolean; readonly approval?: boolean } = {}) {
+    /**
+     * A question's default and when it is due (`ab.default`, `ab.due`), from the clock now and the
+     * owner's working day; none without a default. Refused with `approval` (the owner approves with
+     * a verb, not a reply) and when the default does not fit a label.
+     */
+    const defaultLabels = (options: AskOptions) =>
+      Effect.gen(function*() {
+        if (options.default === undefined) return {} as Labels
+        const answer = options.default.trim()
+        if (answer === "") return yield* refuse("ask", "--default needs an answer")
+        if (options.approval === true) return yield* refuse("ask", "--default does not go with --approval: only the owner approves a PRD")
+        if (answer.length > DEFAULT_MAX) return yield* refuse("ask", `--default is at most ${DEFAULT_MAX} characters, and this one has ${answer.length}`)
+        const now = yield* Clock.currentTimeMillis
+        const hours = yield* Workday
+        return { [label.default]: answer, [label.due]: String(dueAt(now, hours)) } as Labels
+      })
+
+    const ask = Effect.fn("Talk.ask")(function*(question: string, options: AskOptions = {}) {
       yield* allowed("ask")
       const id = yield* current("ask")
       yield* fits("ask", question)
+      const withDefault = yield* defaultLabels(options)
       const mine = yield* board.task(id)
       const task = yield* toTask("ask", mine)
       const parent = Option.getOrThrow(parentOf(role))
@@ -242,11 +272,11 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       if (phase !== undefined && phase !== "plan" && mine.labels[label.row] === undefined && options.ownerCall === true && !approval) {
         // A project-level phase task (the project's review, learn) came from no thread of the owner's:
         // its owner call starts one in main, which the take-in watch wakes it from.
-        return yield* askInMain(id, mine, question)
+        return yield* askInMain(id, mine, question, withDefault)
       }
       if (phase !== undefined && phase !== "plan" && !approval) {
         // A builder's question changes the plan: it starts a plan `change` run, not a lead's answer.
-        const made = yield* askPlan(id, mine, question, "ask", ownerCall)
+        const made = yield* askPlan(id, mine, question, "ask", { ...ownerCall, ...withDefault })
         yield* orUndo(board.block(id, summary(question)), board.cancel(made.id, "the question could not be raised"))
         yield* board.reply(id, `ask #${made.id} → plan (change): ${summary(question)}`)
         return ref(made)
@@ -261,18 +291,18 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         // A chain that reaches no thread of the owner's (a question from under a build task that
         // `plan approve` made) starts one in main; answer and relay find it by its ab.about.
         if (Option.isNone(source)) {
-          return approval ? yield* refuse("ask", `#${id} came from no thread of the owner's in main`) : yield* askInMain(id, mine, question)
+          return approval ? yield* refuse("ask", `#${id} came from no thread of the owner's in main`) : yield* askInMain(id, mine, question, withDefault)
         }
         const root = source.value
         const project = approval ? yield* approvalProject(id, mine) : undefined
         const text = project === undefined
-          ? question
+          ? `${question}${defaultLine(withDefault)}`
           : `approval for ${project}: ${question}\n\nRead it with \`agent-board plan show ${project}\`; approve with \`agent-board plan approve ${project}\` (\`--agent T2=<agent>\` to change a task's agent).`
         yield* fits("ask", text, "❓ ")
         yield* board.block(id, summary(question))
         const approvalLabel: Labels = project === undefined ? {} : { [label.approval]: project }
         // Labelled with the task it is about, so the question in the owner's thread points back down the chain.
-        yield* board.reply(root, `❓ ${text}`, { [label.kind]: "ask", [label.about]: id, ...ownerCall, ...approvalLabel })
+        yield* board.reply(root, `❓ ${text}`, { [label.kind]: "ask", [label.about]: id, ...ownerCall, ...approvalLabel, ...withDefault })
         if (project !== undefined) yield* board.addLabels(root, approvalLabel)
         // One entry per question: several can wait in one thread (two leads' questions passed up).
         const pending = yield* board.thread(root).pipe(Effect.map((t) => askingIds(t.root.labels[label.asking])))
@@ -288,6 +318,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         labels: {
           ...taskLabels({ for: parent, from: role, kind: "ask", project: caller.project, parent: Option.some(id), about: id }),
           ...ownerCall,
+          ...withDefault,
         },
       })
       const undo = board.cancel(made.id, "the question could not be raised")
@@ -337,11 +368,12 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
      * Whether the owner wrote a message: labelled `ab.from` owner (the CLI, the map, a relay), or
      * unlabelled and posted by the owner's principal itself (the web app, Rex). Every role shares
      * the owner's token and writes as its own profile (`<owner>+lead`), so its author is never the
-     * bare principal, and its `ab.from` names its role.
+     * bare principal, and its `ab.from` names its role. The board's default answer (`ab.from`
+     * `default`, posted when the owner let a question with a default run out) stands for the owner's.
      */
     const ownersMessage = (m: Message) =>
       m.labels[label.from] !== undefined
-        ? Effect.succeed(m.labels[label.from] === "owner")
+        ? Effect.succeed(m.labels[label.from] === "owner" || m.labels[label.from] === "default")
         : board.principal().pipe(Effect.map((owner) => m.author === owner))
 
     const answer = Effect.fn("Talk.answer")(function*(id: TaskId, text: string, response?: string) {

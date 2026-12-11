@@ -28,6 +28,13 @@ export interface AskOptions {
    * an owner call. The owner answers with `approve`, which starts the build.
    */
   readonly approval?: boolean
+  /**
+   * The answer the question takes when nobody gives one by its due time (`ab.default`, `ab.due`):
+   * 2 hours after asking inside the owner's working day, else the next workday start (Workday.ts).
+   * Only a question waiting on the owner in main is answered with it, by the take-in sweep; on any
+   * other question it is a label the answerer reads. Not with `approval`.
+   */
+  readonly default?: string
 }
 
 /**
