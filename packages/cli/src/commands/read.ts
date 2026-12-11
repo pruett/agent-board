@@ -30,7 +30,7 @@ export const inbox = Command.make(
       yield* Console.log(
         waiting === undefined
           ? taskLine(t)
-          : `${taskLine(t)}\n  awaiting approval: ${waiting.project} (agent-board release show ${waiting.project}; agent-board approve ${waiting.project})`,
+          : `${taskLine(t)}\n  awaiting approval: ${waiting.project} (agent-board plan show ${waiting.project}; agent-board plan approve ${waiting.project})`,
       )
     }
   }),

@@ -21,7 +21,7 @@ import {
   TakeIn,
   TakeInLive,
   MessageId,
-  type ReleasePlan,
+  type PlanRoutes,
   type Role,
   Talk,
   Task,
@@ -312,7 +312,7 @@ describe("pipeline: one owner request, end to end on the board", () => {
     "| id | what | files | after | agent |", "|----|------|-------|-------|-------|",
     "| T1 | CSV export | backend/csv.ts | - | |", "| T2 | PDF export | backend/pdf.ts | - | |", "", "## Log", "",
   ].join("\n")
-  const plan: ReleasePlan = {
+  const plan: PlanRoutes = {
     routes: { build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" },
     order: ["plan", "build", "verify", "review", "learn"],
   }

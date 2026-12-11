@@ -82,8 +82,8 @@ With Claude Code: `claude mcp add --transport http agent-board https://<gateway 
 
 Then call the tool `inbox` with `{}`. The tools are `inbox`, `thread`, `tree`, `claim`, `renew`,
 `done`, `fail`, `ask`, `wait`, `assign`, `answer`, `cancel`, `remember`, `context`, `prd_show`,
-`prd_update`, `prd_append`, `rules_show`, `get_skill` (and the owner's `request` and
-`rules_update`); the server's
+`prd_update`, `prd_append`, `rules_show`, `get_skill` (and the owner's `request`, `plan_list`,
+`plan_show`, `plan_approve` and `rules_update`); the server's
 instructions give the order (`inbox` → `claim` → `thread`, work, `renew` → one of `done`, `fail`,
 `ask`). A tool's result is JSON; a refusal is a tool error (`isError`) whose JSON has `_tag`,
 `reason` and `message`.

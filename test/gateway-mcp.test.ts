@@ -151,11 +151,11 @@ describe("gateway MCP: the tools are the verb table", () => {
     expect(tools.map((t) => t.name)).toEqual(table)
     expect(http).toEqual(table)
     expect(Object.keys(McpTools.tools)).toEqual(table)
-    expect(table).toEqual(["inbox", "thread", "tree", "claim", "renew", "done", "fail", "ask", "wait", "assign", "answer", "cancel", "remember", "context", "prd_show", "prd_update", "prd_append", "rules_show", "rules_update", "request", "release_show", "approve", "get_skill"])
+    expect(table).toEqual(["inbox", "thread", "tree", "claim", "renew", "done", "fail", "ask", "wait", "assign", "answer", "cancel", "remember", "context", "prd_show", "prd_update", "prd_append", "rules_show", "rules_update", "request", "plan_list", "plan_show", "plan_approve", "get_skill"])
 
     // The tools that only read say so; every other one writes.
     const readOnly = tools.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name)
-    expect(readOnly).toEqual(["inbox", "thread", "tree", "context", "prd_show", "rules_show", "release_show", "get_skill"])
+    expect(readOnly).toEqual(["inbox", "thread", "tree", "context", "prd_show", "rules_show", "plan_list", "plan_show", "get_skill"])
 
     for (const v of verbList) {
       const listed = tools.find((t) => t.name === v.name)!

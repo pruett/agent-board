@@ -1,5 +1,5 @@
 /**
- * The release request: what the owner approves (docs/design/phases.md, "The one human gate"). The
+ * The plan summary: what the owner approves (docs/design/phases.md, "The one human gate"). The
  * board makes it from the project's PRD, never from an agent's words: the goal, the open decisions
  * with their defaults, and a swarm table with one line per row of the PRD's Tasks, each with its
  * files and its build, verify and review agent. Pure functions; ApprovalLive reads and writes the board.
@@ -21,7 +21,7 @@ import type { Role } from "./chain.ts"
 export type Routes = Readonly<Record<string, string | Readonly<Record<string, string>>>>
 
 /** What the board needs from the config to plan a release: the routes and the pipeline's order. */
-export interface ReleasePlan {
+export interface PlanRoutes {
   readonly routes: Routes
   readonly order: ReadonlyArray<string>
 }
@@ -55,8 +55,8 @@ export interface SwarmLine {
   readonly agents: Readonly<Record<string, string | undefined>>
 }
 
-/** The release request for one project, from its PRD. */
-export interface ReleaseRequest {
+/** The plan summary for one project, from its PRD. */
+export interface PlanSummary {
   readonly project: string
   readonly version: number
   readonly goal?: string
@@ -270,8 +270,8 @@ export const buildOrder = (rows: ReadonlyArray<TaskRow>): { readonly order: Read
   return { order, problems }
 }
 
-/** The release request for a project's PRD at a version. */
-export const releaseRequest = (project: string, version: number, prd: string, plan: ReleasePlan): ReleaseRequest => {
+/** The plan summary for a project's PRD at a version. */
+export const planSummary = (project: string, version: number, prd: string, plan: PlanRoutes): PlanSummary => {
   const { rows, problems: tableProblems } = parseTasks(prd, plan.routes)
   const phases = rowPhases(plan.order)
   const { problems } = buildOrder(rows)
@@ -302,8 +302,8 @@ const table = (head: ReadonlyArray<string>, rows: ReadonlyArray<ReadonlyArray<st
   return [line(head), line(widths.map((w) => "-".repeat(w))), ...rows.map(line)]
 }
 
-/** The release request as the owner reads it (`release show`). */
-export const releaseText = (r: ReleaseRequest): string => {
+/** The plan summary as the owner reads it (`plan show`). */
+export const planText = (r: PlanSummary): string => {
   const swarm = table(
     ["task", "what", "files", ...r.phases, "after"],
     r.swarm.map(({ row, agents }) => [
@@ -315,7 +315,7 @@ export const releaseText = (r: ReleaseRequest): string => {
     ]),
   )
   return [
-    `Release request: ${r.project} (PRD v${r.version})`,
+    `Plan: ${r.project} (PRD v${r.version})`,
     "",
     `Goal: ${r.goal ?? "unknown"}`,
     "",

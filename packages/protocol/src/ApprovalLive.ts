@@ -16,12 +16,12 @@ import {
   parseTasks,
   phaseRole,
   projectPhases,
-  type ReleasePlan,
-  releaseRequest,
+  type PlanRoutes,
+  planSummary,
   routeFor,
   rowLine,
   setRowAgent,
-} from "./Release.ts"
+} from "./PlanSummary.ts"
 
 export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries> = Layer.effect(
   Approval,
@@ -44,9 +44,9 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
         ),
       )
 
-    const release = Effect.fn("Approval.release")(function*(project: string, plan: ReleasePlan) {
+    const summary = Effect.fn("Approval.summary")(function*(project: string, plan: PlanRoutes) {
       const prd = yield* entries.doc({ project })
-      return releaseRequest(project, prd.version, prd.text, plan)
+      return planSummary(project, prd.version, prd.text, plan)
     })
 
     /** The approval asks for a project still waiting on the owner, in main. */
@@ -128,7 +128,7 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
         return task.id
       })
 
-    const approve = Effect.fn("Approval.approve")(function*(project: string, plan: ReleasePlan, overrides: ReadonlyArray<AgentOverride> = []) {
+    const approve = Effect.fn("Approval.approve")(function*(project: string, plan: PlanRoutes, overrides: ReadonlyArray<AgentOverride> = []) {
       const ownerOnly = ownerOnlyRefusal(role, "approve")
       if (Option.isSome(ownerOnly)) return yield* refuse("approve", ownerOnly.value)
       const noteId = yield* projectNoteOf("approve", project)
@@ -156,7 +156,7 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
         }
         // Checked before anything is written: a refused approve leaves the PRD as it was.
         const edited = text !== prd.text
-        const checked = releaseRequest(project, edited ? prd.version + 1 : prd.version, text, plan)
+        const checked = planSummary(project, edited ? prd.version + 1 : prd.version, text, plan)
         if (checked.problems.length > 0) {
           return yield* refuse("approve", `the PRD of ${project} (v${prd.version}) is not ready: ${checked.problems.join("; ")}`)
         }
@@ -167,7 +167,7 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
           prd = yield* entries.doc({ project })
         }
         const version = prd.version
-        const request = releaseRequest(project, version, prd.text, plan)
+        const request = planSummary(project, version, prd.text, plan)
 
         // Tasks an earlier, failed approve made from another version: never started, so withdrawn.
         const stale = yield* board.listTasks(workChannel(project), { state: "open", labels: { [label.phase]: request.phases[0]! } })
@@ -243,6 +243,6 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
       })
     })
 
-    return Approval.of({ release, approve, pending, reviewProject })
+    return Approval.of({ summary, approve, pending, reviewProject })
   }),
 )

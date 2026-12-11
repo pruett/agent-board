@@ -6,8 +6,8 @@ while the board stays private. A bot calls `POST /v1/<verb>`, or the same verbs 
 issued for (a lead or a contributor: never the orchestrator, whose work is in `main`, which stays
 local), checks the call against the token's project and the chain's rules, and runs the verb
 on the board with **its own** agent token. An **owner token** (`--role owner`, no project) may file
-a request (a new thread in `main`), read a project's release request and approve it, change the
-org rules doc and read skills, and nothing else; its
+a request (a new thread in `main`), list the plans waiting for its approval, read a project's whole PRD
+and its plan summary and approve it, change the org rules doc and read skills, and nothing else; its
 calls go with a second board token that can post in `main` (see "Owner tokens"). Only `/v1/*`, `/mcp` and `GET /healthz` are served: no
 board route, no inspector.
 
@@ -73,9 +73,9 @@ The owner can file a request from anywhere (a phone, a cloud agent acting for th
 as `agent-board request` makes it, so Jev classifies it and the orchestrator takes it up. Every
 other token stays out of `main`.
 
-1. Mint a second board token for the gateway that may read and post in `main` (`approve` answers
+1. Mint a second board token for the gateway that may read and post in `main` (`plan_approve` answers
    the plan phase's approval ask there) and reach `p/` and `context/` (the rules doc, its notices to
-   running tasks, and the build tasks `approve` starts):
+   running tasks, and the build tasks `plan_approve` starts):
 
    ```sh
    agent-board board mint gateway-owner \
@@ -89,9 +89,9 @@ other token stays out of `main`.
    refuses owner tokens (403, saying so).
 2. `agent-board token new --role owner --machine phone --op op://…`.
 
-An owner token calls `request`, `release_show`, `approve`, `rules_show`, `rules_update` and
-`get_skill`; any other verb is `403 NotAllowed`. `approve`, `release_show` and `rules_update` are
-the owner's alone: a lead's or contributor's is refused. `release_show` and `approve` plan with the
+An owner token calls `request`, `plan_list`, `prd_show` (naming the project), `plan_show`,
+`plan_approve`, `rules_show`, `rules_update` and `get_skill`; any other verb is `403 NotAllowed`.
+`plan_list`, `plan_approve`, `plan_show` and `rules_update` are the owner's alone: a lead's or contributor's is refused. `plan_show` and `plan_approve` plan with the
 gateway machine's `[routes]` and `[pipeline]` in config.toml (`gateway serve` reads them at start).
 
 ### Publish it with a Cloudflare Tunnel
@@ -277,14 +277,15 @@ the table, the endpoints and the tools differ).
 | `cancel` | `{task, reason}` | `{ok}` | in the project; assigned by the role |
 | `remember` | `{text, role?, project?}` | `{ok, project, role}` | a note in the project's context only, never the org's, always aimed at one role: the bot's own when `role` is absent, or one below it (a contributor can't aim at the lead, a lead can't aim at the orchestrator); never for every role. Answers where it went |
 | `context` | `{project?}` | `Entry[]` (each with `from`) | own project: its settings and notes, as `context show` prints them |
-| `prd_show` | `{project?}` | `{doc, version, text, at, by}` | own project's PRD; version 0 before the first write |
+| `prd_show` | `{project?}` | `{doc, version, text, at, by}` | own project's PRD; version 0 before the first write. An owner token names any project (required) |
 | `prd_update` | `{text, version, reason, project?}` | `{doc, from, version, notified}` | own project; not a contributor. `version` is the one read: a stale one is `409 Conflict` with `code: stale_version` (read again, retry). Running tasks in the project get "PRD v3 → v4: <reason>" |
 | `prd_append` | `{section, text, version, project?}` | `{doc, from, version, notified}` | own project, any role; adds to the end of one section (made if missing); stale as for `prd_update` |
 | `rules_show` | `{}` | `{doc, version, text, at, by}` | the org rules doc; any token |
 | `rules_update` | `{text, version, reason}` | `{doc, from, version, notified}` | **owner token only**; stale as for `prd_update`; running tasks in every project are told |
 | `request` | `{text}` | `TaskRef` (`{id, channel: "main"}`) | **owner token only**: a new thread in `main` from the owner, as `agent-board request` |
-| `release_show` | `{project}` | `{project, version, goal, decisions, phases, swarm, problems, text}` | **owner token only**: the release request the board makes from the PRD, as `release show` |
-| `approve` | `{project, agents?}` (`agents`: `["T2=grok-cloud"]`) | `{project, version, tasks, answered}` | **owner token only**: as `agent-board approve`; one build task per Tasks row, the approval ask answered. A PRD with problems, or one approved already, is `403` |
+| `plan_list` | `{}` | `[{project, ask, thread}]` | **owner token only**: the projects whose PRD waits for the owner's approval, oldest first; poll it to learn a plan is ready |
+| `plan_show` | `{project}` | `{project, version, goal, decisions, phases, swarm, problems, text}` | **owner token only**: the plan summary the board makes from the PRD, as `plan show` |
+| `plan_approve` | `{project, agents?}` (`agents`: `["T2=grok-cloud"]`) | `{project, version, tasks, answered}` | **owner token only**: as `agent-board plan approve`; one build task per Tasks row, the approval ask answered. A PRD with problems, or one approved already, is `403` |
 | `get_skill` | `{name, task?}` | `{name, description, text}` | any token: the skill's SKILL.md, from the phases' skills, then the token's project's repo (`<defaultRoot>/<project>` on the gateway's machine, when there); unknown is `403 NotFound` naming the ones there. `task`, when given, must be in the token's reach; the log line names it and the skill |
 
 Not exposed: `relay`, `triage`, `questions`, settings and role edits, and any read of `main`. The
@@ -336,8 +337,8 @@ picks the task, as its runner does for a local session) → `thread`, work, `ren
   401 with `WWW-Authenticate` otherwise. An orchestrator token is refused there (403
   `Refused`/`NotAllowed`, naming the token id to revoke), and so is an owner token when the gateway
   has no `ownerBoardToken`. No OAuth.
-- **Read-only tools:** `inbox`, `thread`, `tree`, `context`, `prd_show`, `rules_show` and
-  `get_skill` carry `readOnlyHint`; the rest write.
+- **Read-only tools:** `inbox`, `thread`, `tree`, `context`, `prd_show`, `rules_show`, `plan_list`,
+  `plan_show` and `get_skill` carry `readOnlyHint`; the rest write.
 - **One message per request:** a JSON-RPC batch (an array) is refused with 400 before any verb runs,
   so each log line is one message, one verb, one task.
 - **Rate limits:** a tool call costs what its verb costs over `/v1`; `initialize` and `tools/list` cost
@@ -393,7 +394,7 @@ and flags never change them. Each command calls `POST /v1/<verb>` with the verb 
 | `prd show`, `prd update`, `prd append` | `prd_show`, `prd_update`, `prd_append` | the token's project; a stale `--version` is refused (`StaleVersion`) as in direct mode |
 | `rules show`, `rules update` | `rules_show`, `rules_update` | `rules update` needs an owner token |
 | `skill show <name>` | `get_skill` | `--task` (else `AGENT_BOARD_TASK`) is logged with the skill |
-| `release show <project>`, `approve <project> [--agent T2=…]` | `release_show`, `approve` | need an owner token; the gateway's routes and pipeline plan them |
+| `plan list`, `plan show <project>`, `plan approve <project> [--agent T2=…]` (or `approve`) | `plan_list`, `plan_show`, `plan_approve` | need an owner token; the gateway's routes and pipeline plan them |
 
 The gateway's `remember` still makes a note aimed at one role.
 

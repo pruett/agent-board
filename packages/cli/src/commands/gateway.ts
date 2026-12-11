@@ -7,7 +7,7 @@
 import { Console, Effect, Option } from "effect"
 import { Command, Flag } from "effect/cli"
 import { Refused } from "../errors.ts"
-import { releasePlan } from "./approve.ts"
+import { planRoutes } from "./approve.ts"
 import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { expandHome, readBoardConfig, readGatewayConfig, readSettingsIfAny, settingsPath } from "../settings.ts"
@@ -46,8 +46,8 @@ export const serve = Command.make(
     // Loaded here: pg and the server are big, and only this command needs them.
     const { layerPostgresUrl } = yield* Effect.promise(() => import("@agent-board/bot-tokens/postgres"))
     const { makeGateway, serveGateway } = yield* Effect.promise(() => import("@agent-board/gateway"))
-    // release_show and approve: this machine's [routes] and pipeline order, as `approve` reads them here.
-    const plan = yield* releasePlan
+    // plan_show and plan_approve: this machine's [routes] and pipeline order, as `plan show` and `plan approve` read them here.
+    const plan = yield* planRoutes
     // get_skill: the phases' skills, then a project's checkout here (<defaultRoot>/<project>), if any.
     const settings = yield* readSettingsIfAny(path)
     const configDir = dirname(path)
@@ -66,7 +66,7 @@ export const serve = Command.make(
           board: { url: config.boardUrl, token: config.boardToken, ownerToken: Option.getOrUndefined(config.ownerBoardToken) },
           limits: config.limits,
           skills,
-          releasePlan: plan,
+          planRoutes: plan,
         },
         layerPostgresUrl(board.value.databaseUrl),
       )

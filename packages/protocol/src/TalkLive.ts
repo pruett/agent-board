@@ -9,7 +9,7 @@ import { Board, type BoardTask, type Labels, type Message, MessageId, TaskId } f
 import { Caller } from "./Caller.ts"
 import { channelAbove, channelBelow, childrenOf, mainChannel, parentOf, projectChannel, refusal, type Verb } from "./chain.ts"
 import { startProjectReview } from "./Closing.ts"
-import { nextValue, parseNext, phaseRole, prOf } from "./Release.ts"
+import { nextValue, parseNext, phaseRole, prOf } from "./PlanSummary.ts"
 import { type BoardError, NoCurrentTask, NotAllowed } from "./errors.ts"
 import {
   aboutOf,
@@ -261,7 +261,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         const project = approval ? yield* approvalProject(id, mine) : undefined
         const text = project === undefined
           ? question
-          : `approval for ${project}: ${question}\n\nRead it with \`agent-board release show ${project}\`; approve with \`agent-board approve ${project}\` (\`--agent T2=<agent>\` to change a task's agent).`
+          : `approval for ${project}: ${question}\n\nRead it with \`agent-board plan show ${project}\`; approve with \`agent-board plan approve ${project}\` (\`--agent T2=<agent>\` to change a task's agent).`
         yield* fits("ask", text, "❓ ")
         yield* board.block(id, summary(question))
         const approvalLabel: Labels = project === undefined ? {} : { [label.approval]: project }

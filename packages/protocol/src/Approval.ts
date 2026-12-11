@@ -1,7 +1,7 @@
 /**
  * The one human gate (docs/design/phases.md, "The one human gate"): the plan saves a project's PRD
- * and asks once for approval (`ask --owner-call --approval`); the owner reads the release request the
- * board makes from the PRD (`release show`) and approves it (`approve`), optionally changing a row's
+ * and asks once for approval (`ask --owner-call --approval`); the owner reads the plan summary the
+ * board makes from the PRD (`plan show`) and approves it (`approve`), optionally changing a row's
  * agent. Approving labels the project approved and starts one build task per Tasks row; nothing
  * builds before. Only the owner approves, whatever `strict` says.
  */
@@ -10,7 +10,7 @@ import type { MessageId, TaskId } from "./Board.ts"
 import { type OpenProject, openProject } from "./Doc.ts"
 import { Entries } from "./Entries.ts"
 import type { ProtocolError, StaleVersion } from "./errors.ts"
-import type { ReleasePlan, ReleaseRequest } from "./Release.ts"
+import type { PlanRoutes, PlanSummary } from "./PlanSummary.ts"
 
 /** One row's agent changed at approval: `--agent T2=grok-cloud`. */
 export interface AgentOverride {
@@ -37,15 +37,15 @@ export interface PendingApproval {
 }
 
 export class Approval extends Context.Service<Approval, {
-  /** The release request for a project, made from its current PRD. Open to every role (it only reads). */
-  release(project: string, plan: ReleasePlan): Effect.Effect<ReleaseRequest, ProtocolError>
+  /** The plan summary for a project, made from its current PRD. Open to every role (it only reads). */
+  summary(project: string, plan: PlanRoutes): Effect.Effect<PlanSummary, ProtocolError>
   /**
    * Owner only: approve the project's PRD. Each override edits that row's agent in the PRD first (a
    * new version); then the project is labelled approved, one build task is made per Tasks row (after
    * the rows its `after` names), and the approval ask is answered. Refused when the PRD has problems
-   * (see `releaseRequest`) or the project is approved already.
+   * (see `planSummary`) or the project is approved already.
    */
-  approve(project: string, plan: ReleasePlan, overrides?: ReadonlyArray<AgentOverride>): Effect.Effect<Approved, ProtocolError | StaleVersion>
+  approve(project: string, plan: PlanRoutes, overrides?: ReadonlyArray<AgentOverride>): Effect.Effect<Approved, ProtocolError | StaleVersion>
   /** Owner only: the projects waiting on the owner's approval, oldest thread first; none for anyone else. */
   pending(): Effect.Effect<ReadonlyArray<PendingApproval>, ProtocolError>
   /**

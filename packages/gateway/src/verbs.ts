@@ -11,8 +11,8 @@
  * What a bot posts is untrusted text: capped in size, free of control characters, and stored as
  * plain text, never interpreted.
  *
- * An owner token (no project) calls only what its verbs' `who` allows it: `request`, `approve`,
- * `release_show`, the rules doc and `get_skill`; a bot token never calls those marked `owner`.
+ * An owner token (no project) calls only what its verbs' `who` allows it: `request`, `plan_list`, `plan_show`, `plan_approve`,
+ * `plan_show`, the rules doc and `get_skill`; a bot token never calls those marked `owner`.
  */
 import { Context, DateTime, Effect, Option, Schema } from "effect"
 import {
@@ -38,9 +38,9 @@ import {
   parentOf,
   projectChannel,
   type Read,
-  type ReleasePlan,
-  type ReleaseRequest,
-  releaseText,
+  type PlanRoutes,
+  type PlanSummary,
+  planText,
   Read as ReadService,
   recordHolder,
   RoleDescription,
@@ -99,8 +99,8 @@ export class Session extends Context.Service<Session, {
   readonly skills: SkillLibrary
   /** The skill this call fetched, for its log line. */
   readonly noteSkill: (skill: string) => Effect.Effect<void>
-  /** The routes and pipeline order `release_show` and `approve` plan with; none: both are refused. */
-  readonly releasePlan?: ReleasePlan | undefined
+  /** The routes and pipeline order `plan_show` and `plan_approve` plan with; none: both are refused. */
+  readonly planRoutes?: PlanRoutes | undefined
 }>()("@agent-board/gateway/Session") {}
 
 // ---------------------------------------------------------------------------------------------
@@ -328,7 +328,7 @@ const fail = verb({
 const ask = verb({
   name: "ask",
   description:
-    "Ask the role above about a task this token holds, with your recommendation, rather than guess; the task waits (and its claim ends) until answered, then claim gives it back with the answer in its thread. ownerCall: only the owner can decide it (a lead's question). approval: the plan phase asks the owner to approve the project's saved PRD (an owner call); the owner answers with approve.",
+    "Ask the role above about a task this token holds, with your recommendation, rather than guess; the task waits (and its claim ends) until answered, then claim gives it back with the answer in its thread. ownerCall: only the owner can decide it (a lead's question). approval: the plan phase asks the owner to approve the project's saved PRD (an owner call); the owner answers with plan_approve.",
   payload: Schema.Struct({
     task: TaskIdIn,
     question: Text,
@@ -533,12 +533,18 @@ const docRead = (scope: ScopeType) => asBot(Entries.use((e) => e.doc(scope))).pi
 const prd_show = verb({
   name: "prd_show",
   description:
-    "This token's project's PRD: its text and version (0 when there is none yet). The PRD is the project's only memory: read it before working, and pass its version to prd_update or prd_append.",
+    "A project's PRD: its text and version (0 when there is none yet). A bot reads its own project's (project may be left out): the PRD is the project's only memory, so read it before working and pass its version to prd_update or prd_append. An owner token names any project, to review the whole PRD (Acceptance, Scope, Verify plan, Design) before plan_approve.",
   payload: Schema.Struct({ project: Schema.optionalKey(ProjectIn) }),
   success: DocShown,
   posting: false,
+  who: "any",
   handler: ({ project }) =>
     Effect.gen(function*() {
+      const { bot } = yield* Session
+      if (bot.caller.role === "owner") {
+        if (project === undefined) return yield* refuse("NotAllowed", "prd_show: an owner token names the project (plan_list lists the ones waiting on you)")
+        return yield* docRead({ project })
+      }
       const p = yield* projectFor(project, "prd_show")
       return yield* docRead({ project: p })
     }),
@@ -615,10 +621,10 @@ const request = verb({
 })
 
 // ---------------------------------------------------------------------------------------------
-// The one human gate: the release request and the owner's approval (docs/design/phases.md).
+// The one human gate: the plan summary and the owner's approval (docs/design/phases.md).
 
-/** A release request as `release_show` gives it (and `release show --json` prints): the text, then each part. */
-export const ReleaseShown = Schema.Struct({
+/** A plan summary as `plan_show` gives it (and `plan show --json` prints): the text, then each part. */
+export const PlanShown = Schema.Struct({
   project: Schema.String,
   version: Schema.Number,
   goal: Schema.NullOr(Schema.String),
@@ -633,12 +639,12 @@ export const ReleaseShown = Schema.Struct({
     agents: Schema.Record(Schema.String, Schema.NullOr(Schema.String)),
   })),
   problems: Schema.Array(Schema.String),
-  /** The release request as `release show` prints it. */
+  /** The plan summary as `plan show` prints it. */
   text: Schema.String,
 })
 
-/** A release request in `ReleaseShown`'s shape. */
-export const releaseShown = (r: ReleaseRequest): typeof ReleaseShown.Type => ({
+/** A plan summary in `PlanShown`'s shape. */
+export const planShown = (r: PlanSummary): typeof PlanShown.Type => ({
   project: r.project,
   version: r.version,
   goal: r.goal ?? null,
@@ -653,10 +659,10 @@ export const releaseShown = (r: ReleaseRequest): typeof ReleaseShown.Type => ({
     agents: Object.fromEntries(Object.entries(agents).map(([phase, agent]) => [phase, agent ?? null])),
   })),
   problems: [...r.problems],
-  text: releaseText(r),
+  text: planText(r),
 })
 
-/** What `approve` did, as `approve --json` prints it. */
+/** What `plan_approve` did, as `plan approve --json` prints it. */
 export const ApprovedShown = Schema.Struct({
   project: Schema.String,
   version: Schema.Number,
@@ -666,11 +672,11 @@ export const ApprovedShown = Schema.Struct({
 
 /** The plan the gateway was given, or a refusal saying it has none. */
 const planned = Effect.gen(function*() {
-  const { releasePlan } = yield* Session
-  if (releasePlan === undefined) {
-    return yield* refuse("NotAllowed", "this gateway has no release plan ([routes] and [pipeline] in config.toml); serve it with agent-board gateway serve")
+  const { planRoutes } = yield* Session
+  if (planRoutes === undefined) {
+    return yield* refuse("NotAllowed", "this gateway has no plan routes ([routes] and [pipeline] in config.toml); serve it with agent-board gateway serve")
   }
-  return releasePlan
+  return planRoutes
 })
 
 /** A row and its agent, as `approve --agent T2=grok-cloud` names them. */
@@ -678,25 +684,42 @@ const OverrideIn = Schema.String.check(
   Schema.isPattern(/^[A-Za-z0-9_-]{1,32}=[A-Za-z0-9_.-]{1,64}$/, { message: "must be <row>=<agent>, like T2=grok-cloud" }),
 )
 
-const release_show = verb({
-  name: "release_show",
+const plan_show = verb({
+  name: "plan_show",
   description:
-    "The owner's: the release request for a project, made by the board from its PRD: the goal, open decisions with defaults, and who builds, verifies and reviews each task. Read it before approve. Only an owner token may.",
+    "The owner's: a project's plan summary, made by the board from its PRD: the goal, open decisions with defaults, and who builds, verifies and reviews each task. Read it before plan_approve; prd_show has the whole PRD. Only an owner token may.",
   payload: Schema.Struct({ project: ProjectIn }),
-  success: ReleaseShown,
+  success: PlanShown,
   posting: false,
   who: "owner",
   handler: ({ project }) =>
     Effect.gen(function*() {
       const plan = yield* planned
-      return releaseShown(yield* asBot(ApprovalService.use((a) => a.release(project, plan))))
+      return planShown(yield* asBot(ApprovalService.use((a) => a.summary(project, plan))))
     }),
 })
 
-const approve = verb({
-  name: "approve",
+/** One project whose PRD waits for the owner's approval, as `plan_list` gives it. */
+export const PlanWaiting = Schema.Struct({ project: Schema.String, ask: Schema.String, thread: Schema.String })
+
+const plan_list = verb({
+  name: "plan_list",
   description:
-    "The owner's: approve a project's PRD, as `agent-board approve` does. The board labels it approved and starts one build task per row of its Tasks (each then verified and reviewed). agents: change a row's agent first, as <row>=<agent> (T2=grok-cloud), which writes a new PRD version. Only an owner token may; refused when the PRD has problems (see release_show) or is approved already.",
+    "The owner's: the projects whose PRD waits for your approval, oldest first (empty when none): each project, the plan task that asked (ask) and its thread in main. Call it to learn a plan is ready; then prd_show and plan_show for the project, and plan_approve once the owner says so. Only an owner token may.",
+  payload: Schema.Struct({}),
+  success: Schema.Array(PlanWaiting),
+  posting: false,
+  who: "owner",
+  handler: () =>
+    asBot(ApprovalService.use((a) => a.pending())).pipe(
+      Effect.map((all) => all.map((p) => ({ project: p.project, ask: p.ask, thread: p.thread }))),
+    ),
+})
+
+const plan_approve = verb({
+  name: "plan_approve",
+  description:
+    "The owner's: approve a project's plan, as `agent-board plan approve` does. The board labels it approved and starts one build task per row of its Tasks (each then verified and reviewed). agents: change a row's agent first, as <row>=<agent> (T2=grok-cloud), which writes a new PRD version. Only an owner token may; refused when the PRD has problems (see plan_show) or is approved already.",
   payload: Schema.Struct({
     project: ProjectIn,
     agents: Schema.optionalKey(Schema.Array(OverrideIn).check(Schema.isMaxLength(50, { message: "at most 50 overrides" }))),
@@ -783,8 +806,9 @@ export const verbs = {
   rules_show,
   rules_update,
   request,
-  release_show,
-  approve,
+  plan_list,
+  plan_show,
+  plan_approve,
   get_skill,
 } as const
 

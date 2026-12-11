@@ -1,14 +1,15 @@
 /**
- * The one human gate (docs/design/phases.md, "The one human gate"): `release show <project>` prints
- * the release request the board makes from the project's PRD; `approve <project> [--agent T2=<agent>]`
- * approves it, owner only, and starts one build task per row of its Tasks. Both read `[routes]` and
- * the pipeline's order from this machine's config; in remote mode (an owner token), the gateway's
- * `release_show` and `approve` verbs do, with the gateway machine's.
+ * The one human gate (docs/design/phases.md, "The one human gate"), at the end of the plan phase:
+ * `plan list` lists the plans waiting on the owner; `plan show <project>` prints the plan summary the
+ * board makes from the project's PRD; `plan approve <project> [--agent T2=<agent>]` (or `approve`)
+ * approves it, owner only, and starts one build task per row of its Tasks. show and approve read
+ * `[routes]` and the pipeline's order from this machine's config; in remote mode (an owner token),
+ * the gateway's `plan_list`, `plan_show` and `plan_approve` verbs do, with the gateway machine's.
  */
 import { Console, Effect } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
-import { type AgentOverride, Approval, type ReleasePlan } from "@agent-board/protocol"
-import { releaseShown } from "@agent-board/gateway/verbs"
+import { type AgentOverride, Approval, type PlanRoutes } from "@agent-board/protocol"
+import { planShown } from "@agent-board/gateway/verbs"
 import { loadMachineAgents } from "../agentsConfig.ts"
 import { docRefused } from "./prd.ts"
 import { Refused, refused, Usage } from "../errors.ts"
@@ -17,36 +18,47 @@ import { callGateway, remoteOr } from "../remote.ts"
 import { asCaller } from "../who.ts"
 
 /** The routes and the pipeline's order, from this machine's config; a refusal naming what is missing. */
-export const releasePlan = loadMachineAgents().pipe(
+export const planRoutes = loadMachineAgents().pipe(
   Effect.flatMap((agents) =>
     agents.phases === undefined
       ? Effect.fail(new Refused({ message: agents.phasesError ?? "no phases loaded" }))
-      : Effect.succeed<ReleasePlan>({ routes: agents.file.routes ?? {}, order: agents.phases.order })
+      : Effect.succeed<PlanRoutes>({ routes: agents.file.routes ?? {}, order: agents.phases.order })
   ),
 )
 
 const project = Argument.String("project").pipe(Argument.withDescription("The project"))
 
-export const releaseShow = Command.make(
+export const planShow = Command.make(
   "show",
   { project, json },
   Effect.fn(function*({ project, json }) {
     const shown = yield* remoteOr(
-      (remote) => callGateway(remote, "release_show", { project }),
+      (remote) => callGateway(remote, "plan_show", { project }),
       Effect.gen(function*() {
-        const plan = yield* releasePlan
-        return releaseShown(yield* asCaller(() => Approval.use((a) => a.release(project, plan)).pipe(Effect.mapError(refused))))
+        const plan = yield* planRoutes
+        return planShown(yield* asCaller(() => Approval.use((a) => a.summary(project, plan)).pipe(Effect.mapError(refused))))
       }),
     )
     const { text, ...parts } = shown
     yield* json ? printJson(parts) : Console.log(text)
   }),
-).pipe(Command.withDescription("The release request for a project, made by the board from its PRD: the goal, open decisions with defaults, and who builds, verifies and reviews each task"))
+).pipe(Command.withDescription("A project's plan, as the owner approves it: the board makes it from the PRD (the goal, open decisions with defaults, and who builds, verifies and reviews each task); prd show has the whole PRD"))
 
-export const release = Command.make("release").pipe(
-  Command.withDescription("The release request the owner approves"),
-  Command.withSubcommands([releaseShow]),
-)
+export const planList = Command.make(
+  "list",
+  { json },
+  Effect.fn(function*({ json }) {
+    const waiting = yield* remoteOr(
+      (remote) => callGateway(remote, "plan_list", {}),
+      asCaller(() => Approval.use((a) => a.pending()).pipe(Effect.mapError(refused))).pipe(
+        Effect.map((all) => all.map((p) => ({ project: p.project, ask: p.ask as string, thread: p.thread as string }))),
+      ),
+    )
+    if (json) return yield* printJson(waiting)
+    if (waiting.length === 0) return yield* Console.log("no plans wait for your approval")
+    for (const w of waiting) yield* Console.log(`${w.project}  asked in #${w.ask}: agent-board plan show ${w.project}; agent-board plan approve ${w.project}`)
+  }),
+).pipe(Command.withDescription("Owner only: the plans waiting for your approval, oldest first"))
 
 /** `T2=grok-cloud` as an override. */
 const parseOverride = (value: string): Effect.Effect<AgentOverride, Usage> => {
@@ -56,7 +68,7 @@ const parseOverride = (value: string): Effect.Effect<AgentOverride, Usage> => {
     : Effect.succeed({ row: m[1]!, agent: m[2]! })
 }
 
-export const approve = Command.make(
+const approveCommand = () => Command.make(
   "approve",
   {
     project,
@@ -70,11 +82,11 @@ export const approve = Command.make(
     const overrides = yield* Effect.forEach(agent, parseOverride)
     const done = yield* remoteOr(
       (remote) =>
-        callGateway(remote, "approve", { project, ...(overrides.length === 0 ? {} : { agents: overrides.map((o) => `${o.row}=${o.agent}`) }) }).pipe(
+        callGateway(remote, "plan_approve", { project, ...(overrides.length === 0 ? {} : { agents: overrides.map((o) => `${o.row}=${o.agent}`) }) }).pipe(
           Effect.map((d) => ({ ...d, tasks: d.tasks.map((t) => ({ row: t.row, id: t.id, agent: t.agent ?? undefined })) })),
         ),
       Effect.gen(function*() {
-        const plan = yield* releasePlan
+        const plan = yield* planRoutes
         return yield* asCaller(() => Approval.use((a) => a.approve(project, plan, overrides)).pipe(Effect.mapError(docRefused)))
       }),
     )
@@ -83,4 +95,12 @@ export const approve = Command.make(
     for (const t of done.tasks) yield* Console.log(`build ${t.row} #${t.id} → ${t.agent ?? "open"}`)
     if (done.answered.length > 0) yield* Console.log(`answered the approval ask of ${done.answered.map((id) => `#${id}`).join(" ")}`)
   }),
-).pipe(Command.withDescription("Owner only: approve a project's PRD; the board labels it approved and starts one build task per row of its Tasks (each verified, then reviewed)"))
+).pipe(Command.withDescription("Owner only: approve a project's plan; the board labels it approved and starts one build task per row of its Tasks (each verified, then reviewed)"))
+
+/** `approve <project>`: the same as `plan approve <project>`. */
+export const approve = approveCommand()
+
+export const planCommand = Command.make("plan").pipe(
+  Command.withDescription("The plan the owner approves, at the end of the plan phase: list the ones waiting, show one, approve it"),
+  Command.withSubcommands([planList, planShow, approveCommand()]),
+)

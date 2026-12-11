@@ -14,7 +14,7 @@ import { type Role, workChannel } from "./chain.ts"
 import type { BoardError } from "./errors.ts"
 import { label, taskLabels } from "./internal.ts"
 import type { ProjectReport } from "./Read.ts"
-import { nextValue, parseNext, phaseRole } from "./Release.ts"
+import { nextValue, parseNext, phaseRole } from "./PlanSummary.ts"
 
 /**
  * One line per row's PR, for the project review's prompt (`{{prs}}`): `T1: <PR link> at <head> (task

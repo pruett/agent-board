@@ -12,7 +12,7 @@ import { McpClient, McpProtocol, type McpSchema } from "effect/ai"
 import { FetchHttpClient, type HttpClient } from "effect/http"
 import { hashToken } from "@board/auth-token"
 import { BotTokenStore, issue } from "@agent-board/bot-tokens"
-import { Board, type BoardTask, Claims, Entries, MessageId, type ReleasePlan, type Role, Talk, type TaskId } from "@agent-board/protocol"
+import { Board, type BoardTask, Claims, Entries, MessageId, type PlanRoutes, type Role, Talk, type TaskId } from "@agent-board/protocol"
 import { type Gateway, makeGateway, type SkillLibrary } from "@agent-board/gateway"
 import { skillLibrary } from "../packages/cli/src/skills.ts"
 import { tempDir } from "./support/cli-board.ts"
@@ -38,7 +38,7 @@ const token = async (role: string, project?: string) => {
   return { id: issued.token.id, plaintext: Redacted.value(issued.plaintext) }
 }
 
-const plan: ReleasePlan = {
+const plan: PlanRoutes = {
   routes: { build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" },
   order: ["plan", "build", "verify", "review", "learn"],
 }
@@ -49,7 +49,7 @@ const gateway = (opts: { owner?: boolean; plan?: boolean } = {}): Gateway =>
       board: { url: tb.url, token: Redacted.make(GATEWAY_TOKEN), ...(opts.owner === false ? {} : { ownerToken: Redacted.make(OWNER_BOARD_TOKEN) }) },
       limits: { postingPerMinute: 100, perMinute: 600, burst: 100 },
       skills,
-      ...(opts.plan === false ? {} : { releasePlan: plan }),
+      ...(opts.plan === false ? {} : { planRoutes: plan }),
       log: (line) => lines.push(line),
     },
     Layer.succeedContext(store),
@@ -156,10 +156,10 @@ describe("gateway: the owner files a request", () => {
       expect(mcp).toMatchObject({ isError: true, body: { _tag: "Refused", reason: "NotAllowed" } })
     }
     const owner = await token("owner")
-    for (const verb of ["inbox", "claim", "prd_show"]) {
+    for (const verb of ["inbox", "claim", "tree"]) {
       const r = await call(gw, verb, owner.plaintext, {})
       expect(r).toMatchObject({ status: 403, body: { reason: "NotAllowed" } })
-      expect(r.body.message).toContain("an owner token calls rules_show, rules_update, request, release_show, approve, get_skill")
+      expect(r.body.message).toContain("an owner token calls prd_show, rules_show, rules_update, request, plan_list, plan_show, plan_approve, get_skill")
     }
     await gw.dispose()
   })
@@ -256,7 +256,7 @@ describe("gateway: get_skill", () => {
   })
 })
 
-describe("gateway: the owner approves a PRD (release_show, approve; ask with approval)", () => {
+describe("gateway: the owner approves a PRD (plan_show, approve; ask with approval)", () => {
   const G = "gate"
   const PRD = [
     "# PRD: gate", "", "## Source *", "", "LIN-9", "", "## Goal *", "", "Gate the export.", "", "## Decisions *", "", "- Decided: CSV.", "",
@@ -278,10 +278,10 @@ describe("gateway: the owner approves a PRD (release_show, approve; ask with app
     expect(request.channel).toBe("main")
   })
 
-  test("release_show: the owner reads the release request over HTTP and MCP; a bot's token is refused", async () => {
+  test("plan_show: the owner reads the plan summary over HTTP and MCP; a bot's token is refused", async () => {
     const gw = gateway()
     const owner = await token("owner")
-    const r = await call(gw, "release_show", owner.plaintext, { project: G })
+    const r = await call(gw, "plan_show", owner.plaintext, { project: G })
     expect(r.status).toBe(200)
     expect(r.body).toMatchObject({ project: G, goal: "Gate the export.", phases: ["build", "verify", "review"], problems: [] })
     expect(r.body.swarm.map((l: { task: string; agents: unknown }) => [l.task, l.agents])).toEqual([
@@ -289,10 +289,10 @@ describe("gateway: the owner approves a PRD (release_show, approve; ask with app
       ["T2", { build: "devin-cloud", verify: "claude", review: "codex" }],
     ])
     expect(r.body.text).toContain("Gate the export.")
-    const mcp = await mcpTool(gw, owner.plaintext, "release_show", { project: G })
+    const mcp = await mcpTool(gw, owner.plaintext, "plan_show", { project: G })
     expect(mcp).toMatchObject({ isError: false, body: { project: G } })
     const lead = await token("lead", G)
-    for (const verb of ["release_show", "approve"]) {
+    for (const verb of ["plan_show", "plan_approve"]) {
       expect(await call(gw, verb, lead.plaintext, { project: G })).toMatchObject({
         status: 403,
         body: { reason: "NotAllowed", message: `${verb} is the owner's: only an owner token may call it` },
@@ -301,27 +301,48 @@ describe("gateway: the owner approves a PRD (release_show, approve; ask with app
     await gw.dispose()
   })
 
-  test("a gateway with no release plan refuses both, saying why", async () => {
+  test("plan_list lists the plan waiting on the owner; prd_show gives the owner the whole PRD, over HTTP and MCP", async () => {
+    const gw = gateway()
+    const owner = await token("owner")
+    const waiting = await call(gw, "plan_list", owner.plaintext)
+    expect(waiting.status).toBe(200)
+    expect(waiting.body).toEqual([expect.objectContaining({ project: G, ask: planTask })])
+    expect(await mcpTool(gw, owner.plaintext, "plan_list", {})).toMatchObject({ isError: false, body: [{ project: G, ask: planTask }] })
+    const prd = await call(gw, "prd_show", owner.plaintext, { project: G })
+    expect(prd).toMatchObject({ status: 200, body: { project: G, text: PRD } })
+    expect(prd.body.version).toBeGreaterThan(0)
+    expect(await mcpTool(gw, owner.plaintext, "prd_show", { project: G })).toMatchObject({ isError: false, body: { text: PRD } })
+    const unnamed = await call(gw, "prd_show", owner.plaintext, {})
+    expect(unnamed).toMatchObject({ status: 403, body: { reason: "NotAllowed" } })
+    expect(unnamed.body.message).toContain("names the project")
+    const lead = await token("lead", G)
+    expect(await call(gw, "plan_list", lead.plaintext)).toMatchObject({ status: 403, body: { reason: "NotAllowed" } })
+    // A bot still reads only its own project's PRD.
+    expect(await call(gw, "prd_show", lead.plaintext, { project: "other" })).toMatchObject({ status: 403, body: { reason: "OutOfScope" } })
+    await gw.dispose()
+  })
+
+  test("a gateway with no plan routes refuses both, saying why", async () => {
     const gw = gateway({ plan: false })
     const owner = await token("owner")
-    const r = await call(gw, "approve", owner.plaintext, { project: G })
+    const r = await call(gw, "plan_approve", owner.plaintext, { project: G })
     expect(r).toMatchObject({ status: 403, body: { reason: "NotAllowed" } })
-    expect(r.body.message).toContain("no release plan")
+    expect(r.body.message).toContain("no plan routes")
     await gw.dispose()
   })
 
   test("approve: the owner approves with an agent override; one build task per row, and the plan's ask is answered", async () => {
     const gw = gateway()
     const owner = await token("owner")
-    const bad = await call(gw, "approve", owner.plaintext, { project: G, agents: ["T2 grok"] })
+    const bad = await call(gw, "plan_approve", owner.plaintext, { project: G, agents: ["T2 grok"] })
     expect(bad.status).toBe(400)
-    const r = await call(gw, "approve", owner.plaintext, { project: G, agents: ["T2=grok-cloud"] })
+    const r = await call(gw, "plan_approve", owner.plaintext, { project: G, agents: ["T2=grok-cloud"] })
     expect(r.status).toBe(200)
     expect(r.body.tasks.map((t: { row: string; agent: string }) => [t.row, t.agent])).toEqual([["T1", "claude"], ["T2", "grok-cloud"]])
     expect(r.body.answered).toEqual([planTask])
     const t1 = await as("owner", Board.use((b) => b.task(r.body.tasks[0].id)))
     expect(t1.labels).toMatchObject({ "ab.phase": "build", "ab.agent": "claude", "ab.row": "T1", "ab.next": "verify:claude review:codex" })
-    const again = await call(gw, "approve", owner.plaintext, { project: G })
+    const again = await call(gw, "plan_approve", owner.plaintext, { project: G })
     expect(again.status).toBe(403)
     expect(again.body.message).toContain("approved already")
     await gw.dispose()

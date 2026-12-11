@@ -366,8 +366,8 @@ new version in `context history prd|rules`, names the version it read (a stale o
 and tells the project's running tasks "PRD v3 → v4: <reason>". `remember` without `--role` adds a
 line to the PRD's Log (the rules doc's, outside a project). Only the owner runs `rules update`.
 **The one human gate** (docs/design/phases.md): the plan phase asks once with `ask --owner-call
---approval`, and the project shows in the owner's `inbox` as awaiting approval. `release show
-<project> [--json]` prints the release request the board makes from the PRD: goal, open decisions
+--approval`, and the project shows in the owner's `inbox` as awaiting approval. `plan show
+<project> [--json]` prints the plan summary the board makes from the PRD: goal, open decisions
 with defaults, and a swarm table (each Tasks row's files and its build, verify and review agent:
 the row's agent, else `[routes]`, else open). `approve <project> [--agent T2=<agent>]...` (owner
 only) edits those rows in a new PRD version, labels the project approved and starts one build task

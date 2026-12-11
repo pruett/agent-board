@@ -20,7 +20,7 @@ import {
   ClaimsLive,
   EntriesLive,
   ReadLive,
-  type ReleasePlan,
+  type PlanRoutes,
   TalkLive,
   type TaskId,
 } from "@agent-board/protocol"
@@ -103,10 +103,10 @@ export interface GatewayOptions {
   /** Where `get_skill` finds skills; none when absent. */
   readonly skills?: SkillLibrary
   /**
-   * The routes and the pipeline's order that `release_show` and `approve` plan with (the CLI's
+   * The routes and the pipeline's order that `plan_show` and `plan_approve` plan with (the CLI's
    * `gateway serve` reads them from this machine's config). Without one, both are refused.
    */
-  readonly releasePlan?: ReleasePlan
+  readonly planRoutes?: PlanRoutes
   readonly limits?: Partial<RateLimits>
   /** Where a log line goes; stdout by default. */
   readonly log?: (line: string) => void
@@ -203,7 +203,7 @@ const signInWith = (options: GatewayOptions, store: BotTokenStore["Service"], cl
           ),
         note: (task) => Effect.sync(() => void (record.task = task)),
         skills: options.skills ?? noSkills,
-        releasePlan: options.releasePlan,
+        planRoutes: options.planRoutes,
         noteSkill: (skill) => Effect.sync(() => void (record.skill = skill)),
       })
     })

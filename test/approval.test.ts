@@ -25,9 +25,9 @@ import {
   projectPhases,
   prsText,
   Read,
-  type ReleasePlan,
-  releaseRequest,
-  releaseText,
+  type PlanRoutes,
+  planSummary,
+  planText,
   type Role,
   rowPhases,
   setRowAgent,
@@ -65,12 +65,12 @@ Add a CSV export to the reports page.
 ## Log
 `
 
-const plan: ReleasePlan = {
+const plan: PlanRoutes = {
   routes: { build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" },
   order: ["plan", "build", "verify", "review", "learn"],
 }
 
-describe("release request: from the PRD", () => {
+describe("plan summary: from the PRD", () => {
   test("Tasks rows: id, what, files, after, agent; the area from the file's folder when a build route names it", () => {
     const { rows, problems } = parseTasks(PRD, plan.routes)
     expect(problems).toEqual([])
@@ -130,16 +130,16 @@ describe("release request: from the PRD", () => {
     expect(buildOrder(parseTasks("## Tasks\n\n| id | what | files | after | agent |\n|-|-|-|-|-|\n| A | x | f | Z | |\n").rows).problems).toEqual(["A runs after Z, which is not a row of Tasks"])
   })
 
-  test("the release request text: goal, open decisions, the swarm table with each phase's agent", () => {
-    const r = releaseRequest("export", 3, PRD, plan)
+  test("the plan summary text: goal, open decisions, the swarm table with each phase's agent", () => {
+    const r = planSummary("export", 3, PRD, plan)
     expect(r.problems).toEqual([])
-    const text = releaseText(r)
-    expect(text).toContain("Release request: export (PRD v3)")
+    const text = planText(r)
+    expect(text).toContain("Plan: export (PRD v3)")
     expect(text).toContain("Goal: Add a CSV export to the reports page.")
     expect(text).toContain("[default: 7 days] (blocking)")
     expect(text).toMatch(/T2\s+Export button\s+web\/button.tsx, web\/page.tsx\s+devin-cloud\s+claude\s+codex\s+T1/)
     expect(text).toContain("Approve: agent-board approve export")
-    expect(releaseRequest("export", 0, "", plan).problems[0]).toContain("no PRD")
+    expect(planSummary("export", 0, "", plan).problems[0]).toContain("no PRD")
   })
 
   test("--agent edits that row's agent cell, and only that row", () => {
@@ -357,7 +357,7 @@ describe("review per PR, then the project: send-backs, the project's review, lea
 |----|------|-------|-------|-------|------|
 | T1 | one | backend/a.ts | - | | origin/release |
 | T2 | two | backend/b.ts | - | | |\n\n## Log\n`
-  const closingPlan: ReleasePlan = { routes: { build: "claude", verify: "claude", review: "codex" }, order: ["plan", "build", "verify", "review", "learn"] }
+  const closingPlan: PlanRoutes = { routes: { build: "claude", verify: "claude", review: "codex" }, order: ["plan", "build", "verify", "review", "learn"] }
   const SHA = "4f1c2a9e0b7d3c6a5e8f9b0a1c2d3e4f5a6b7c8d"
   let tb: TestBoard
   beforeAll(async () => { tb = await startBoard([P]) })
@@ -606,16 +606,16 @@ describe("the gate: the CLI", () => {
   beforeAll(async () => { await w.setup() })
   afterAll(() => w.close())
 
-  test("release show prints the request from the PRD; approve is refused in an agent's session and works for the owner with --agent", async () => {
+  test("plan show prints the request from the PRD; approve is refused in an agent's session and works for the owner with --agent", async () => {
     const file = join(w.dir, "prd.md")
     writeFileSync(file, PRD)
     await w.ok(["prd", "update", "--project", "csv", "--reason", "draft", "--file", file, "--version", "0"])
-    const shown = await w.ok(["release", "show", "csv"])
-    expect(shown).toContain("Release request: csv (PRD v1)")
+    const shown = await w.ok(["plan", "show", "csv"])
+    expect(shown).toContain("Plan: csv (PRD v1)")
     expect(shown).toContain("Add a CSV export to the reports page.")
     // The built-in routes: build.backend claude, build.web devin-cloud, verify claude, review codex.
     expect(shown).toMatch(/T1\s+Export endpoint\s+backend\/export.ts\s+claude\s+claude\s+codex/)
-    const asJson = JSON.parse(await w.ok(["release", "show", "csv", "--json"]))
+    const asJson = JSON.parse(await w.ok(["plan", "show", "csv", "--json"]))
     expect(asJson.swarm[1]).toMatchObject({ task: "T2", agents: { build: "devin-cloud", verify: "claude", review: "codex" } })
 
     const agent = await w.ab(["approve", "csv"], sessionOf(w, "lead", "csv"))

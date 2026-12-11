@@ -58,7 +58,7 @@ Nothing after it is seen.
   `agent-board ask --owner-call --approval "<what to approve>"`. Then stop. Only the owner
   approves (`agent-board approve <project> [--agent T2=<agent>]`); no agent can, and `relay` does
   not count. On approval the board starts one build task per Tasks row, after the rows its
-  `after` names. `agent-board release show <project>` prints what the owner approves: the goal,
+  `after` names. `agent-board plan show <project>` prints what the owner approves: the goal,
   open decisions with defaults, and each task's build, verify and review agent.
 - A build, verify or review task (its thread says which phase): `done` hands it on (the board
   makes the next phase's task); build's `done` names the PR link and head SHA, which the board
