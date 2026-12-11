@@ -154,7 +154,7 @@ export const resultReply = (board: Board["Service"], thread: TaskId, kind: "done
 /**
  * The owner's thread in main that a task serves: the task itself when it is one of main's threads,
  * else its parent's (or the task it asks about), up the chain; else the thread in main its own
- * owner call started (labelled `ab.about` it). None for a task from no such thread.
+ * question to the owner started (labelled `ab.about` it). None for a task from no such thread.
  */
 export const sourceOf = (board: Board["Service"], id: TaskId): Effect.Effect<Option.Option<MessageId>, BoardError> =>
   Effect.gen(function*() {
