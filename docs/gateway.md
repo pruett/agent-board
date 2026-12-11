@@ -151,13 +151,14 @@ bot ──https──▶ Cloudflare edge ──▶ cloudflared (LaunchAgent) ─
    change both together.
 
 4. **Keep the secrets in 1Password, not only on disk.** The credentials file runs this one tunnel and
-   nothing else; `cert.pem` manages all of them. Store both as documents in the `Personal` vault (next to the `Agent Board` item);
+   nothing else; `cert.pem` manages all of them. Attach both as files to the `Agent Board` item in the `Personal` vault (file names without dots: `op` reads a dot as a section);
    delete `cert.pem` from disk at the end of step 5, once `tunnel info` (which needs it) shows the
-   connector (bring it back with `op document get` when you next need to create, route or delete):
+   connector (bring it back with `op read` when you next need to create, route or delete):
 
    ```sh
-   op document create ~/.cloudflared/$TUNNEL_ID.json --vault Personal --title "agent-board-gw tunnel credentials"
-   op document create ~/.cloudflared/cert.pem --vault Personal --title "cloudflared cert.pem"
+   op item edit "Agent Board" --vault Personal \
+     "cloudflared tunnel credentials[file]=$HOME/.cloudflared/$TUNNEL_ID.json" \
+     "cloudflared cert[file]=$HOME/.cloudflared/cert.pem"
    ```
 
    The credentials file stays on disk (`0600`): launchd starts cloudflared at login with no
@@ -165,7 +166,7 @@ bot ──https──▶ Cloudflare edge ──▶ cloudflared (LaunchAgent) ─
    you restore from. On a new Mac, or after a wipe, write it back at install time:
 
    ```sh
-   op document get "agent-board-gw tunnel credentials" --vault Personal --out-file ~/.cloudflared/$TUNNEL_ID.json   # mode 0600
+   (umask 077; op read --no-newline "op://Personal/Agent Board/cloudflared tunnel credentials" > ~/.cloudflared/$TUNNEL_ID.json)
    ```
 
    (`cloudflared tunnel token agent-board-gw` prints a tunnel token, an alternative to the file that
@@ -216,7 +217,7 @@ on `CF-Connecting-IP` because cloudflared's peer is loopback (see "Failed sign-i
 
 ```sh
 cloudflared service uninstall                          # stop publishing; the tunnel stays, reinstall to resume
-op document get "cloudflared cert.pem" --vault Personal --out-file ~/.cloudflared/cert.pem
+(umask 077; op read --no-newline "op://Personal/Agent Board/cloudflared cert" > ~/.cloudflared/cert.pem)
 cloudflared tunnel cleanup agent-board-gw              # drop stale connections, if delete refuses
 cloudflared tunnel delete agent-board-gw
 rm ~/.cloudflared/config.yml ~/.cloudflared/$TUNNEL_ID.json ~/.cloudflared/cert.pem
