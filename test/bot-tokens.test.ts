@@ -196,11 +196,12 @@ describe("issue checks the scope", () => {
       ),
     )
 
-  test("no owner or orchestrator tokens (main stays local); a lead or contributor has a project; names are checked", async () => {
-    expect(await reason({ role: "owner", machine: "m" })).toContain("can't be the owner's")
+  test("no orchestrator tokens (main stays local); a lead or contributor has a project, an owner token none; names are checked", async () => {
+    expect(await reason({ role: "owner", machine: "m" })).toBe("ok")
+    expect(await reason({ role: "owner", project: "p", machine: "m" })).toContain("an owner token works in no project")
     expect(await reason({ role: "orchestrator", machine: "m" })).toContain("can't be the orchestrator's")
     expect(await reason({ role: "orchestrator", project: "p", machine: "m" })).toContain("can't be the orchestrator's")
-    expect(await reason({ role: "boss", project: "p", machine: "m" })).toContain("role must be one of lead, implementer, reviewer, researcher")
+    expect(await reason({ role: "boss", project: "p", machine: "m" })).toContain("role must be one of lead, implementer, reviewer, researcher, owner")
     expect(await reason({ role: "implementer", machine: "m" })).toContain("give --project")
     expect(await reason({ role: "lead", project: "Bad Name", machine: "m" })).toContain("project must be")
     expect(await reason({ role: "lead", project: "p", machine: "Devin 1" })).toContain("machine must be")
@@ -267,8 +268,8 @@ describe("agent-board token (CLI bodies, memory store, fake op)", () => {
     expect(out).toContain(`"project": "agent-board"`)
   })
 
-  test("new --role orchestrator (or owner) is refused, and stores nothing", async () => {
-    for (const role of ["orchestrator", "owner"]) {
+  test("new --role orchestrator is refused, and stores nothing", async () => {
+    for (const role of ["orchestrator"]) {
       const { exit } = await cli(Effect.gen(function*() {
         const tried = yield* Effect.exit(tokenNew({ ...newOpts, role, project: Option.none() }, {}, owner))
         return { tried, rows: yield* (yield* BotTokenStore).list }

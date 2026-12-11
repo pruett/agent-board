@@ -26,7 +26,16 @@ import {
   type Verb,
   verbs,
 } from "@agent-board/protocol"
-import { type AgentsConfig, AgentsError, type AgentsFile, joinText, type PhaseSet, type Text } from "./agents.ts"
+import {
+  type AgentEntry,
+  type AgentsConfig,
+  AgentsError,
+  type AgentsFile,
+  joinText,
+  type PhaseSet,
+  type Skill,
+  type Text,
+} from "./agents.ts"
 
 /** The prompt's texts, resolved: each a plain string, every one present. */
 export interface PromptTexts {
@@ -218,6 +227,61 @@ export interface PhasePromptInput {
   readonly thread?: Thread
   /** Where the session runs. */
   readonly workspace?: string
+  /** The agent the session is for, a key of `[agents]`; else the task row's agent, else the phase's route. */
+  readonly agent?: string
+  /** The skills `{{skills}}` offers; `agentPhasePrompt` gives the phase's and the workspace repo's. */
+  readonly skills?: ReadonlyArray<Skill>
+}
+
+/** How a session's agent gets its skills: the `skills` of its `[agents]` entry. */
+export type SkillsMode = AgentEntry["skills"]
+
+/**
+ * `{{skills}}` for an agent that gets skills this way: an index (`- name: description`) and how to
+ * fetch one (mcp: the `get_skill` tool; cli: `agent-board skill show <name>`), or for inline each
+ * skill's whole text in `<skill name="...">` tags. Nothing when there are none.
+ */
+export const skillsText = (mode: SkillsMode, skills: ReadonlyArray<Skill>): string => {
+  if (skills.length === 0) return ""
+  if (mode === "inline") return skills.map((s) => `<skill name="${s.name}">\n${s.text.trim()}\n</skill>`).join("\n\n")
+  const how = mode === "mcp"
+    ? "call the `get_skill` tool with its name"
+    : "run `agent-board skill show <name>`"
+  return [
+    `When one of these skills' case comes up, ${how} and follow what it says:`,
+    "",
+    ...skills.map((s) => `- ${s.name}: ${s.description.trim() || "(no description)"}`),
+  ].join("\n")
+}
+
+/**
+ * The agent a phase session is for: the one named, else the task row's (its last cell, `agent: X`
+ * or `X`), else the route for the phase (by the row's area, the files cell's `web:`, for a phase
+ * routed by area).
+ */
+export const sessionAgentName = (input: Pick<PhasePromptInput, "agent" | "thread" | "phase" | "file">): string | undefined => {
+  if (input.agent !== undefined) return input.agent
+  const cells = input.thread === undefined ? [] : input.thread.task.brief.trim().split("\n")[0]!.split("|").map((c) => c.trim())
+  if (cells.length >= 5) {
+    const named = cells.at(-1)!.replace(/^agent:\s*/, "")
+    if (named !== "" && named !== "open") return named
+  }
+  const route = input.file.routes?.[input.phase]
+  if (typeof route === "string") return route
+  const area = cells.length >= 3 ? /^([A-Za-z0-9_-]+):/.exec(cells[2]!)?.[1] : undefined
+  return route === undefined || area === undefined ? undefined : route[area]
+}
+
+/** The skills mode of the session's agent; `cli` when it names none with an `[agents]` entry (a session the runner here starts). */
+export const sessionSkillsMode = (input: Pick<PhasePromptInput, "agent" | "thread" | "phase" | "file">): SkillsMode => {
+  const name = sessionAgentName(input)
+  return (name === undefined ? undefined : input.file.agents?.[name]?.skills) ?? "cli"
+}
+
+/** Skills by name, the first of each name kept. */
+export const uniqueSkills = (skills: ReadonlyArray<Skill>): ReadonlyArray<Skill> => {
+  const seen = new Set<string>()
+  return skills.filter((s) => (seen.has(s.name) ? false : (seen.add(s.name), true)))
 }
 
 /**
@@ -227,7 +291,8 @@ export interface PhasePromptInput {
  * Filled: `{{phase}}`; `{{routes}}` (from `[routes]` and `[agents]`); `{{other_intents}}` (each
  * intent's `do` from intents.toml, those with one); `{{<stem>_template}}` for each other Markdown file
  * in the phase's folder (`{{prd_template}}` from prd.md); `{{org_rules}}` (the board's notes for the
- * role, until the org rules doc exists; nothing when there are none). With a task: `{{task_row}}`
+ * role, until the org rules doc exists; nothing when there are none); `{{skills}}` (`skillsText` for the
+ * session agent's `skills` setting, `sessionSkillsMode`; nothing when there are none). With a task: `{{task_row}}`
  * (its brief), `{{task_id}}` (when the brief is a PRD Tasks row, its first cell), `{{project}}`,
  * `{{request}}` (the owner's words, for a request the owner
  * filed), and from the classifier's line in its thread `{{intent}}`, `{{probability}}`,
@@ -247,6 +312,7 @@ export const buildPhasePrompt = (input: PhasePromptInput): Result.Result<string,
     routes: routesText(input.file, input.phases.order),
     other_intents: otherIntents(input.phases.intents),
     org_rules: notes.length === 0 ? "" : section("Notes", notes.map((note) => `- ${note.text.trim()}`).join("\n")),
+    skills: skillsText(sessionSkillsMode(input), uniqueSkills(input.skills ?? phase.skills ?? [])),
     ...Object.fromEntries(Object.entries(phase.files).map(([stem, text]) => [`${stem}_template`, text.trim()])),
     ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
     ...(input.thread === undefined ? {} : taskValues(input.thread, input.phases.intents)),
@@ -264,7 +330,16 @@ export const agentPhasePrompt = (
 ): Result.Result<string, AgentsError> =>
   agents.phases === undefined
     ? Result.fail(new AgentsError({ reason: agents.phasesError ?? "no phases loaded" }))
-    : buildPhasePrompt({ ...input, phases: agents.phases, file: agents.file })
+    : buildPhasePrompt({
+      ...input,
+      phases: agents.phases,
+      file: agents.file,
+      // The phase's skills, then the task repo's (from the workspace); a name the phase has wins.
+      skills: input.skills ?? [
+        ...(agents.phases.phases[input.phase]?.skills ?? []),
+        ...(input.workspace === undefined || agents.repoSkills === undefined ? [] : agents.repoSkills(input.workspace)),
+      ],
+    })
 
 /** The task's placeholders, and the classifier's proposal when its thread has one. */
 const taskValues = (thread: Thread, intents: IntentsFile): Record<string, string> => {

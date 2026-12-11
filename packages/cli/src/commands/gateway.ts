@@ -7,7 +7,11 @@
 import { Console, Effect, Option } from "effect"
 import { Command, Flag } from "effect/cli"
 import { Refused } from "../errors.ts"
-import { readBoardConfig, readGatewayConfig, settingsPath } from "../settings.ts"
+import { existsSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { shippedPhases } from "../phases.ts"
+import { expandHome, readBoardConfig, readGatewayConfig, readSettingsIfAny, settingsPath } from "../settings.ts"
+import { phaseNames, skillLibrary } from "../skills.ts"
 
 /** Refuse unless the owner runs it: an agent session never serves the gateway. */
 const ownerOnly = (env: Readonly<Record<string, string | undefined>> = process.env): Effect.Effect<void, Refused> => {
@@ -42,9 +46,25 @@ export const serve = Command.make(
     // Loaded here: pg and the server are big, and only this command needs them.
     const { layerPostgresUrl } = yield* Effect.promise(() => import("@agent-board/bot-tokens/postgres"))
     const { makeGateway, serveGateway } = yield* Effect.promise(() => import("@agent-board/gateway"))
+    // get_skill: the phases' skills, then a project's checkout here (<defaultRoot>/<project>), if any.
+    const settings = yield* readSettingsIfAny(path)
+    const configDir = dirname(path)
+    const skills = skillLibrary({
+      configDir,
+      phases: phaseNames(configDir, Object.keys(shippedPhases)),
+      repoFor: (project) => {
+        if (settings === undefined) return undefined
+        const repo = join(expandHome(settings.defaultRoot), project)
+        return existsSync(repo) ? repo : undefined
+      },
+    })
     yield* Effect.scoped(Effect.gen(function*() {
       const gw = makeGateway(
-        { board: { url: config.boardUrl, token: config.boardToken }, limits: config.limits },
+        {
+          board: { url: config.boardUrl, token: config.boardToken, ownerToken: Option.getOrUndefined(config.ownerBoardToken) },
+          limits: config.limits,
+          skills,
+        },
         layerPostgresUrl(board.value.databaseUrl),
       )
       const server = yield* serveGateway(gw, { hostname: config.hostname, port })

@@ -98,6 +98,15 @@ Context is what every session starts with, kept on the board.
   id>` shows past values (`prd` or `rules` for every version of a document); `context remove <key or id>` removes one.
 - `agent-board role show <role>`: a role's description.
 
+## Skills
+
+A skill is a folder with a `SKILL.md`: shipped with your phase, or in the task repo
+(`.agents/skills`, `.claude/skills`). Your prompt lists the ones you have.
+
+- `agent-board skill show <name> [--task <id>]`: a skill's full text. Read it when its case comes
+  up and follow it. Each fetch is logged with the task and the skill.
+- `agent-board skill list`: every skill here, `name: description`.
+
 Long text can come from a file (`--file <path>`) or stdin (`-`).
 
 When a command is refused it exits non-zero and says why in one sentence. Read it, then decide:

@@ -2,6 +2,7 @@
  * Board documents: a project's PRD (`prd show|update|append`) and the org rules doc (`rules
  * show|update`, rules.ts). Each is stored as a context entry and versioned by its history; every
  * write names the version it read (`--version`, from `show --json`), and a stale one is refused.
+ * In remote mode each goes to the gateway's `prd_*`/`rules_*` verb and prints the same.
  */
 import { Console, DateTime, Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
@@ -15,8 +16,10 @@ import {
   type Scope,
   type StaleVersion,
 } from "@agent-board/protocol"
+import type { DocChanged, DocShown } from "@agent-board/gateway/verbs"
 import { Refused, refused, Usage } from "../errors.ts"
 import { file, json, printJson, resolveText, textArg } from "../io.ts"
+import { callGateway, type RemoteConfig, remoteOr } from "../remote.ts"
 import { asCaller } from "../who.ts"
 
 /** A document error as the refusal the CLI prints; a stale write says to re-read. */
@@ -32,8 +35,6 @@ export const reasonFlag = Flag.String("reason").pipe(
 )
 
 const docName = (key: DocKey) => (key === "prd" ? "PRD" : "rules doc")
-
-const where = (scope: Scope) => (scope === "org" ? "the org" : scope.project)
 
 export const docJson = (scope: Scope, d: DocVersion) => ({
   ...(scope === "org" ? {} : { project: scope.project }),
@@ -52,43 +53,73 @@ const writtenJson = (scope: Scope, w: DocWritten) => ({
   notified: w.notified,
 })
 
-const writtenLine = (scope: Scope, w: DocWritten) =>
-  `${docName(w.key)} of ${where(scope)} v${w.from} → v${w.to}` +
+/** A document as shown: `docJson`'s shape, and the gateway's `prd_show`/`rules_show` answer. */
+type Shown = { readonly project?: string; readonly doc: DocKey; readonly version: number; readonly text: string }
+
+/** A write as `writtenJson` (and the gateway's `prd_update`, `prd_append`, `rules_update`) gives it. */
+type Written = { readonly project?: string; readonly doc: DocKey; readonly from: number; readonly version: number; readonly notified: ReadonlyArray<string> }
+
+const whereOf = (d: { readonly project?: string }) => d.project ?? "the org"
+
+const writtenLine = (w: Written) =>
+  `${docName(w.doc)} of ${whereOf(w)} v${w.from} → v${w.version}` +
   (w.notified.length === 0 ? "; no running tasks to tell" : `; told ${w.notified.map((id) => `#${id}`).join(" ")}`)
 
-/** Show the scope's document: its text on stdout (so it can be edited and written back), its version on stderr. */
-export const showDoc = (scope: Effect.Effect<Scope, Usage, Caller>, asJson: boolean) =>
+/** Print a document: its text on stdout (so it can be edited and written back), its version on stderr. */
+const printShown = (d: Shown & { readonly at: string | null; readonly by: string | null }, asJson: boolean) =>
   Effect.gen(function*() {
-    const { s, d } = yield* asCaller(() =>
-      Effect.gen(function*() {
-        const s = yield* scope
-        const d = yield* Entries.use((e) => e.doc(s)).pipe(Effect.mapError(refused))
-        return { s, d }
-      })
-    )
-    if (asJson) return yield* printJson(docJson(s, d))
-    if (d.version === 0) return yield* Console.error(`no ${docName(d.key)} for ${where(s)} yet (v0): write one with ${d.key} update --version 0`)
-    yield* Console.error(`${docName(d.key)} of ${where(s)}, v${d.version}`)
+    if (asJson) return yield* printJson(d)
+    if (d.version === 0) return yield* Console.error(`no ${docName(d.doc)} for ${whereOf(d)} yet (v0): write one with ${d.doc} update --version 0`)
+    yield* Console.error(`${docName(d.doc)} of ${whereOf(d)}, v${d.version}`)
     yield* Console.log(d.text.trimEnd())
   })
 
-/** Replace the scope's document with a file's text, on the version read. */
+const printWritten = (w: Written, asJson: boolean) => (asJson ? printJson(w) : Console.log(writtenLine(w)))
+
+/**
+ * Show the scope's document. In remote mode (on a bot's machine) `remote` reads it through the
+ * gateway as the bot's token: `prd_show` in its project, `rules_show` for the org.
+ */
+export const showDoc = (
+  scope: Effect.Effect<Scope, Usage, Caller>,
+  asJson: boolean,
+  remote: (config: RemoteConfig) => Effect.Effect<typeof DocShown.Type, Refused>,
+) =>
+  Effect.gen(function*() {
+    const d = yield* remoteOr(
+      remote,
+      asCaller(() =>
+        Effect.gen(function*() {
+          const s = yield* scope
+          const d = yield* Entries.use((e) => e.doc(s)).pipe(Effect.mapError(refused))
+          return docJson(s, d)
+        })
+      ),
+    )
+    yield* printShown(d, asJson)
+  })
+
+/** Replace the scope's document with a file's text, on the version read; in remote mode through the gateway. */
 export const updateDoc = (
   scope: Effect.Effect<Scope, Usage, Caller>,
   input: { readonly file: string; readonly version: number; readonly reason: string; readonly json: boolean },
+  remote: (config: RemoteConfig, text: string, reason: string) => Effect.Effect<typeof DocChanged.Type, Refused>,
 ) =>
   Effect.gen(function*() {
     const text = yield* resolveText("document", Option.none(), Option.some(input.file))
     if (input.reason.trim() === "") return yield* new Usage({ message: "give the reason it changes with --reason" })
-    const { s, w } = yield* asCaller(() =>
-      Effect.gen(function*() {
-        const s = yield* scope
-        const w = yield* Entries.use((e) => e.docUpdate(s, text, input.version, input.reason.trim())).pipe(Effect.mapError(docRefused))
-        return { s, w }
-      })
+    const reason = input.reason.trim()
+    const w = yield* remoteOr(
+      (config) => remote(config, text, reason),
+      asCaller(() =>
+        Effect.gen(function*() {
+          const s = yield* scope
+          const w = yield* Entries.use((e) => e.docUpdate(s, text, input.version, reason)).pipe(Effect.mapError(docRefused))
+          return writtenJson(s, w)
+        })
+      ),
     )
-    if (input.json) return yield* printJson(writtenJson(s, w))
-    yield* Console.log(writtenLine(s, w))
+    yield* printWritten(w, input.json)
   })
 
 /** The PRD's project: `--project`, else the session's; the org has no PRD. */
@@ -101,15 +132,18 @@ const prdScope = (project: Option.Option<string>) =>
   )
 
 const projectFlag = Flag.String("project").pipe(
-  Flag.withDescription("The project; default your session's project"),
+  Flag.withDescription("The project; default your session's project (in remote mode, the token's)"),
   Flag.optional,
 )
+
+/** `--project` as a gateway verb's input: the token's project when absent; naming another is refused there. */
+const projectIn = (project: Option.Option<string>) => (Option.isSome(project) ? { project: project.value } : {})
 
 export const prdShow = Command.make(
   "show",
   { project: projectFlag, json },
   Effect.fn(function*({ project, json }) {
-    yield* showDoc(prdScope(project), json)
+    yield* showDoc(prdScope(project), json, (r) => callGateway(r, "prd_show", projectIn(project)))
   }),
 ).pipe(Command.withDescription("A project's PRD: its text, and its version (on stderr; in --json)"))
 
@@ -123,7 +157,11 @@ export const prdUpdate = Command.make(
     json,
   },
   Effect.fn(function*({ project, reason, file, version, json }) {
-    yield* updateDoc(prdScope(project), { file, version, reason, json })
+    yield* updateDoc(
+      prdScope(project),
+      { file, version, reason, json },
+      (r, text, why) => callGateway(r, "prd_update", { ...projectIn(project), text, version, reason: why }),
+    )
   }),
 ).pipe(Command.withDescription("Replace a project's PRD with a file's text; running tasks in the project are told"))
 
@@ -139,15 +177,17 @@ export const prdAppend = Command.make(
   },
   Effect.fn(function*({ section, text, project, version, file, json }) {
     const body = yield* resolveText("text", text, file)
-    const { s, w } = yield* asCaller(() =>
-      Effect.gen(function*() {
-        const s = yield* prdScope(project)
-        const w = yield* Entries.use((e) => e.docAppend(s, section, body, version)).pipe(Effect.mapError(docRefused))
-        return { s, w }
-      })
+    const w = yield* remoteOr(
+      (r) => callGateway(r, "prd_append", { ...projectIn(project), section, text: body, version }),
+      asCaller(() =>
+        Effect.gen(function*() {
+          const s = yield* prdScope(project)
+          const w = yield* Entries.use((e) => e.docAppend(s, section, body, version)).pipe(Effect.mapError(docRefused))
+          return writtenJson(s, w)
+        })
+      ),
     )
-    if (json) return yield* printJson(writtenJson(s, w))
-    yield* Console.log(writtenLine(s, w))
+    yield* printWritten(w, json)
   }),
 ).pipe(Command.withDescription("Add text to the end of one section of a project's PRD; running tasks are told"))
 

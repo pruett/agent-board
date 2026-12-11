@@ -35,6 +35,12 @@ export const remoteCommands: ReadonlyArray<string> = [
   "cancel",
   "remember",
   "context show",
+  "prd show",
+  "prd update",
+  "prd append",
+  "rules show",
+  "rules update",
+  "skill show",
 ]
 
 /** Remote mode's settings, when it is on. */
@@ -110,6 +116,7 @@ export const remoteTask = (
 /** A gateway error body: `_tag`, `message`, and for a refusal its `reason`. */
 const ErrorBody = Schema.Struct({
   _tag: Schema.String,
+  code: Schema.optionalKey(Schema.String),
   message: Schema.optionalKey(Schema.String),
   reason: Schema.optionalKey(Schema.String),
   retryAfterSeconds: Schema.optionalKey(Schema.Number),
@@ -139,6 +146,10 @@ const refusalOf = (verb: string, remote: RemoteConfig, status: number, body: unk
       reason: Option.getOrElse(reason, () => "Refused"),
       message: `${verb} refused: ${Option.getOrElse(said, () => "not allowed")}`,
     })
+  }
+  // A stale document write: re-read and retry, as direct mode says it.
+  if (tag === "Conflict" && Option.exists(decoded, (b) => b.code === "stale_version")) {
+    return new Refused({ reason: "StaleVersion", message: `${verb} refused: ${Option.getOrElse(said, () => "stale version")}` })
   }
   if (status === 400) {
     return new Refused({ reason: "BadInput", message: `${verb} refused by the gateway: the input does not fit (${Option.getOrElse(said, () => "bad request")})` })

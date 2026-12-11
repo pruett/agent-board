@@ -7,6 +7,7 @@
  *
  *     phases/<name>/phase.toml   merged over the shipped one key by key
  *     phases/<name>/*.md         each replaces the shipped file of that name
+ *     phases/<name>/skills/<skill>/SKILL.md   the phase's skills, over the shipped ones (skills.ts)
  *     pipeline.toml              merged key by key (so `order` is replaced whole)
  *     intents.toml               merged key by key, per intent
  *
@@ -32,6 +33,7 @@ import shipToml from "../phases/ship/phase.toml" with { type: "toml" }
 import shipPrompt from "../phases/ship/prompt.md" with { type: "text" }
 import learnToml from "../phases/learn/phase.toml" with { type: "toml" }
 import learnPrompt from "../phases/learn/prompt.md" with { type: "text" }
+import { phaseSkills } from "./skills.ts"
 import { parseToml } from "./toml.ts"
 
 /** One shipped phase: its phase.toml as data and its Markdown files by name. */
@@ -121,7 +123,9 @@ const loadPhase = (name: string, dir: string) =>
     const files = Object.fromEntries(
       Object.entries(md).filter(([file]) => file !== "prompt.md").map(([file, text]) => [file.slice(0, -".md".length), text]),
     )
-    const phase: Phase = { config: decoded.success, prompt, files }
+    // Its skills: phases/<name>/skills/<skill>/SKILL.md, the machine's over the shipped ones.
+    const skills = phaseSkills(name, path.dirname(path.dirname(dir)))
+    const phase: Phase = { config: decoded.success, prompt, files, skills }
     return phase
   })
 

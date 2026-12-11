@@ -19,7 +19,7 @@ import {
   Thread,
   ThreadMessage,
 } from "@agent-board/protocol"
-import { agentPhasePrompt, type AgentsFile, buildPhasePrompt, type PhaseSet, routesText } from "@agent-board/runner"
+import { agentPhasePrompt, type AgentsFile, buildPhasePrompt, type PhaseSet, routesText, skillsText } from "@agent-board/runner"
 import { captureLogs } from "./support/runner/fakes.ts"
 import { loadAgents } from "../packages/cli/src/agentsConfig.ts"
 import { loadPhases } from "../packages/cli/src/phases.ts"
@@ -278,10 +278,14 @@ describe("phases", () => {
       expect(placeholders(prompt)).toEqual(["intent", "probability", "jev_project", "intent_meaning", "open_projects"])
     })
 
-    test("build: the task row, its id and the workspace; the PRD, branch and skills stay for later", async () => {
+    test("build: the task row, its id, the workspace and the skills; the PRD and branch stay for later", async () => {
       const set = await shipped()
       const row = "T1 | Picker in the three drawers, behind the flag | web: drawers/* | after: none | agent: devin-cloud"
       const thread = new Thread({ task: task("assign", row, "web"), messages: [] })
+      const skills = [
+        { name: "frontend-design", description: "building or reshaping UI.", text: "# frontend-design\n", source: "repo" },
+        { name: "web-e2e", description: "running the Playwright tests.", text: "# web-e2e\n", source: "repo" },
+      ]
       const prompt = Result.getOrThrow(buildPhasePrompt({
         phases: set,
         phase: "build",
@@ -289,16 +293,20 @@ describe("phases", () => {
         role: "implementer",
         thread,
         workspace: "~/work/web/worktrees/sup-1234-drawer-picker",
+        skills,
       }))
       expect(prompt.startsWith("You are at the build phase of agent-board.")).toBe(true)
       expect(prompt).not.toContain("## Environment")
-      expect(placeholders(prompt)).toEqual(["branch", "prd", "skills"])
+      expect(placeholders(prompt)).toEqual(["branch", "prd"])
+      // The row's agent is devin-cloud, whose skills setting is mcp: an index and the get_skill tool.
+      const index = skillsText("mcp", skills)
+      expect(prompt).toContain(`## Skills\n\n${index}\n\n## Questions`)
       const full = fixture("prompt-build-full.md")
       const between = (from: string, to: string) => full.slice(full.indexOf(from) + from.length, full.indexOf(to)).trim()
       const filled = prompt
         .replace("{{branch}}", "sup-1234-drawer-picker")
         .replace("{{prd}}", between("<prd>\n", "</prd>"))
-        .replace("{{skills}}", between("## Skills\n", "## Questions"))
+        .replace(index, between("## Skills\n", "## Questions"))
         .replace("## Finishing", `${full.slice(full.indexOf("## Org rules"), full.indexOf("## Finishing"))}## Finishing`)
       expect(flat(filled)).toBe(flat(full))
     })
