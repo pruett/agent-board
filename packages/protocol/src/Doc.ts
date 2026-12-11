@@ -1,20 +1,27 @@
 /**
- * Board documents: one PRD per project (`context/<project>`, key `prd`) and one org rules doc
- * (`context/org`, key `rules`). Each is a markdown string whose sections are headings (`## Goal`);
+ * Board documents: a project's PRD (`context/<project>`, key `prd`), one PRD per request in that
+ * project (same channel, key `prd:<request id>`; docs/adr/0001-per-request-prd.md) and one org
+ * rules doc (`context/org`, key `rules`). Each is a markdown string whose sections are headings (`## Goal`);
  * these pure functions read and extend them. Storage and versions are in EntriesLive.
  */
 import { Schema } from "effect"
+import { TaskId } from "./Board.ts"
 import type { Scope } from "./Entries.ts"
 
-/** The two documents: a project's PRD and the org's rules. */
-export const DocKey = Schema.Literals(["prd", "rules"])
+/** The documents: a project's PRD (`prd`), one request's PRD (`prd:<request id>`), the org's rules. */
+export const DocKey = Schema.Union([Schema.Literals(["prd", "rules"]), Schema.TemplateLiteral(["prd:", TaskId])])
 export type DocKey = typeof DocKey.Type
 
-/** The document a scope holds: the org's rules, or a project's PRD. */
-export const docKeyOf = (scope: Scope): DocKey => (scope === "org" ? "rules" : "prd")
+/** The document a scope holds: the org's rules, a request's PRD, or the project's PRD. */
+export const docKeyOf = (scope: Scope): DocKey =>
+  scope === "org" ? "rules" : scope.request === undefined ? "prd" : `prd:${scope.request}`
 
 /** How a notice or message names a document: "PRD", "Rules". */
-export const docTitle = (key: DocKey): string => (key === "prd" ? "PRD" : "Rules")
+export const docTitle = (key: DocKey): string => (key === "rules" ? "Rules" : "PRD")
+
+/** The command that shows a document: `rules show`, `prd show`, `prd show --request <id>`. */
+export const docShowCommand = (key: DocKey): string =>
+  key === "rules" ? "rules show" : key === "prd" ? "prd show" : `prd show --request ${key.slice("prd:".length)}`
 
 /** The notice a write posts to each running task: "PRD v3 → v4: <reason>". */
 export const docNotice = (key: DocKey, from: number, to: number, reason: string): string =>

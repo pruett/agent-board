@@ -148,6 +148,11 @@ export const label = {
    * Retired when that call failed, or taken over when stale.
    */
   approvalClaim: "ab.approval.claim",
-  /** Project note root (org context): the PRD version the owner approved (`approve`). */
+  /**
+   * Project note root (org context), or a request's root in main when its own PRD was approved
+   * (`approve --request`): the PRD version the owner approved.
+   */
   approved: "ab.approved",
+  /** Build task root: the request whose PRD (`prd:<request>`) it was approved from; absent for the project's PRD. */
+  request: "ab.request",
 } as const

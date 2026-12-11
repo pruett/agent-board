@@ -3,15 +3,17 @@
  * `plan list` lists the plans waiting on the owner; `plan show <project>` prints the plan summary the
  * board makes from the project's PRD; `plan approve <project> [--agent T2=<agent>]` (or `approve`)
  * approves it, owner only, and starts one build task per row of its Tasks. show and approve read
+ * `[routes]` and the pipeline's order from this machine's config. `--request <id>` names one request's
+ * own PRD in the project, approved on its own; without it, the project's PRD. Both read
  * `[routes]` and the pipeline's order from this machine's config; in remote mode (an owner token),
  * the gateway's `plan_list`, `plan_show` and `plan_approve` verbs do, with the gateway machine's.
  */
-import { Console, Effect } from "effect"
+import { Console, Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
-import { type AgentOverride, Approval, type PlanRoutes } from "@agent-board/protocol"
+import { type AgentOverride, Approval, type PlanRoutes, TaskId } from "@agent-board/protocol"
 import { planShown } from "@agent-board/gateway/verbs"
 import { loadMachineAgents } from "../agentsConfig.ts"
-import { docRefused } from "./prd.ts"
+import { docRefused, requestFlag } from "./prd.ts"
 import { Refused, refused, Usage } from "../errors.ts"
 import { json, printJson } from "../io.ts"
 import { callGateway, remoteOr } from "../remote.ts"
@@ -28,15 +30,19 @@ export const planRoutes = loadMachineAgents().pipe(
 
 const project = Argument.String("project").pipe(Argument.withDescription("The project"))
 
+/** `--request` as the protocol's argument, and as a gateway verb's input. */
+const requestOf = (request: Option.Option<string>) => Option.getOrUndefined(Option.map(request, TaskId.make))
+const requestIn = (request: Option.Option<string>) => (Option.isSome(request) ? { request: TaskId.make(request.value) } : {})
+
 export const planShow = Command.make(
   "show",
-  { project, json },
-  Effect.fn(function*({ project, json }) {
+  { project, request: requestFlag, json },
+  Effect.fn(function*({ project, request, json }) {
     const shown = yield* remoteOr(
-      (remote) => callGateway(remote, "plan_show", { project }),
+      (remote) => callGateway(remote, "plan_show", { project, ...requestIn(request) }),
       Effect.gen(function*() {
         const plan = yield* planRoutes
-        return planShown(yield* asCaller(() => Approval.use((a) => a.summary(project, plan)).pipe(Effect.mapError(refused))))
+        return planShown(yield* asCaller(() => Approval.use((a) => a.summary(project, plan, requestOf(request))).pipe(Effect.mapError(refused))))
       }),
     )
     const { text, ...parts } = shown
@@ -76,22 +82,23 @@ const approveCommand = () => Command.make(
       Flag.withDescription("Change one task's agent before the build starts, as <row>=<agent> (T2=grok-cloud); the PRD's row is edited, a new version. Repeat for several"),
       Flag.atLeast(0),
     ),
+    request: requestFlag,
     json,
   },
-  Effect.fn(function*({ project, agent, json }) {
+  Effect.fn(function*({ project, agent, request, json }) {
     const overrides = yield* Effect.forEach(agent, parseOverride)
     const done = yield* remoteOr(
       (remote) =>
-        callGateway(remote, "plan_approve", { project, ...(overrides.length === 0 ? {} : { agents: overrides.map((o) => `${o.row}=${o.agent}`) }) }).pipe(
+        callGateway(remote, "plan_approve", { project, ...requestIn(request), ...(overrides.length === 0 ? {} : { agents: overrides.map((o) => `${o.row}=${o.agent}`) }) }).pipe(
           Effect.map((d) => ({ ...d, tasks: d.tasks.map((t) => ({ row: t.row, id: t.id, agent: t.agent ?? undefined })) })),
         ),
       Effect.gen(function*() {
         const plan = yield* planRoutes
-        return yield* asCaller(() => Approval.use((a) => a.approve(project, plan, overrides)).pipe(Effect.mapError(docRefused)))
+        return yield* asCaller(() => Approval.use((a) => a.approve(project, plan, overrides, requestOf(request))).pipe(Effect.mapError(docRefused)))
       }),
     )
     if (json) return yield* printJson(done)
-    yield* Console.log(`approved ${project} at PRD v${done.version}`)
+    yield* Console.log(`approved ${Option.isSome(request) ? `request #${request.value} in ${project}` : project} at PRD v${done.version}`)
     for (const t of done.tasks) yield* Console.log(`build ${t.row} #${t.id} → ${t.agent ?? "open"}`)
     if (done.answered.length > 0) yield* Console.log(`answered the approval ask of ${done.answered.map((id) => `#${id}`).join(" ")}`)
   }),

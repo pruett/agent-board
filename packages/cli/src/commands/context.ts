@@ -168,7 +168,7 @@ export const remember = Command.make(
         })
       )
       if (json) return yield* printJson({ scope: scopeName(scope), doc: written.key, version: written.to })
-      return yield* Console.log(`remembered in ${scopeName(scope)}: added to the ${written.key === "prd" ? "PRD" : "rules doc"}'s Log, v${written.to}`)
+      return yield* Console.log(`remembered in ${scopeName(scope)}: added to the ${written.key === "rules" ? "rules doc" : "PRD"}'s Log, v${written.to}`)
     }
     // A note aimed at one role stays a note of its own: a document is the same for every role.
     const scope = yield* asCaller(() =>

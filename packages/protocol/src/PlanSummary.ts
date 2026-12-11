@@ -15,6 +15,7 @@
  * `verify`, `review`) > open for any bot to claim.
  */
 import { docSection, prdGoal, sectionRange } from "./Doc.ts"
+import type { TaskId } from "./Board.ts"
 import type { Role } from "./chain.ts"
 
 /** `[routes]` from the config: `<phase> = "<agent>"`, or `<phase>.<area> = "<agent>"`. */
@@ -58,6 +59,8 @@ export interface SwarmLine {
 /** The plan summary for one project, from its PRD. */
 export interface PlanSummary {
   readonly project: string
+  /** The request whose PRD this is; absent for the project's PRD. */
+  readonly request?: TaskId
   readonly version: number
   readonly goal?: string
   /** The decisions still open, each with its default. */
@@ -270,8 +273,8 @@ export const buildOrder = (rows: ReadonlyArray<TaskRow>): { readonly order: Read
   return { order, problems }
 }
 
-/** The plan summary for a project's PRD at a version. */
-export const planSummary = (project: string, version: number, prd: string, plan: PlanRoutes): PlanSummary => {
+/** The plan summary for a project's PRD (or one request's, with `request`) at a version. */
+export const planSummary = (project: string, version: number, prd: string, plan: PlanRoutes, request?: TaskId): PlanSummary => {
   const { rows, problems: tableProblems } = parseTasks(prd, plan.routes)
   const phases = rowPhases(plan.order)
   const { problems } = buildOrder(rows)
@@ -279,13 +282,18 @@ export const planSummary = (project: string, version: number, prd: string, plan:
   const goal = prdGoal(prd)
   return {
     project,
+    ...(request === undefined ? {} : { request }),
     version,
     ...(goal === undefined ? {} : { goal }),
     decisions,
     phases,
     swarm: rows.map((row) => ({ row, agents: Object.fromEntries(phases.map((p) => [p, agentFor(row, p, plan.routes)])) })),
     problems: [
-      ...(version === 0 ? [`${project} has no PRD yet: the plan saves one with prd update`] : []),
+      ...(version === 0
+        ? [request === undefined
+          ? `${project} has no PRD yet: the plan saves one with prd update`
+          : `request #${request} in ${project} has no PRD yet: the plan saves one with prd update --request ${request}`]
+        : []),
       ...(version > 0 && goal === undefined ? ["the PRD has no Goal"] : []),
       ...(version > 0 ? tableProblems : []),
       ...(version > 0 && rows.length === 0 && tableProblems.length === 0 ? ["the PRD's Tasks has no rows (id | what | files | after | agent)"] : []),
@@ -314,8 +322,9 @@ export const planText = (r: PlanSummary): string => {
       row.after.join(", ") || "-",
     ]),
   )
+  const of = r.request === undefined ? r.project : `${r.project} --request ${r.request}`
   return [
-    `Plan: ${r.project} (PRD v${r.version})`,
+    `Plan: ${r.request === undefined ? r.project : `${r.project}, request #${r.request}`} (PRD v${r.version})`,
     "",
     `Goal: ${r.goal ?? "unknown"}`,
     "",
@@ -328,7 +337,7 @@ export const planText = (r: PlanSummary): string => {
     ...swarm,
     "",
     ...(r.problems.length === 0
-      ? [`Approve: agent-board approve ${r.project}  (change an agent: --agent ${r.swarm[0]?.row.id ?? "T1"}=<agent>)`]
+      ? [`Approve: agent-board approve ${of}  (change an agent: --agent ${r.swarm[0]?.row.id ?? "T1"}=<agent>)`]
       : ["Not ready to approve:", ...r.problems.map((p) => `- ${p}`)]),
   ].join("\n")
 }

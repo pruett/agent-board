@@ -1,6 +1,6 @@
 /**
- * Board documents: a project's PRD (`prd show|update|append`) and the org rules doc (`rules
- * show|update`, rules.ts). Each is stored as a context entry and versioned by its history; every
+ * Board documents: a project's PRD (`prd show|update|append`; `--request <id>` for one request's
+ * own PRD in the project) and the org rules doc (`rules show|update`, rules.ts). Each is stored as a context entry and versioned by its history; every
  * write names the version it read (`--version`, from `show --json`), and a stale one is refused.
  * In remote mode each goes to the gateway's `prd_*`/`rules_*` verb and prints the same.
  */
@@ -15,6 +15,7 @@ import {
   type ProtocolError,
   type Scope,
   type StaleVersion,
+  TaskId,
 } from "@agent-board/protocol"
 import type { DocChanged, DocShown } from "@agent-board/gateway/verbs"
 import { Refused, refused, Usage } from "../errors.ts"
@@ -34,10 +35,14 @@ export const reasonFlag = Flag.String("reason").pipe(
   Flag.withDescription("Why it changes; running tasks are told: \"PRD v3 → v4: <reason>\""),
 )
 
-const docName = (key: DocKey) => (key === "prd" ? "PRD" : "rules doc")
+const docName = (key: DocKey) => (key === "rules" ? "rules doc" : "PRD")
+
+/** The scope's project and request, as a document's JSON names them; nothing for the org. */
+const whereJson = (scope: Scope) =>
+  scope === "org" ? {} : { project: scope.project, ...(scope.request === undefined ? {} : { request: scope.request as string }) }
 
 export const docJson = (scope: Scope, d: DocVersion) => ({
-  ...(scope === "org" ? {} : { project: scope.project }),
+  ...whereJson(scope),
   doc: d.key,
   version: d.version,
   text: d.text,
@@ -46,7 +51,7 @@ export const docJson = (scope: Scope, d: DocVersion) => ({
 })
 
 const writtenJson = (scope: Scope, w: DocWritten) => ({
-  ...(scope === "org" ? {} : { project: scope.project }),
+  ...whereJson(scope),
   doc: w.key,
   from: w.from,
   version: w.to,
@@ -54,12 +59,17 @@ const writtenJson = (scope: Scope, w: DocWritten) => ({
 })
 
 /** A document as shown: `docJson`'s shape, and the gateway's `prd_show`/`rules_show` answer. */
-type Shown = { readonly project?: string; readonly doc: DocKey; readonly version: number; readonly text: string }
+type Shown = { readonly project?: string; readonly request?: string; readonly doc: DocKey; readonly version: number; readonly text: string }
 
 /** A write as `writtenJson` (and the gateway's `prd_update`, `prd_append`, `rules_update`) gives it. */
-type Written = { readonly project?: string; readonly doc: DocKey; readonly from: number; readonly version: number; readonly notified: ReadonlyArray<string> }
+type Written = { readonly project?: string; readonly request?: string; readonly doc: DocKey; readonly from: number; readonly version: number; readonly notified: ReadonlyArray<string> }
 
-const whereOf = (d: { readonly project?: string }) => d.project ?? "the org"
+const whereOf = (d: { readonly project?: string; readonly request?: string }) =>
+  d.project === undefined ? "the org" : d.request === undefined ? d.project : `request #${d.request} in ${d.project}`
+
+/** The update command for a document, as a hint names it. */
+const updateCommand = (d: Shown) =>
+  d.doc === "rules" ? "rules update" : d.request === undefined ? "prd update" : `prd update --request ${d.request}`
 
 const writtenLine = (w: Written) =>
   `${docName(w.doc)} of ${whereOf(w)} v${w.from} → v${w.version}` +
@@ -69,7 +79,7 @@ const writtenLine = (w: Written) =>
 const printShown = (d: Shown & { readonly at: string | null; readonly by: string | null }, asJson: boolean) =>
   Effect.gen(function*() {
     if (asJson) return yield* printJson(d)
-    if (d.version === 0) return yield* Console.error(`no ${docName(d.doc)} for ${whereOf(d)} yet (v0): write one with ${d.doc} update --version 0`)
+    if (d.version === 0) return yield* Console.error(`no ${docName(d.doc)} for ${whereOf(d)} yet (v0): write one with ${updateCommand(d)} --version 0`)
     yield* Console.error(`${docName(d.doc)} of ${whereOf(d)}, v${d.version}`)
     yield* Console.log(d.text.trimEnd())
   })
@@ -122,12 +132,13 @@ export const updateDoc = (
     yield* printWritten(w, input.json)
   })
 
-/** The PRD's project: `--project`, else the session's; the org has no PRD. */
-const prdScope = (project: Option.Option<string>) =>
+/** The PRD's project: `--project`, else the session's; the org has no PRD. With `--request`, that request's PRD in it. */
+const prdScope = (project: Option.Option<string>, request: Option.Option<string>) =>
   Caller.use((caller) =>
     Option.match(Option.orElse(project, () => caller.project), {
       onNone: () => Effect.fail(new Usage({ message: "a PRD belongs to a project: name it with --project" })),
-      onSome: (p) => Effect.succeed<Scope>({ project: p }),
+      onSome: (p) =>
+        Effect.succeed<Scope>(Option.isSome(request) ? { project: p, request: TaskId.make(request.value) } : { project: p }),
     })
   )
 
@@ -136,34 +147,46 @@ const projectFlag = Flag.String("project").pipe(
   Flag.optional,
 )
 
-/** `--project` as a gateway verb's input: the token's project when absent; naming another is refused there. */
-const projectIn = (project: Option.Option<string>) => (Option.isSome(project) ? { project: project.value } : {})
+export const requestFlag = Flag.String("request").pipe(
+  Flag.withDescription("A request's task id: its own PRD in the project, not the project's PRD"),
+  Flag.optional,
+)
+
+/**
+ * `--project` and `--request` as a gateway verb's input: the token's project when absent (naming
+ * another is refused there); the project's PRD when no request.
+ */
+const projectIn = (project: Option.Option<string>, request: Option.Option<string> = Option.none()) => ({
+  ...(Option.isSome(project) ? { project: project.value } : {}),
+  ...(Option.isSome(request) ? { request: TaskId.make(request.value) } : {}),
+})
 
 export const prdShow = Command.make(
   "show",
-  { project: projectFlag, json },
-  Effect.fn(function*({ project, json }) {
-    yield* showDoc(prdScope(project), json, (r) => callGateway(r, "prd_show", projectIn(project)))
+  { project: projectFlag, request: requestFlag, json },
+  Effect.fn(function*({ project, request, json }) {
+    yield* showDoc(prdScope(project, request), json, (r) => callGateway(r, "prd_show", projectIn(project, request)))
   }),
-).pipe(Command.withDescription("A project's PRD: its text, and its version (on stderr; in --json)"))
+).pipe(Command.withDescription("A project's PRD (or one request's, with --request): its text, and its version (on stderr; in --json)"))
 
 export const prdUpdate = Command.make(
   "update",
   {
     project: projectFlag,
+    request: requestFlag,
     reason: reasonFlag,
     file: Flag.String("file").pipe(Flag.withDescription("The file whose text becomes the PRD")),
     version: versionFlag,
     json,
   },
-  Effect.fn(function*({ project, reason, file, version, json }) {
+  Effect.fn(function*({ project, request, reason, file, version, json }) {
     yield* updateDoc(
-      prdScope(project),
+      prdScope(project, request),
       { file, version, reason, json },
-      (r, text, why) => callGateway(r, "prd_update", { ...projectIn(project), text, version, reason: why }),
+      (r, text, why) => callGateway(r, "prd_update", { ...projectIn(project, request), text, version, reason: why }),
     )
   }),
-).pipe(Command.withDescription("Replace a project's PRD with a file's text; running tasks in the project are told"))
+).pipe(Command.withDescription("Replace a project's PRD (or one request's, with --request) with a file's text; running tasks in the project are told"))
 
 export const prdAppend = Command.make(
   "append",
@@ -171,17 +194,18 @@ export const prdAppend = Command.make(
     section: Argument.String("section").pipe(Argument.withDescription("The section to add to (Log, Decisions, …); made if missing")),
     text: textArg("text", "The text to add"),
     project: projectFlag,
+    request: requestFlag,
     version: versionFlag,
     file,
     json,
   },
-  Effect.fn(function*({ section, text, project, version, file, json }) {
+  Effect.fn(function*({ section, text, project, request, version, file, json }) {
     const body = yield* resolveText("text", text, file)
     const w = yield* remoteOr(
-      (r) => callGateway(r, "prd_append", { ...projectIn(project), section, text: body, version }),
+      (r) => callGateway(r, "prd_append", { ...projectIn(project, request), section, text: body, version }),
       asCaller(() =>
         Effect.gen(function*() {
-          const s = yield* prdScope(project)
+          const s = yield* prdScope(project, request)
           const w = yield* Entries.use((e) => e.docAppend(s, section, body, version)).pipe(Effect.mapError(docRefused))
           return writtenJson(s, w)
         })

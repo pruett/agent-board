@@ -488,6 +488,8 @@ const SectionIn = Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9 _-]{
 export const DocShown = Schema.Struct({
   /** The PRD's project; absent for the rules doc. */
   project: Schema.optionalKey(Schema.String),
+  /** The request whose own PRD it is; absent for the project's PRD and the rules doc. */
+  request: Schema.optionalKey(Schema.String),
   doc: DocKey,
   version: Schema.Number,
   text: Schema.String,
@@ -499,13 +501,20 @@ export const DocShown = Schema.Struct({
 export const DocChanged = Schema.Struct({
   /** The PRD's project; absent for the rules doc. */
   project: Schema.optionalKey(Schema.String),
+  /** The request whose own PRD it is; absent for the project's PRD and the rules doc. */
+  request: Schema.optionalKey(Schema.String),
   doc: DocKey,
   from: Schema.Number,
   version: Schema.Number,
   notified: Schema.Array(Schema.String),
 })
 
-const projectOf = (scope: ScopeType) => (scope === "org" ? {} : { project: scope.project })
+const projectOf = (scope: ScopeType) =>
+  scope === "org" ? {} : { project: scope.project, ...(scope.request === undefined ? {} : { request: scope.request as string }) }
+
+/** A project's PRD scope, or one request's in it. */
+const prdScope = (project: string, request: TaskId | undefined): ScopeType =>
+  request === undefined ? { project } : { project, request }
 
 const shown = (scope: ScopeType) => (d: DocVersion): typeof DocShown.Type => ({
   ...projectOf(scope),
@@ -538,48 +547,48 @@ const docRead = (scope: ScopeType) => asBot(Entries.use((e) => e.doc(scope))).pi
 const prd_show = verb({
   name: "prd_show",
   description:
-    "A project's PRD: its text and version (0 when there is none yet). A bot reads its own project's (project may be left out): the PRD is the project's only memory, so read it before working and pass its version to prd_update or prd_append. An owner token names any project, to review the whole PRD (Acceptance, Scope, Verify plan, Design) before plan_approve.",
-  payload: Schema.Struct({ project: Schema.optionalKey(ProjectIn) }),
+    "A project's PRD: its text and version (0 when there is none yet). A bot reads its own project's (project may be left out): the PRD is the project's only memory, so read it before working and pass its version to prd_update or prd_append. An owner token names any project, to review the whole PRD (Acceptance, Scope, Verify plan, Design) before plan_approve. request: a request's task id, for that request's own PRD in the project instead of the project's.",
+  payload: Schema.Struct({ project: Schema.optionalKey(ProjectIn), request: Schema.optionalKey(TaskIdIn) }),
   success: DocShown,
   posting: false,
   who: "any",
-  handler: ({ project }) =>
+  handler: ({ project, request }) =>
     Effect.gen(function*() {
       const { bot } = yield* Session
       if (bot.caller.role === "owner") {
         if (project === undefined) return yield* refuse("NotAllowed", "prd_show: an owner token names the project (plan_list lists the ones waiting on you)")
-        return yield* docRead({ project })
+        return yield* docRead(prdScope(project, request))
       }
       const p = yield* projectFor(project, "prd_show")
-      return yield* docRead({ project: p })
+      return yield* docRead(prdScope(p, request))
     }),
 })
 
 const prd_update = verb({
   name: "prd_update",
   description:
-    "Replace this token's project's PRD with text, on the version you read with prd_show; if someone wrote since, it is refused (Conflict, stale_version): read it again and retry. Running tasks in the project are told \"PRD v3 → v4: <reason>\".",
-  payload: Schema.Struct({ project: Schema.optionalKey(ProjectIn), text: Text, version: VersionIn, reason: Reason }),
+    "Replace this token's project's PRD with text, on the version you read with prd_show; if someone wrote since, it is refused (Conflict, stale_version): read it again and retry. Running tasks in the project are told \"PRD v3 → v4: <reason>\". request: a request's task id, to write that request's own PRD instead of the project's.",
+  payload: Schema.Struct({ project: Schema.optionalKey(ProjectIn), request: Schema.optionalKey(TaskIdIn), text: Text, version: VersionIn, reason: Reason }),
   success: DocChanged,
   posting: true,
-  handler: ({ project, text, version, reason }) =>
+  handler: ({ project, request, text, version, reason }) =>
     Effect.gen(function*() {
-      const p = yield* projectFor(project, "prd_update")
-      return changed({ project: p })(yield* asBot(staleIsConflict(Entries.use((e) => e.docUpdate({ project: p }, text, version, reason)))))
+      const scope = prdScope(yield* projectFor(project, "prd_update"), request)
+      return changed(scope)(yield* asBot(staleIsConflict(Entries.use((e) => e.docUpdate(scope, text, version, reason)))))
     }),
 })
 
 const prd_append = verb({
   name: "prd_append",
   description:
-    "Add text at the end of one section of this token's project's PRD (Log, Decisions, Research notes, …; made if missing), on the version you read with prd_show; a stale version is refused as for prd_update.",
-  payload: Schema.Struct({ project: Schema.optionalKey(ProjectIn), section: SectionIn, text: Text, version: VersionIn }),
+    "Add text at the end of one section of this token's project's PRD (Log, Decisions, Research notes, …; made if missing), on the version you read with prd_show; a stale version is refused as for prd_update. request: as for prd_update.",
+  payload: Schema.Struct({ project: Schema.optionalKey(ProjectIn), request: Schema.optionalKey(TaskIdIn), section: SectionIn, text: Text, version: VersionIn }),
   success: DocChanged,
   posting: true,
-  handler: ({ project, section, text, version }) =>
+  handler: ({ project, request, section, text, version }) =>
     Effect.gen(function*() {
-      const p = yield* projectFor(project, "prd_append")
-      return changed({ project: p })(yield* asBot(staleIsConflict(Entries.use((e) => e.docAppend({ project: p }, section, text, version)))))
+      const scope = prdScope(yield* projectFor(project, "prd_append"), request)
+      return changed(scope)(yield* asBot(staleIsConflict(Entries.use((e) => e.docAppend(scope, section, text, version)))))
     }),
 })
 
@@ -631,6 +640,8 @@ const request = verb({
 /** A plan summary as `plan_show` gives it (and `plan show --json` prints): the text, then each part. */
 export const PlanShown = Schema.Struct({
   project: Schema.String,
+  /** The request whose own PRD the plan is; absent for the project's PRD. */
+  request: Schema.optionalKey(Schema.String),
   version: Schema.Number,
   goal: Schema.NullOr(Schema.String),
   decisions: Schema.Array(Schema.Struct({ text: Schema.String, default: Schema.optionalKey(Schema.String), blocking: Schema.Boolean })),
@@ -651,6 +662,7 @@ export const PlanShown = Schema.Struct({
 /** A plan summary in `PlanShown`'s shape. */
 export const planShown = (r: PlanSummary): typeof PlanShown.Type => ({
   project: r.project,
+  ...(r.request === undefined ? {} : { request: r.request as string }),
   version: r.version,
   goal: r.goal ?? null,
   decisions: r.decisions.map((d) => ({ text: d.text, ...(d.default === undefined ? {} : { default: d.default }), blocking: d.blocking })),
@@ -670,6 +682,8 @@ export const planShown = (r: PlanSummary): typeof PlanShown.Type => ({
 /** What `plan_approve` did, as `plan approve --json` prints it. */
 export const ApprovedShown = Schema.Struct({
   project: Schema.String,
+  /** The request whose own PRD was approved; absent for the project's PRD. */
+  request: Schema.optionalKey(Schema.String),
   version: Schema.Number,
   tasks: Schema.Array(Schema.Struct({ row: Schema.String, id: Schema.String, agent: Schema.NullOr(Schema.String) })),
   answered: Schema.Array(Schema.String),
@@ -692,15 +706,15 @@ const OverrideIn = Schema.String.check(
 const plan_show = verb({
   name: "plan_show",
   description:
-    "The owner's: a project's plan summary, made by the board from its PRD: the goal, open decisions with defaults, and who builds, verifies and reviews each task. Read it before plan_approve; prd_show has the whole PRD. Only an owner token may.",
-  payload: Schema.Struct({ project: ProjectIn }),
+    "The owner's: a project's plan summary, made by the board from its PRD: the goal, open decisions with defaults, and who builds, verifies and reviews each task. Read it before plan_approve; prd_show has the whole PRD. request: a request's task id, for that request's own plan in the project. Only an owner token may.",
+  payload: Schema.Struct({ project: ProjectIn, request: Schema.optionalKey(TaskIdIn) }),
   success: PlanShown,
   posting: false,
   who: "owner",
-  handler: ({ project }) =>
+  handler: ({ project, request }) =>
     Effect.gen(function*() {
       const plan = yield* planned
-      return planShown(yield* asBot(ApprovalService.use((a) => a.summary(project, plan))))
+      return planShown(yield* asBot(ApprovalService.use((a) => a.summary(project, plan, request))))
     }),
 })
 
@@ -724,24 +738,26 @@ const plan_list = verb({
 const plan_approve = verb({
   name: "plan_approve",
   description:
-    "The owner's: approve a project's plan, as `agent-board plan approve` does. The board labels it approved and starts one build task per row of its Tasks (each then verified and reviewed). agents: change a row's agent first, as <row>=<agent> (T2=grok-cloud), which writes a new PRD version. Only an owner token may; refused when the PRD has problems (see plan_show) or is approved already.",
+    "The owner's: approve a project's plan, as `agent-board plan approve` does. The board labels it approved and starts one build task per row of its Tasks (each then verified and reviewed). agents: change a row's agent first, as <row>=<agent> (T2=grok-cloud), which writes a new PRD version. request: a request's task id, to approve that request's own PRD (approved once per request, whatever else in the project is approved). Only an owner token may; refused when the PRD has problems (see plan_show) or is approved already.",
   payload: Schema.Struct({
     project: ProjectIn,
+    request: Schema.optionalKey(TaskIdIn),
     agents: Schema.optionalKey(Schema.Array(OverrideIn).check(Schema.isMaxLength(50, { message: "at most 50 overrides" }))),
   }),
   success: ApprovedShown,
   posting: true,
   who: "owner",
-  handler: ({ project, agents }) =>
+  handler: ({ project, request, agents }) =>
     Effect.gen(function*() {
       const plan = yield* planned
       const overrides = (agents ?? []).map((a) => {
         const [row, agent] = a.split("=") as [string, string]
         return { row, agent }
       })
-      const done = yield* asBot(staleIsConflict(ApprovalService.use((a) => a.approve(project, plan, overrides))))
+      const done = yield* asBot(staleIsConflict(ApprovalService.use((a) => a.approve(project, plan, overrides, request))))
       return {
         project: done.project,
+        ...(done.request === undefined ? {} : { request: done.request as string }),
         version: done.version,
         tasks: done.tasks.map((t) => ({ row: t.row, id: t.id, agent: t.agent ?? null })),
         answered: [...done.answered],

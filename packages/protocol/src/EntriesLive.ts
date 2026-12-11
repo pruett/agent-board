@@ -5,7 +5,7 @@
  */
 import { Effect, Layer, Option, Result, Schema } from "effect"
 import { Board, type Message, type TaskId, type ThreadSummary } from "./Board.ts"
-import { appendToSection, type DocKey, DocKey as DocKeySchema, docKeyOf, docNotice } from "./Doc.ts"
+import { appendToSection, type DocKey, DocKey as DocKeySchema, docKeyOf, docNotice, docShowCommand } from "./Doc.ts"
 import { Caller } from "./Caller.ts"
 import { contextRefusal, orgContextChannel, ownerOnlyRefusal, projectChannel, projectContextChannel, refusal, workChannel, type Role, Role as RoleSchema } from "./chain.ts"
 import {
@@ -242,8 +242,8 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
         doc: key,
         read,
         current,
-        reason: `the ${key === "prd" ? "PRD" : "rules doc"} is at v${current}, not v${read} as read: someone wrote since; ` +
-          `re-read it (${key} show) and retry on the new version`,
+        reason: `the ${key === "rules" ? "rules doc" : "PRD"} is at v${current}, not v${read} as read: someone wrote since; ` +
+          `re-read it (${docShowCommand(key)}) and retry on the new version`,
       })
 
     /** Tell each running task in the scope's project (every project, for the org) that the document changed. */

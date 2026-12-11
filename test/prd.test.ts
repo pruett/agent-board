@@ -185,6 +185,31 @@ describe("documents: on the board", () => {
     expect(docSection((await entries("owner", (e) => e.doc("org"))).text, "Log")).toBe("- owner: Never test against the production bucket.")
   })
 
+  test("each request in a project has its own PRD: writing B's leaves A's and the project's unchanged (A1)", async () => {
+    const a = await tb.request(`request A in ${P}`)
+    const b = await tb.request(`request B in ${P}`)
+    const prdA: Scope = { project: P, request: a.id }
+    const prdB: Scope = { project: P, request: b.id }
+    const project = await entries("lead", (e) => e.doc(prd))
+    expect(await entries("lead", (e) => e.doc(prdA))).toMatchObject({ key: `prd:${a.id}`, version: 0, text: "" })
+    await entries("lead", (e) => e.docUpdate(prdA, PRD, 0, "A's plan"))
+    const before = await entries("lead", (e) => e.doc(prdA))
+
+    const textB = PRD.replace("nightly export", "weekly import")
+    expect(await entries("lead", (e) => e.docUpdate(prdB, textB, 0, "B's plan"))).toMatchObject({ key: `prd:${b.id}`, from: 0, to: 1 })
+    await entries("implementer", (e) => e.docLog(prdB, "B only"))
+    const after = await entries("lead", (e) => e.doc(prdA))
+    expect(after).toMatchObject({ key: `prd:${a.id}`, version: before.version, text: PRD })
+    expect(await entries("lead", (e) => e.doc(prdB))).toMatchObject({ version: 2 })
+    expect(await entries("lead", (e) => e.doc(prd))).toMatchObject({ version: project.version, text: project.text })
+    expect(await entries("lead", (e) => e.history(prdB, `prd:${b.id}`))).toHaveLength(2)
+
+    // A stale write names the request's own show command.
+    const stale = await as("lead", Entries.use((e) => Effect.exit(e.docUpdate(prdB, "late", 0, "late"))))
+    expect(Option.getOrThrow(Exit.findErrorOption(stale))).toMatchObject({ _tag: "StaleVersion", doc: `prd:${b.id}` })
+    expect(JSON.stringify(stale)).toContain(`re-read it (prd show --request ${b.id})`)
+  })
+
   test("Jev's open projects: each with its PRD's goal and ticket; a project without a PRD by name", async () => {
     await entries("owner", (e) => e.makeProject(P))
     await entries("owner", (e) => e.makeProject("no-prd"))
@@ -223,6 +248,28 @@ describe("documents: the CLI", () => {
     expect(appended).toMatchObject({ doc: "prd", from: 1, version: 2 })
     const history = JSON.parse(await w.ok(["context", "history", "prd", "--project", "demo", "--json"]))
     expect(history).toHaveLength(2)
+  })
+
+  test("prd show|update --request: one request's PRD, apart from the project's and another request's (A1)", async () => {
+    const a = await w.request("request A")
+    const b = await w.request("request B")
+    const file = join(w.dir, "prd-a.md")
+    writeFileSync(file, PRD)
+    expect(await w.ok(["prd", "update", "--project", "demo", "--request", a, "--reason", "A's plan", "--file", file, "--version", "0"]))
+      .toContain(`PRD of request #${a} in demo v0 → v1`)
+    const showA = () => w.ok(["prd", "show", "--project", "demo", "--request", a])
+    const before = await showA()
+    const project = await w.ok(["prd", "show", "--project", "demo"])
+
+    const fileB = join(w.dir, "prd-b.md")
+    writeFileSync(fileB, PRD.replace("nightly export", "weekly import"))
+    await w.ok(["prd", "update", "--project", "demo", "--request", b, "--reason", "B's plan", "--file", fileB, "--version", "0"])
+    expect(await showA()).toBe(before)
+    expect(before).toContain("nightly export")
+    expect(await w.ok(["prd", "show", "--project", "demo", "--request", b])).toContain("weekly import")
+    expect(await w.ok(["prd", "show", "--project", "demo"])).toBe(project)
+    expect(JSON.parse(await w.ok(["prd", "show", "--project", "demo", "--request", b, "--json"])))
+      .toMatchObject({ project: "demo", request: b, doc: `prd:${b}`, version: 1 })
   })
 
   test("remember in a project goes to its PRD's Log; in the org to the rules doc's; --role keeps a note", async () => {

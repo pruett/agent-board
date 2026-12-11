@@ -632,3 +632,70 @@ describe("the gate: the CLI", () => {
     expect(bad.code).toBe(2)
   })
 })
+
+describe("the gate per request: each request's PRD approved on its own (A2)", () => {
+  const P = "multi"
+  const prd = (goal: string) => `## Goal *\n\n${goal}\n\n## Decisions *\n\n- none\n\n## Tasks *\n\n| id | what | files | after | agent |\n|----|------|-------|-------|-------|\n| T1 | ${goal} | backend/a.ts | - | |\n\n## Log\n`
+  let tb: TestBoard
+  beforeAll(async () => { tb = await startBoard([P]) })
+  afterAll(() => tb.close())
+
+  const layer = (role: Role, opts: { task?: TaskId; project?: string } = {}) => ApprovalLive.pipe(Layer.provideMerge(tb.as(role, opts)))
+  const as = <A, E>(role: Role, effect: Effect.Effect<A, E, any>, opts: { task?: TaskId; project?: string } = {}) =>
+    Effect.runPromise(effect.pipe(Effect.provide(layer(role, opts))) as Effect.Effect<A, E>)
+  const exit = <A, E>(role: Role, effect: Effect.Effect<A, E, any>) =>
+    Effect.runPromise(Effect.exit(effect.pipe(Effect.provide(layer(role)))) as Effect.Effect<Exit.Exit<A, E>>)
+  const rootLabels = (id: TaskId) => as("owner", Board.use((b) => b.thread(id))).then((t) => t.root.labels)
+
+  /** A request in P, triaged, its PRD saved under its own key, asking the owner for approval. */
+  const planned = async (goal: string) => {
+    const request = await tb.request(goal)
+    const orch = Option.getOrThrow(await as("orchestrator", Claims.use((c) => c.next(["orchestrator"]))))
+    const planTask = orch.task.id
+    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: goal, projects: [P] })), { task: planTask })
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P, request: request.id }, prd(goal), 0, "draft")))
+    await as("orchestrator", Talk.use((t) => t.ask(`Approve ${goal}?`, { approval: true })), { task: planTask })
+    return { request: request.id, planTask }
+  }
+
+  test("approving request B after request A starts B's build tasks; A's stay, and neither touches the project's approval", async () => {
+    await as("owner", Entries.use((e) => e.makeProject(P)))
+    const a = await planned("Export A")
+    const b = await planned("Export B")
+
+    const doneA = await as("owner", Approval.use((x) => x.approve(P, plan, [], a.request)))
+    expect(doneA).toMatchObject({ project: P, request: a.request, version: 1, answered: [a.planTask] })
+    expect((await rootLabels(a.request))["ab.approved"]).toBe("1")
+    // B's ask still waits: approving A answered only A's thread.
+    expect((await as("owner", Approval.use((x) => x.pending()))).map((p) => p.ask)).toEqual([b.planTask])
+
+    const doneB = await as("owner", Approval.use((x) => x.approve(P, plan, [], b.request)))
+    expect(doneB).toMatchObject({ project: P, request: b.request, version: 1, answered: [b.planTask] })
+    expect(doneB.tasks).toHaveLength(1)
+    const tB = await as("owner", Board.use((t) => t.task(doneB.tasks[0]!.id)))
+    expect(tB.text).toContain("Export B")
+    expect(tB.labels).toMatchObject({ "ab.phase": "build", "ab.row": "T1", "ab.request": b.request, "ab.project": P })
+    // A's build task is still open: B's approve withdrew nothing of A's.
+    const tA = await as("owner", Board.use((t) => t.task(doneA.tasks[0]!.id)))
+    expect(tA.state).toBe("ready")
+    expect(tA.labels["ab.request"]).toBe(a.request)
+
+    // Each request is approved once; the project's own PRD is untouched and unapproved.
+    expect(JSON.stringify(await exit("owner", Approval.use((x) => x.approve(P, plan, [], b.request)))))
+      .toContain(`request #${b.request} in ${P} is approved already`)
+    const org = await as("owner", Entries.use((e) => e.show("org")))
+    const noteId = org.flatMap((e) => (e.kind === "note" && e.text.startsWith(`Project ${P} exists`) ? [e.id as TaskId] : []))[0]!
+    expect((await rootLabels(noteId))["ab.approved"]).toBeUndefined()
+    expect(await as("owner", Entries.use((e) => e.doc({ project: P })))).toMatchObject({ version: 0 })
+  })
+
+  test("plan show for a request reads its own PRD and names --request in the approve line", async () => {
+    const request = await tb.request("Export C")
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P, request: request.id }, prd("Export C"), 0, "draft")))
+    const summary = await as("owner", Approval.use((x) => x.summary(P, plan, request.id)))
+    expect(summary).toMatchObject({ project: P, request: request.id, version: 1, goal: "Export C" })
+    const text = planText(summary)
+    expect(text).toContain(`Plan: ${P}, request #${request.id} (PRD v1)`)
+    expect(text).toContain(`Approve: agent-board approve ${P} --request ${request.id}`)
+  })
+})

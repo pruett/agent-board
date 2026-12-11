@@ -5,12 +5,18 @@
  */
 import { Context, type DateTime, type Effect, type Option, Schema } from "effect"
 import { Role } from "./chain.ts"
-import type { TaskId } from "./Board.ts"
+import { TaskId } from "./Board.ts"
 import { DocKey } from "./Doc.ts"
 import type { BoardError, ProtocolError, StaleVersion, UnknownSetting } from "./errors.ts"
 
-/** Where an entry lives: the org, or one project. */
-export const Scope = Schema.Union([Schema.Literal("org"), Schema.Struct({ project: Schema.String })])
+/**
+ * Where an entry lives: the org, or one project. A project scope naming a request (its task id)
+ * reads and writes that request's PRD instead of the project's; everything else is the project's.
+ */
+export const Scope = Schema.Union([
+  Schema.Literal("org"),
+  Schema.Struct({ project: Schema.String, request: Schema.optionalKey(TaskId) }),
+])
 export type Scope = typeof Scope.Type
 
 /** The settings we know: the repo, a working directory per machine, and a model per role. None is required. */
@@ -39,7 +45,8 @@ export const RoleDescription = Schema.Struct({ kind: Schema.Literal("role"), rol
 export type RoleDescription = typeof RoleDescription.Type
 
 /**
- * A board document: a project's PRD (key `prd`) or the org rules doc (key `rules`). Each write is
+ * A board document: a project's PRD (key `prd`), one request's (`prd:<request id>`) or the org
+ * rules doc (key `rules`). Each write is
  * a new version in the entry's history; its version number counts them.
  */
 export const Doc = Schema.Struct({ kind: Schema.Literal("doc"), key: DocKey, text: Schema.String })

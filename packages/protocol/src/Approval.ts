@@ -4,6 +4,10 @@
  * board makes from the PRD (`plan show`) and approves it (`approve`), optionally changing a row's
  * agent. Approving labels the project approved and starts one build task per Tasks row; nothing
  * builds before. Only the owner approves, whatever `strict` says.
+ *
+ * Every call may name a request (its task id in main): then the plan is that request's PRD
+ * (`prd:<request>`) and approving labels the request's root approved instead of the project's note,
+ * so each request in a project is approved once, on its own (docs/adr/0001-per-request-prd.md).
  */
 import { Context, Effect, Option } from "effect"
 import type { MessageId, TaskId } from "./Board.ts"
@@ -21,6 +25,8 @@ export interface AgentOverride {
 /** What approving did. */
 export interface Approved {
   readonly project: string
+  /** The request whose PRD was approved; absent for the project's PRD. */
+  readonly request?: TaskId
   /** The PRD version approved: a new one when an override changed the Tasks. */
   readonly version: number
   /** The build task made for each row, in the order made. */
@@ -37,15 +43,20 @@ export interface PendingApproval {
 }
 
 export class Approval extends Context.Service<Approval, {
-  /** The plan summary for a project, made from its current PRD. Open to every role (it only reads). */
-  summary(project: string, plan: PlanRoutes): Effect.Effect<PlanSummary, ProtocolError>
+  /** The plan summary for a project (or one request in it), made from its current PRD. Open to every role (it only reads). */
+  summary(project: string, plan: PlanRoutes, request?: TaskId): Effect.Effect<PlanSummary, ProtocolError>
   /**
-   * Owner only: approve the project's PRD. Each override edits that row's agent in the PRD first (a
-   * new version); then the project is labelled approved, one build task is made per Tasks row (after
-   * the rows its `after` names), and the approval ask is answered. Refused when the PRD has problems
-   * (see `planSummary`) or the project is approved already.
+   * Owner only: approve the project's PRD, or with `request` that request's. Each override edits that
+   * row's agent in the PRD first (a new version); then the project (the request) is labelled approved,
+   * one build task is made per Tasks row (after the rows its `after` names), and the approval ask is
+   * answered. Refused when the PRD has problems (see `planSummary`) or it is approved already.
    */
-  approve(project: string, plan: PlanRoutes, overrides?: ReadonlyArray<AgentOverride>): Effect.Effect<Approved, ProtocolError | StaleVersion>
+  approve(
+    project: string,
+    plan: PlanRoutes,
+    overrides?: ReadonlyArray<AgentOverride>,
+    request?: TaskId,
+  ): Effect.Effect<Approved, ProtocolError | StaleVersion>
   /** Owner only: the projects waiting on the owner's approval, oldest thread first; none for anyone else. */
   pending(): Effect.Effect<ReadonlyArray<PendingApproval>, ProtocolError>
   /**
