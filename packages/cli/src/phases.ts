@@ -10,8 +10,10 @@
  *     pipeline.toml              merged key by key (so `order` is replaced whole)
  *     intents.toml               merged key by key, per intent
  *
- * A folder under `phases/` that ships with nothing is a new phase; it needs its own phase.toml and
- * prompt.md. Read with the agents config for every session, so an edit applies to the next one.
+ * A folder under `phases/` that ships with nothing is a new phase when it has a phase.toml (it needs a
+ * prompt.md too); one without is skipped with a warning. A phase whose files do not load is kept in
+ * `broken` with the reason: only a session or command that uses it fails. A phase.toml never names
+ * an agent. Read with the agents config for every session, so an edit applies to the next one.
  */
 import { Effect, FileSystem, Path, Result, Schema } from "effect"
 import { builtInIntents, IntentsFile } from "@agent-board/protocol"
@@ -104,7 +106,11 @@ const loadPhase = (name: string, dir: string) =>
     const path = yield* Path.Path
     const shipped = shippedPhases[name]
     const tomlPath = path.join(dir, "phase.toml")
-    const decoded = Schema.decodeUnknownResult(PhaseFile)(mergeLayers(shipped?.toml ?? {}, yield* readToml(tomlPath)))
+    const own = yield* readToml(tomlPath)
+    if ("agent" in own) {
+      return yield* failed(`phase ${name}: ${tomlPath} has an agent key; a phase never names its agent ([routes] in config.toml picks it)`)
+    }
+    const decoded = Schema.decodeUnknownResult(PhaseFile)(mergeLayers(shipped?.toml ?? {}, own))
     if (Result.isFailure(decoded)) return yield* failed(`phase ${name}: ${tomlPath}: ${oneLine(decoded.failure)}`)
     if (decoded.success.name !== name) {
       return yield* failed(`phase ${name}: ${tomlPath} names it ${decoded.success.name}; name and folder must match`)
@@ -127,19 +133,33 @@ export const loadPhases = (dir: string): Effect.Effect<PhaseSet, AgentsError, Fi
   Effect.gen(function*() {
     const path = yield* Path.Path
     const phasesDir = path.join(dir, "phases")
-    const names = [...new Set([...Object.keys(shippedPhases), ...(yield* machinePhaseNames(phasesDir))])]
+    const fs = yield* FileSystem.FileSystem
+    const names = [...Object.keys(shippedPhases)]
+    for (const name of yield* machinePhaseNames(phasesDir)) {
+      if (names.includes(name)) continue
+      // A folder that ships with nothing is a phase only when it has a phase.toml; anything else
+      // there (drafts, notes) is skipped, never a reason to fail.
+      if (yield* fs.exists(path.join(phasesDir, name, "phase.toml")).pipe(Effect.orElseSucceed(() => false))) names.push(name)
+      else yield* Effect.logWarning(`skipped ${path.join(phasesDir, name)}: no phase.toml, and no phase ships by that name`)
+    }
+    // A phase that does not load is kept with its reason; only a session or command using it fails.
     const phases: Record<string, Phase> = {}
-    for (const name of names) phases[name] = yield* loadPhase(name, path.join(phasesDir, name))
+    const broken: Record<string, string> = {}
+    for (const name of names) {
+      const loaded = yield* Effect.result(loadPhase(name, path.join(phasesDir, name)))
+      if (Result.isSuccess(loaded)) phases[name] = loaded.success
+      else broken[name] = loaded.failure.reason
+    }
 
     const pipelinePath = path.join(dir, "pipeline.toml")
     const pipeline = Schema.decodeUnknownResult(PipelineFile)(mergeLayers(shippedPipeline, yield* readToml(pipelinePath)))
     if (Result.isFailure(pipeline)) return yield* failed(`${pipelinePath}: ${oneLine(pipeline.failure)}`)
-    const unknown = pipeline.success.order.filter((name) => phases[name] === undefined)
+    const unknown = pipeline.success.order.filter((name) => phases[name] === undefined && broken[name] === undefined)
     if (unknown.length > 0) return yield* failed(`${pipelinePath}: order names no such phase: ${unknown.join(", ")}`)
 
     const intentsPath = path.join(dir, "intents.toml")
     const intents = Schema.decodeUnknownResult(IntentsFile)(mergeLayers(builtInIntents, yield* readToml(intentsPath)))
     if (Result.isFailure(intents)) return yield* failed(`${intentsPath}: ${oneLine(intents.failure)}`)
 
-    return { order: pipeline.success.order, phases, intents: intents.success }
+    return { order: pipeline.success.order, phases, broken, intents: intents.success }
   })

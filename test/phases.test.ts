@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { DateTime, Effect, type FileSystem, Option, type Path, Result } from "effect"
+import { DateTime, Effect, type FileSystem, Layer, Option, type Path, Result } from "effect"
 import {
   builtInIntents,
   intentKinds,
@@ -19,7 +19,8 @@ import {
   Thread,
   ThreadMessage,
 } from "@agent-board/protocol"
-import { type AgentsFile, buildPhasePrompt, type PhaseSet, routesText } from "@agent-board/runner"
+import { agentPhasePrompt, type AgentsFile, buildPhasePrompt, type PhaseSet, routesText } from "@agent-board/runner"
+import { captureLogs } from "./support/runner/fakes.ts"
 import { loadAgents } from "../packages/cli/src/agentsConfig.ts"
 import { loadPhases } from "../packages/cli/src/phases.ts"
 import { platformLayer } from "../packages/cli/src/settings.ts"
@@ -106,20 +107,73 @@ describe("phases", () => {
       expect(set.intents.work).toEqual(builtInIntents.work)
     })
 
-    test("a bad file is refused, naming it", async () => {
+    test("a bad phase is kept as broken, naming its file; only that phase's prompt fails", async () => {
       const dir = tempDir("ab-phases-bad")
       mkdirSync(join(dir, "phases", "build"), { recursive: true })
       writeFileSync(join(dir, "phases", "build", "phase.toml"), 'time_box = "soon"\n')
-      expect((await run(Effect.flip(loadPhases(dir)))).reason).toContain("time_box")
+      mkdirSync(join(dir, "phases", "watch"), { recursive: true })
+      writeFileSync(join(dir, "phases", "watch", "phase.toml"), 'name = "watch"\ntakes = "a"\noutput = "b"\ntime_box = "1m"\n')
+      const set = await run(loadPhases(dir))
+      expect(set.broken?.build).toContain(join(dir, "phases", "build", "phase.toml"))
+      expect(set.broken?.build).toContain("time_box")
+      expect(set.broken?.watch).toContain("no prompt.md")
+      expect(set.phases.intake).toBeDefined()
+      const failed = buildPhasePrompt({ phases: set, phase: "build", file: {} })
+      expect(Result.isFailure(failed) && failed.failure.reason).toContain("time_box")
+      expect(Result.isSuccess(buildPhasePrompt({ phases: set, phase: "intake", file: {} }))).toBe(true)
 
       const dir2 = tempDir("ab-phases-order")
       writeFileSync(join(dir2, "pipeline.toml"), 'order = ["intake", "nope"]\n')
       expect((await run(Effect.flip(loadPhases(dir2)))).reason).toContain("no such phase: nope")
+    })
 
-      const dir3 = tempDir("ab-phases-new")
-      mkdirSync(join(dir3, "phases", "watch"), { recursive: true })
-      writeFileSync(join(dir3, "phases", "watch", "phase.toml"), 'name = "watch"\ntakes = "a"\noutput = "b"\ntime_box = "1m"\n')
-      expect((await run(Effect.flip(loadPhases(dir3)))).reason).toContain("no prompt.md")
+    test("a folder with no phase.toml that ships with nothing is skipped, with a warning naming it", async () => {
+      const dir = tempDir("ab-phases-stray")
+      mkdirSync(join(dir, "phases", "drafts"), { recursive: true })
+      writeFileSync(join(dir, "phases", "drafts", "notes.md"), "ideas")
+      const logs = captureLogs()
+      const set = await Effect.runPromise(loadPhases(dir).pipe(Effect.provide(Layer.mergeAll(platformLayer, logs.layer))))
+      expect(Object.keys(set.phases)).not.toContain("drafts")
+      expect(set.broken).toEqual({})
+      expect(logs.lines.some((l) => JSON.stringify(l).includes(join(dir, "phases", "drafts")))).toBe(true)
+    })
+
+    test("a phase.toml with an agent key is refused: phases never name their agent", async () => {
+      const dir = tempDir("ab-phases-agent")
+      mkdirSync(join(dir, "phases", "build"), { recursive: true })
+      writeFileSync(join(dir, "phases", "build", "phase.toml"), 'agent = "claude"\n')
+      const set = await run(loadPhases(dir))
+      expect(set.broken?.build).toContain("a phase never names its agent ([routes] in config.toml picks it)")
+    })
+
+    test("role sessions with no phase never fail on the phases; one that uses a broken phase does, with why", async () => {
+      const home = tempDir("ab-phases-roles")
+      const dir = join(home, "agent-board")
+      mkdirSync(join(dir, "phases", "drafts"), { recursive: true })
+      mkdirSync(join(dir, "phases", "build"), { recursive: true })
+      writeFileSync(join(dir, "phases", "build", "phase.toml"), 'time_box = "soon"\n')
+      writeFileSync(
+        join(dir, "config.toml"),
+        ['url = "http://127.0.0.1:1"', `token = "${"t".repeat(40)}"`, 'machine = "mac-1"', 'serve = ["implementer"]', "maxSessions = 1", `defaultRoot = "${home}"`, "", "[roles.lead]", 'phase = "build"',
+          "", "[roles.reviewer]", 'phase = "nope"', ""].join("\n"),
+      )
+      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: home } }))
+      expect(Result.isFailure(agentPhasePrompt(loaded, { phase: "nope" }))).toBe(true)
+      const show = (name: string) => runCli(["prompt", "show", name], { env: cleanEnv({ XDG_CONFIG_HOME: home }), cwd: home })
+      const implementer = await show("implementer")
+      expect(implementer.stderr).toBe("")
+      expect(implementer.stdout).toContain(`skipped ${join(dir, "phases", "drafts")}: no phase.toml`)
+      expect(implementer.code).toBe(0)
+      expect(implementer.stdout).toContain("You are the implementer")
+      const lead = await show("lead")
+      expect(lead.code).not.toBe(0)
+      expect(lead.stderr).toContain("time_box")
+      const reviewer = await show("reviewer")
+      expect(reviewer.code).not.toBe(0)
+      expect(reviewer.stderr).toContain("no phase nope")
+      const build = await show("build")
+      expect(build.code).not.toBe(0)
+      expect(build.stderr).toContain(join(dir, "phases", "build", "phase.toml"))
     })
 
     test("config.toml's [agents] and [routes] layer over the defaults key by key; phase files live beside it", async () => {
@@ -139,13 +193,6 @@ describe("phases", () => {
       expect(loaded.phases?.phases.intake!.prompt).toBe("MINE")
     })
 
-    test("a role whose phase does not exist is refused", async () => {
-      const home = tempDir("ab-phases-role")
-      mkdirSync(join(home, "agent-board"), { recursive: true })
-      writeFileSync(join(home, "agent-board", "config.toml"), '[roles.lead]\nphase = "nope"\n')
-      const failed = await run(Effect.flip(loadAgents({ env: { XDG_CONFIG_HOME: home } })))
-      expect(failed.reason).toContain("roles.lead.phase names no such phase: nope")
-    })
   })
 
   describe("the phase prompt", () => {

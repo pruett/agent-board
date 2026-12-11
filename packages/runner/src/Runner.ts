@@ -34,7 +34,7 @@ import {
 } from "@agent-board/protocol"
 import { type AgentsConfig, type AgentsError, resolveAgent, type ResolveRef } from "./agents.ts"
 import { Host, HostError, SessionHandle, SessionSpec } from "./Host.ts"
-import { buildPhasePrompt, buildPrompt, promptTexts, taskMessage } from "./prompt.ts"
+import { agentPhasePrompt, buildPrompt, promptTexts, taskMessage } from "./prompt.ts"
 import { sessionEnv, sessionName, sessionPath, workingDirectory } from "./session.ts"
 
 /** What the runner needs to know, as plain data. The CLI fills it in. */
@@ -331,11 +331,9 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       ...(config.binDir === undefined ? {} : { PATH: sessionPath(config.binDir, agent.env.PATH ?? hostEnv.PATH) }),
     }
     // A role with a phase gets the phase's prompt as its whole head (docs/design/phases.md, "Prompts").
-    const prompt = agent.phase !== undefined && agents.phases !== undefined
-      ? yield* Effect.fromResult(buildPhasePrompt({
-        phases: agents.phases,
+    const prompt = agent.phase !== undefined
+      ? yield* Effect.fromResult(agentPhasePrompt(agents, {
         phase: agent.phase,
-        file: agents.file,
         role: task.for,
         notes: resolved.notes,
         thread,

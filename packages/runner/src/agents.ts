@@ -224,6 +224,8 @@ export interface Phase {
 export interface PhaseSet {
   readonly order: ReadonlyArray<string>
   readonly phases: Readonly<Record<string, Phase>>
+  /** Phases whose files did not load, with why: a session or command that uses one fails with it. */
+  readonly broken?: Readonly<Record<string, string>>
   readonly intents: IntentsFile
 }
 
@@ -236,6 +238,8 @@ export interface AgentsConfig {
   readonly template?: string
   /** The phases (shipped, with the machine's files over them); a role with a `phase` gets its prompt. */
   readonly phases?: PhaseSet
+  /** Why the phases could not be read at all; only a session of a role with a `phase` fails with it. */
+  readonly phasesError?: string
 }
 
 /** The agents file could not be read, or names something it does not define. */

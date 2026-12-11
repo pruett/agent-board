@@ -110,14 +110,14 @@ export const loadAgents = (
       if (ref !== undefined) prompts[role] = yield* readText(where(ref))
     }
     const template = file.templateFile === undefined ? undefined : yield* readText(where(file.templateFile))
-    const phases = yield* loadPhases(paths.dirname(path))
-    for (const role of agentRoles) {
-      const phase = file.roles?.[role]?.phase
-      if (phase !== undefined && phases.phases[phase] === undefined) {
-        return yield* new AgentsError({ reason: `${path}: roles.${role}.phase names no such phase: ${phase} (there are: ${Object.keys(phases.phases).join(", ")})` })
-      }
+    // The phases fail only what uses them: a role with a phase, or prompt show <phase>.
+    const phases = yield* Effect.result(loadPhases(paths.dirname(path)))
+    return {
+      file,
+      prompts,
+      ...(Result.isSuccess(phases) ? { phases: phases.success } : { phasesError: phases.failure.reason }),
+      ...(template === undefined ? {} : { template }),
     }
-    return { file, prompts, phases, ...(template === undefined ? {} : { template }) }
   })
 
 /** The agents config with this machine's settings file, as a refusal on failure. */

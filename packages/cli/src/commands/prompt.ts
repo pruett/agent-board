@@ -6,7 +6,7 @@
 import { Console, Effect, Option, Result } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { Entries, type Note, Read, type Role, type Thread, TaskId } from "@agent-board/protocol"
-import { type AgentsConfig, buildPhasePrompt, buildPrompt, sessionEnv } from "@agent-board/runner"
+import { type AgentsConfig, agentPhasePrompt, buildPrompt, sessionEnv } from "@agent-board/runner"
 import { manual } from "../assets.ts"
 import { agentRoles, agentTexts, loadMachineAgents, rolePrompt, sessionAgent } from "../agentsConfig.ts"
 import { Refused, refused } from "../errors.ts"
@@ -21,8 +21,7 @@ const phasePrompt = (
   phase: string,
   context: { readonly role?: Role; readonly notes?: ReadonlyArray<Note>; readonly thread?: Thread } = {},
 ): Effect.Effect<string, Refused> => {
-  if (agents.phases === undefined) return Effect.fail(new Refused({ message: "no phases loaded" }))
-  const built = buildPhasePrompt({ phases: agents.phases, phase, file: agents.file, ...context })
+  const built = agentPhasePrompt(agents, { phase, ...context })
   return Result.isFailure(built) ? Effect.fail(new Refused({ message: built.failure.reason })) : Effect.succeed(built.success)
 }
 
@@ -41,8 +40,11 @@ export const show = Command.make(
   Effect.fn(function*({ name, task }) {
     const agents = yield* loadMachineAgents()
     if (!isRole(name)) {
-      if (agents.phases?.phases[name] === undefined) {
-        const phases = Object.keys(agents.phases?.phases ?? {})
+      if (agents.phases === undefined) return yield* new Refused({ message: agents.phasesError ?? "no phases loaded" })
+      const broken = agents.phases.broken?.[name]
+      if (broken !== undefined) return yield* new Refused({ message: broken })
+      if (agents.phases.phases[name] === undefined) {
+        const phases = Object.keys(agents.phases.phases)
         return yield* new Refused({ message: `${name} is neither a role (${agentRoles.join(", ")}) nor a phase (${phases.join(", ")})` })
       }
       const prompt = yield* Option.match(task, {

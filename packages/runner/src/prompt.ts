@@ -26,7 +26,7 @@ import {
   type Verb,
   verbs,
 } from "@agent-board/protocol"
-import { AgentsError, type AgentsFile, joinText, type PhaseSet, type Text } from "./agents.ts"
+import { type AgentsConfig, AgentsError, type AgentsFile, joinText, type PhaseSet, type Text } from "./agents.ts"
 
 /** The prompt's texts, resolved: each a plain string, every one present. */
 export interface PromptTexts {
@@ -235,6 +235,8 @@ export interface PhasePromptInput {
  */
 export const buildPhasePrompt = (input: PhasePromptInput): Result.Result<string, AgentsError> => {
   const phase = input.phases.phases[input.phase]
+  const broken = input.phases.broken?.[input.phase]
+  if (broken !== undefined) return Result.fail(new AgentsError({ reason: broken }))
   if (phase === undefined) {
     const known = Object.keys(input.phases.phases)
     return Result.fail(new AgentsError({ reason: `no phase ${input.phase} (there are: ${known.join(", ") || "none"})` }))
@@ -251,6 +253,18 @@ export const buildPhasePrompt = (input: PhasePromptInput): Result.Result<string,
   }
   return Result.succeed(fill(phase.prompt, values).replace(/\n{3,}/g, "\n\n").trim() + "\n")
 }
+
+/**
+ * A phase's prompt from the agents config: its phases and its `[agents]` and `[routes]`. Fails with
+ * why when the phases could not be read, the phase does not exist, or its files did not load.
+ */
+export const agentPhasePrompt = (
+  agents: AgentsConfig,
+  input: Omit<PhasePromptInput, "phases" | "file">,
+): Result.Result<string, AgentsError> =>
+  agents.phases === undefined
+    ? Result.fail(new AgentsError({ reason: agents.phasesError ?? "no phases loaded" }))
+    : buildPhasePrompt({ ...input, phases: agents.phases, file: agents.file })
 
 /** The task's placeholders, and the classifier's proposal when its thread has one. */
 const taskValues = (thread: Thread, intents: IntentsFile): Record<string, string> => {
