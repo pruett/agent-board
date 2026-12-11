@@ -9,12 +9,15 @@ import { join } from "node:path"
 import { DateTime, Effect, type FileSystem, Layer, Option, type Path, Result } from "effect"
 import {
   builtInIntents,
+  ClosingTask,
   intentKinds,
   intentMeaning,
   meaningsOf,
   MessageId,
   parseProposalLine,
+  ProjectReport,
   proposalLine,
+  RowReport,
   Task,
   TaskId,
   Thread,
@@ -43,9 +46,9 @@ const shipped = () => run(loadPhases(tempDir("ab-phases-none")))
 
 describe("phases", () => {
   describe("the shipped defaults", () => {
-    test("six phase folders in the pipeline's order, each phase.toml with name, takes, output and time_box", async () => {
+    test("five phase folders in the pipeline's order, each phase.toml with name, takes, output and time_box", async () => {
       const set = await shipped()
-      expect(set.order).toEqual(["plan", "build", "verify", "review", "ship", "learn"])
+      expect(set.order).toEqual(["plan", "build", "verify", "review", "learn"])
       expect(Object.keys(set.phases).sort()).toEqual([...set.order].sort())
       for (const name of set.order) {
         const phase = set.phases[name]!
@@ -55,11 +58,12 @@ describe("phases", () => {
       }
       expect(set.phases.build!.config.time_box).toBe("45m")
       expect(Object.keys(set.phases.plan!.files)).toEqual(["prd"])
-      expect(set.phases.plan!.files.prd).toContain("Tasks*         One row per build task: id | what | files | after | agent.")
+      expect(set.phases.plan!.files.prd).toContain("Tasks*         One row per build task: id | what | files | after | agent | base | verify.")
+      expect(Object.keys(set.phases.review!.files)).toEqual(["project"])
     })
 
     test("no phase.toml names an agent", () => {
-      for (const name of ["plan", "build", "verify", "review", "ship", "learn"]) {
+      for (const name of ["plan", "build", "verify", "review", "learn"]) {
         const toml = Bun.TOML.parse(readFileSync(join(import.meta.dir, "../packages/cli/phases", name, "phase.toml"), "utf8"))
         expect(Object.keys(toml as object)).not.toContain("agent")
       }
@@ -77,10 +81,11 @@ describe("phases", () => {
 
     test("[agents] and [routes] come from config.defaults.toml", async () => {
       const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: tempDir("ab-phases-cfg") } }))
-      expect(loaded.file.agents?.claude).toEqual({ reach: "local", skills: "cli", about: "Claude, this machine" })
+      expect(loaded.file.agents?.claude).toEqual({ reach: "local", harness: "claude", skills: "cli", about: "Claude, this machine" })
+      expect(loaded.file.agents?.codex).toMatchObject({ reach: "local", harness: "codex" })
       expect(loaded.file.agents?.["devin-cloud"]).toMatchObject({ reach: "push", skills: "mcp" })
       expect(loaded.file.routes).toEqual({ build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" })
-      expect(loaded.phases?.order).toEqual(["plan", "build", "verify", "review", "ship", "learn"])
+      expect(loaded.phases?.order).toEqual(["plan", "build", "verify", "review", "learn"])
     })
   })
 
@@ -223,6 +228,73 @@ describe("phases", () => {
       routes: { build: { web: "devin-cloud", backend: "claude" }, review: "codex", verify: "claude" },
     }
 
+    test("every shipped phase prompt, rendered for a realistic task, leaves no {{placeholder}}; none names ship, watch or intake", async () => {
+      const set = await shipped()
+      expect(set.order).toEqual(["plan", "build", "verify", "review", "learn"])
+      const row = "T1 | Picker in the drawers | web/drawers.tsx | - | claude | origin/main | pnpm test drawers"
+      const sha = "4f1c2a9e0b7d3c6a5e8f9b0a1c2d3e4f5a6b7c8d"
+      const phaseTask = (id: string, phase: string, brief: string, extra: Partial<ConstructorParameters<typeof Thread>[0]> = {}) =>
+        new Thread({
+          task: new Task({ ...task("assign", brief, "web"), id: TaskId.make(id) }),
+          messages: [],
+          phase,
+          branch: "sup-1-picker",
+          workspace: "/w/picker",
+          base: "origin/main",
+          ...extra,
+        })
+      const request = "Let people pick a frequency in the drawers. SUP-1"
+      const proposal = { intent: "work" as const, probability: 0.93, project: Option.some("web") }
+      const report = new ProjectReport({
+        project: "web",
+        rows: [new RowReport({ row: "T1", task: TaskId.make("14"), phase: "review", state: "completed", pr: "https://example.com/acme/web/pull/7", head: sha, failures: 1, timedOut: 0, returns: 1 })],
+        closing: [new ClosingTask({ task: TaskId.make("15"), phase: "review", state: "completed" })],
+        misses: ["#12 T1 verify failed: item 2: the picker is missing in the reorder drawer"],
+      })
+      const threads: Record<string, Thread> = {
+        plan: new Thread({
+          task: task("request", request),
+          messages: [
+            new ThreadMessage({ id: MessageId.make("501"), from: "owner", at, text: request }),
+            new ThreadMessage({ id: MessageId.make("502"), from: "orchestrator", at, text: proposalLine(proposal) }),
+          ],
+          phase: "plan",
+        }),
+        build: phaseTask("11", "build", row, { returned: "item 2: the picker is missing in the reorder drawer" }),
+        verify: phaseTask("12", "verify", `${row}\n\nbuild #11 done: PR https://example.com/acme/web/pull/7 at ${sha}`, { row: "T1", pr: "https://example.com/acme/web/pull/7", head: sha }),
+        review: phaseTask("13", "review", `${row}\n\nverify #12 done: proven`, { row: "T1", pr: "https://example.com/acme/web/pull/7", head: sha, proof: "item 1: proven (shot-1.png)" }),
+        "review (project)": phaseTask("15", "review", "review of web: every task's review is done."),
+        learn: phaseTask("16", "learn", "review of web: every task's review is done.\n\nreview #15 done: merged"),
+      }
+      for (const [name, thread] of Object.entries(threads)) {
+        const phase = name.split(" ")[0]!
+        const prompt = Result.getOrThrow(buildPhasePrompt({
+          phases: set,
+          phase,
+          file,
+          role: phase === "plan" || phase === "learn" ? "orchestrator" : phase === "build" ? "implementer" : "reviewer",
+          thread,
+          prd: { text: "## Goal *\n\nPick a frequency.\n", version: 3 },
+          rules: "- Never deploy.",
+          openProjects: [{ name: "web", goal: "Pick a frequency", ticket: "SUP-1" }],
+          report,
+        }))
+        expect({ name, left: prompt.match(/\{\{[^}]*\}\}/g) ?? [] }).toEqual({ name, left: [] })
+        expect({ name, stale: prompt.match(/\b(ship|watch|intake|delegate)\b/gi) ?? [] }).toEqual({ name, stale: [] })
+        expect({ name, time: prompt.match(/\b(minutes?|hours?|seconds|days|months?|deadline|time box)\b/gi) ?? [] }).toEqual({ name, time: [] })
+      }
+      const project = Result.getOrThrow(buildPhasePrompt({ phases: set, phase: "review", file, thread: threads["review (project)"]!, report }))
+      expect(project.startsWith("You are at the review phase of agent-board, for the whole project.")).toBe(true)
+      expect(project).toContain(`<prs>\nT1: https://example.com/acme/web/pull/7 at ${sha} (task #14, review completed)\n</prs>`)
+      const learn = Result.getOrThrow(buildPhasePrompt({ phases: set, phase: "learn", file, thread: threads.learn!, report }))
+      expect(learn).toContain("<misses>\n- #12 T1 verify failed: item 2: the picker is missing in the reorder drawer\n</misses>")
+      const build = Result.getOrThrow(buildPhasePrompt({ phases: set, phase: "build", file, thread: threads.build! }))
+      expect(build).toContain("## Sent back\n\nVerify or review sent this task back. Its findings:\n\n<findings>\nitem 2: the picker is missing in the reorder drawer\n</findings>")
+      const review = Result.getOrThrow(buildPhasePrompt({ phases: set, phase: "review", file, thread: threads.review! }))
+      expect(review).toContain(`<proof>\nitem 1: proven (shot-1.png)\n</proof>`)
+      expect(review).toContain(`https://example.com/acme/web/pull/7 at commit ${sha}.`)
+    })
+
     test("routes: one line per kind of task in the pipeline's order, then anything else", () => {
       expect(routesText(file, ["plan", "build", "verify", "review"])).toBe([
         "- build in web      → devin-cloud  (Devin, cloud)",
@@ -282,8 +354,8 @@ describe("phases", () => {
 
     test("build: the task row, its id, the workspace and the skills; the PRD and branch stay for later", async () => {
       const set = await shipped()
-      const row = "T1 | Picker in the three drawers, behind the flag | web: drawers/* | after: none | agent: devin-cloud"
-      const thread = new Thread({ task: task("assign", row, "web"), messages: [] })
+      const row = "T1 | Picker in the three drawers, behind the flag | web: drawers/* | after: none | agent: devin-cloud | base: main | verify: pnpm test drawers"
+      const thread = new Thread({ task: task("assign", row, "web"), messages: [], base: "origin/main" })
       const skills = [
         { name: "frontend-design", description: "building or reshaping UI.", text: "# frontend-design\n", source: "repo" },
         { name: "web-e2e", description: "running the Playwright tests.", text: "# web-e2e\n", source: "repo" },
@@ -302,13 +374,15 @@ describe("phases", () => {
       expect(placeholders(prompt)).toEqual(["branch", "prd"])
       // The row's agent is devin-cloud, whose skills setting is mcp: an index and the get_skill tool.
       const index = skillsText("mcp", skills)
-      expect(prompt).toContain(`## Skills\n\n${index}\n\n## Questions`)
+      expect(prompt).toContain(`## Skills\n\n${index}\n\n## Finishing`)
+      // Not sent back: no findings section.
+      expect(prompt).not.toContain("## Sent back")
       const full = fixture("prompt-build-full.md")
       const between = (from: string, to: string) => full.slice(full.indexOf(from) + from.length, full.indexOf(to)).trim()
       const filled = prompt
         .replace("{{branch}}", "sup-1234-drawer-picker")
         .replace("{{prd}}", between("<prd>\n", "</prd>"))
-        .replace(index, between("## Skills\n", "## Questions"))
+        .replace(index, between("## Skills\n", "## Org rules"))
         .replace("## Finishing", `${full.slice(full.indexOf("## Org rules"), full.indexOf("## Finishing"))}## Finishing`)
       expect(flat(filled)).toBe(flat(full))
     })
