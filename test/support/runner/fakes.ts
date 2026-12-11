@@ -309,6 +309,8 @@ export class FakeHost {
   readonly status = new Map<string, SessionStatus>()
   /** How many upcoming `start` calls fail. */
   startFailures = 0
+  /** The specs `repair` was called for, after a failed start, with the failure's reason. */
+  readonly repairs: Array<{ readonly name: string; readonly reason: string }> = []
 
   /** Sessions the host still considers running. */
   running(): Array<string> {
@@ -330,6 +332,7 @@ export class FakeHost {
         this.status.set(spec.name, { _tag: "Running" })
         return Effect.succeed(new SessionHandle({ host: "fake", id: spec.name, where: `fake tab "${spec.name}"` }))
       }),
+    repair: (spec, failure) => Effect.sync(() => void this.repairs.push({ name: spec.name, reason: failure.reason })),
     status: (handle) => Effect.sync(() => this.status.get(handle.id)!),
     stop: (handle) =>
       Effect.sync(() => {

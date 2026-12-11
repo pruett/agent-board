@@ -13,7 +13,7 @@
  * session's handle id is its block id (`block:…`), which Rex resolves to its session by itself.
  */
 import { Effect, Layer, Option, Semaphore } from "effect"
-import { ambientSpawner, decodeJson, Host, redact, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
+import { ambientSpawner, decodeJson, Host, type HostError, redact, SessionHandle, type SessionSpec, type SessionStatus } from "@agent-board/runner"
 import { blocksOf, type PlacedBlock, Created, describe, fail, host, makeClient, RexCommands } from "./rex.ts"
 
 export { collect, type CommandResult } from "@agent-board/runner"
@@ -217,6 +217,33 @@ export const make = (config: RexConfig = {}) =>
       return new SessionHandle({ host, id: opened.blockId, where: `Rex: tab "${tabLabel(spec)}" in "${sessionLabel}" (${opened.blockId})` })
     })
 
+    /**
+     * After a failed start: give renamed sessions their names back; drop the project's Rex session
+     * when it has no blocks left (the next start makes it again; a missing one it makes anyway); and
+     * close blocks the failed start left behind: any labelled with the spec's name, or for a standing
+     * session only a dead one, since a live one is the standing session itself. HQ is never dropped.
+     */
+    const repair = Effect.fn("RexHost.repair")(function*(spec: SessionSpec, _failure: HostError) {
+      const sessionLabel = spec.project === undefined ? hqLabel : projectLabel(spec.project)
+      const name = Option.getOrElse(standingNameOf(spec), () => spec.name)
+      const standing = isStanding(name)
+      yield* locked(sessionLabel)(Effect.gen(function*() {
+        const session = yield* rex.sessionByLabel("repair", sessionLabel)
+        if (Option.isNone(session)) return
+        const view = yield* rex.view("repair", session.value.session_id)
+        const blocks = blocksOf(view)
+        if (blocks.length === 0 && sessionLabel !== hqLabel) {
+          const killed = yield* rex.rex(["kill", session.value.session_id])
+          if (killed.exitCode !== 0) return yield* fail("repair", `rex kill ${session.value.session_id} failed: ${describe(killed)}`)
+          return
+        }
+        for (const block of blocks.filter((b) => b.label === name)) {
+          if (standing && (yield* rex.isAlive(block.blockId))) continue
+          yield* rex.rex(["block", "close", "-s", block.blockId, block.blockId]).pipe(Effect.ignore)
+        }
+      }))
+    })
+
     const blockOf = (operation: string, handle: SessionHandle) =>
       handle.host !== host || handle.id === ""
         ? Effect.fail(fail(operation, `not a rex handle: host "${handle.host}", id "${handle.id}"`))
@@ -277,7 +304,7 @@ export const make = (config: RexConfig = {}) =>
       if (result.exitCode !== 0) return yield* fail("closeProject", `rex kill ${session.value.session_id} failed: ${describe(result)}`)
     })
 
-    return Host.of({ start, status, stop, show, projects, closeProject })
+    return Host.of({ start, repair, status, stop, show, projects, closeProject })
   })
 
 /** A pane of HQ's logs tab: its label, and what it runs. */
