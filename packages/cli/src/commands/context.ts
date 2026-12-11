@@ -15,7 +15,7 @@ import {
   type ScopedEntry,
   type SettingKey,
 } from "@agent-board/protocol"
-import { builtInRole } from "../assets.ts"
+import { agentTexts, loadMachineAgents } from "../agentsConfig.ts"
 import { Refused, refused, Usage } from "../errors.ts"
 import { file, firstLine, json, printJson, resolveText, textArg } from "../io.ts"
 import { asCaller } from "../who.ts"
@@ -244,13 +244,18 @@ export const roleShow = Command.make(
   { role: roleArg, json },
   Effect.fn(function*({ role, json }) {
     const found = yield* asCaller(() => Entries.use((e) => e.roleShow(role)).pipe(Effect.mapError(refused)))
-    const text = Option.match(found, { onNone: () => builtInRole(role), onSome: (d) => d.text })
-    const source = Option.isSome(found) ? "board" : "built-in"
+    // No board description: the one in this machine's config.toml ([prompt.roles]).
+    const text = Option.isSome(found)
+      ? found.value.text
+      : role === "owner"
+      ? undefined
+      : (yield* loadMachineAgents().pipe(Effect.flatMap(agentTexts))).roles[role]
+    const source = Option.isSome(found) ? "board" : "config"
     if (text === undefined) return yield* new Refused({ message: `the ${role} has no role description` })
     if (json) return yield* printJson({ role, source, text })
     yield* Console.log(text.trimEnd())
   }),
-).pipe(Command.withDescription("A role's description: the board's, else the built-in one"))
+).pipe(Command.withDescription("A role's description: the board's, else the one in config.toml [prompt.roles]"))
 
 export const roleEdit = Command.make(
   "edit",

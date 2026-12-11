@@ -18,6 +18,7 @@ import { json, printJson } from "../io.ts"
 import { machineId } from "../machineId.ts"
 import { sessionBinDir } from "../sessionBin.ts"
 import { diskStat, nudgeMap, ownBinary, pidAlive, readHqSession, readMapRecord, rexRestartMap, watchHq } from "../hqWatch.ts"
+import { writeConfigFolder, writtenLines } from "./config.ts"
 import { reasonOf } from "./map.ts"
 import { self } from "./up.ts"
 import {
@@ -30,6 +31,7 @@ import {
   MachineName,
   hasSettings,
   hostSlug,
+  readConfigText,
   readRawConfig,
   readSettings,
   type Settings,
@@ -104,11 +106,14 @@ export const init = Command.make(
       ...(Object.keys(headless).length > 0 ? { headless } : {}),
     }
     const settings = yield* decodeSettings(raw, path)
+    // A new machine: the whole config folder from the template first, as `config init` writes it.
+    const folder = (yield* readConfigText(path)) === undefined ? yield* writeConfigFolder({ update: false }) : undefined
     yield* writeSettings(settings, path)
     if (o.json) return yield* printJson({ path, machine: settings.machine, url: settings.url })
+    if (folder !== undefined) for (const line of writtenLines(folder)) yield* Console.log(line)
     yield* Console.log(`wrote ${path} for machine ${settings.machine}; next: agent-board runner`)
   }),
-).pipe(Command.withDescription("Write this machine's settings file; refuses to replace one without --force"))
+).pipe(Command.withDescription("Write this machine's board settings into config.toml (with the config folder from the template, when there is none); refuses to replace them without --force"))
 
 /**
  * Makes a missing default working directory before the host starts a session there. A saved
@@ -258,10 +263,11 @@ export const runner = Command.make(
         Effect.provide(protocolLayer(boardConfig, caller("orchestrator"))),
         Effect.orElseSucceed(() => []),
       ),
-      // The machine's intents.toml over the shipped one, read for each request.
+      // The machine's config.toml [intents], read for each request.
       meanings: config.agents().pipe(
-        Effect.map((a) => meaningsOf(a.phases?.intents)),
-        Effect.orElseSucceed(() => meaningsOf(undefined)),
+        Effect.flatMap((a) =>
+          a.phases === undefined ? Effect.fail(a.phasesError ?? "no intents loaded") : Effect.succeed(meaningsOf(a.phases.intents))
+        ),
       ),
     })
     if (served.includes("orchestrator")) {

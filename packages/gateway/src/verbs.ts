@@ -668,7 +668,7 @@ export const ApprovedShown = Schema.Struct({
 const planned = Effect.gen(function*() {
   const { releasePlan } = yield* Session
   if (releasePlan === undefined) {
-    return yield* refuse("NotAllowed", "this gateway has no release plan ([routes] and pipeline.toml); serve it with agent-board gateway serve")
+    return yield* refuse("NotAllowed", "this gateway has no release plan ([routes] and [pipeline] in config.toml); serve it with agent-board gateway serve")
   }
   return releasePlan
 })

@@ -1,17 +1,15 @@
 /**
- * Phases (docs/design/phases.md): the shipped phase folders, pipeline.toml and intents.toml, the
- * machine's files over them, [agents] and [routes] in config.toml, and a phase's prompt as the whole
- * head of a session's prompt.
+ * Phases (docs/design/phases.md): the config folder's [pipeline], [phases.<name>] and [intents]
+ * in config.toml with the phase files under phases/, [agents] and [routes] in config.toml, and a
+ * phase's prompt as the whole head of a session's prompt.
  */
 import { describe, expect, test } from "bun:test"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { DateTime, Effect, type FileSystem, Layer, Option, type Path, Result } from "effect"
 import {
-  builtInIntents,
   ClosingTask,
   intentKinds,
-  intentMeaning,
   meaningsOf,
   MessageId,
   parseProposalLine,
@@ -29,7 +27,9 @@ import { loadAgents } from "../packages/cli/src/agentsConfig.ts"
 import { loadPhases } from "../packages/cli/src/phases.ts"
 import { request as jevRequest } from "../packages/cli/src/jev.ts"
 import { platformLayer } from "../packages/cli/src/settings.ts"
+import { parseToml } from "../packages/cli/src/toml.ts"
 import { cleanEnv, runCli, tempDir } from "./support/cli-board.ts"
+import { seedConfig, templateConfig, templateMeanings } from "./support/config-folder.ts"
 
 const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) =>
   Effect.runPromise(effect.pipe(Effect.provide(platformLayer)))
@@ -42,11 +42,32 @@ const flat = (text: string) => text.replace(/\s+/g, " ").trim()
 /** The placeholders left in a text. */
 const placeholders = (text: string) => [...text.matchAll(/\{\{([a-z_]+)\}\}/g)].map((m) => m[1])
 
-const shipped = () => run(loadPhases(tempDir("ab-phases-none")))
+/** A file in a config folder, written before the folder is seeded (so it is the folder's own). */
+const put = (dir: string, file: string, text: string) => {
+  mkdirSync(join(dir, file, ".."), { recursive: true })
+  writeFileSync(join(dir, file), text)
+}
+
+/** The phases of the config folder under `home` (its XDG_CONFIG_HOME). */
+const phasesOf = (home: string, layers: Layer.Layer<FileSystem.FileSystem | Path.Path> = platformLayer) => {
+  const path = join(home, "agent-board", "config.toml")
+  const raw = Result.getOrThrow(parseToml(readFileSync(path, "utf8")))
+  return Effect.runPromise(loadPhases(raw, path).pipe(Effect.provide(layers)))
+}
+
+/** A config folder with `own` keys in config.toml, the template's for the rest; its phases. */
+const folder = (name: string, own = "", files: Record<string, string> = {}) => {
+  const home = tempDir(name)
+  for (const [file, text] of Object.entries(files)) put(join(home, "agent-board"), file, text)
+  seedConfig(home, own)
+  return { home, dir: join(home, "agent-board") }
+}
+
+const shipped = () => phasesOf(folder("ab-phases-template").home)
 
 describe("phases", () => {
-  describe("the shipped defaults", () => {
-    test("five phase folders in the pipeline's order, each phase.toml with name, takes, output and time_box", async () => {
+  describe("the template", () => {
+    test("five phases in the pipeline's order, each [phases.<name>] with takes, output and time_box", async () => {
       const set = await shipped()
       expect(set.order).toEqual(["plan", "build", "verify", "review", "learn"])
       expect(Object.keys(set.phases).sort()).toEqual([...set.order].sort())
@@ -62,25 +83,24 @@ describe("phases", () => {
       expect(Object.keys(set.phases.review!.files)).toEqual(["project"])
     })
 
-    test("no phase.toml names an agent", () => {
-      for (const name of ["plan", "build", "verify", "review", "learn"]) {
-        const toml = Bun.TOML.parse(readFileSync(join(import.meta.dir, "../packages/cli/phases", name, "phase.toml"), "utf8"))
-        expect(Object.keys(toml as object)).not.toContain("agent")
+    test("no [phases.<name>] names an agent", () => {
+      for (const table of Object.values(templateConfig.phases as Record<string, object>)) {
+        expect(Object.keys(table)).not.toContain("agent")
       }
     })
 
-    test("intents.toml holds the six intents with meaning, goes_to and do; Intent.ts reads them", async () => {
+    test("[intents] holds the six intents with meaning, goes_to and do", async () => {
       const set = await shipped()
-      expect(Object.keys(builtInIntents)).toEqual([...intentKinds])
+      expect(Object.keys(set.intents)).toEqual([...intentKinds])
       for (const k of intentKinds) {
-        expect(Object.keys(builtInIntents[k]).sort()).toEqual(["do", "goes_to", "meaning"])
-        expect(intentMeaning[k]).toBe(builtInIntents[k].meaning)
+        expect(Object.keys(set.intents[k]).sort()).toEqual(["do", "goes_to", "meaning"])
+        expect(meaningsOf(set.intents)[k]).toBe(templateMeanings[k])
       }
-      expect(set.intents).toEqual(builtInIntents)
+      expect(set.intents).toEqual(templateConfig.intents as PhaseSet["intents"])
     })
 
-    test("[agents] and [routes] come from config.defaults.toml", async () => {
-      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: tempDir("ab-phases-cfg") } }))
+    test("[agents] and [routes] are in config.toml", async () => {
+      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: folder("ab-phases-cfg").home } }))
       expect(loaded.file.agents?.claude).toEqual({ reach: "local", harness: "claude", skills: "cli", about: "Claude, this machine" })
       expect(loaded.file.agents?.codex).toMatchObject({ reach: "local", harness: "codex" })
       expect(loaded.file.agents?.["devin-cloud"]).toMatchObject({ reach: "push", skills: "mcp" })
@@ -89,20 +109,30 @@ describe("phases", () => {
     })
   })
 
-  describe("the machine's files win", () => {
-    test("phases/<name>/ files over the shipped ones; pipeline.toml and intents.toml key by key; a new phase folder", async () => {
-      const dir = tempDir("ab-phases-own")
-      mkdirSync(join(dir, "phases", "build"), { recursive: true })
-      writeFileSync(join(dir, "phases", "build", "prompt.md"), "MY BUILD {{task_row}}")
-      writeFileSync(join(dir, "phases", "build", "phase.toml"), 'time_box = "60m"\n')
-      mkdirSync(join(dir, "phases", "plan"), { recursive: true })
-      writeFileSync(join(dir, "phases", "plan", "prd.md"), "MY PRD TEMPLATE")
-      mkdirSync(join(dir, "phases", "watch"), { recursive: true })
-      writeFileSync(join(dir, "phases", "watch", "phase.toml"), 'name = "watch"\ntakes = "a deploy"\noutput = "alerts"\ntime_box = "10m"\n')
-      writeFileSync(join(dir, "phases", "watch", "prompt.md"), "WATCH")
-      writeFileSync(join(dir, "pipeline.toml"), 'order = ["plan", "build", "watch"]\n')
-      writeFileSync(join(dir, "intents.toml"), '[rule]\ndo = "MY RULE STEP"\n')
-      const set = await run(loadPhases(dir))
+  describe("the machine's folder is what loads", () => {
+    test("phases/<name>/ files and [phases.<name>] tables; [pipeline] and [intents]; a new phase", async () => {
+      const { home } = folder(
+        "ab-phases-own",
+        [
+          "[pipeline]",
+          'order = ["plan", "build", "watch"]',
+          "",
+          "[phases.build]",
+          'time_box = "60m"',
+          "",
+          "[phases.watch]",
+          'takes = "a deploy"',
+          'output = "alerts"',
+          'time_box = "10m"',
+          "",
+          "[intents.rule]",
+          'do = "MY RULE STEP"',
+          "",
+        ].join("\n"),
+        { "phases/build/prompt.md": "MY BUILD {{task_row}}", "phases/plan/prd.md": "MY PRD TEMPLATE", "phases/watch/prompt.md": "WATCH" },
+      )
+      const set = await phasesOf(home)
+      const intents = templateConfig.intents as PhaseSet["intents"]
 
       expect(set.phases.build!.prompt).toBe("MY BUILD {{task_row}}")
       expect(set.phases.build!.config).toMatchObject({ name: "build", time_box: "60m", takes: "one row of the approved PRD's Tasks" })
@@ -110,66 +140,57 @@ describe("phases", () => {
       expect(set.phases.plan!.prompt).toContain("You are at the plan phase")
       expect(set.phases.watch!.config.takes).toBe("a deploy")
       expect(set.order).toEqual(["plan", "build", "watch"])
-      expect(set.intents.rule).toEqual({ ...builtInIntents.rule, do: "MY RULE STEP" })
-      expect(set.intents.work).toEqual(builtInIntents.work)
+      expect(set.intents.rule).toEqual({ ...intents.rule, do: "MY RULE STEP" })
+      expect(set.intents.work).toEqual(intents.work)
     })
 
-    test("a bad phase is kept as broken, naming its file; only that phase's prompt fails", async () => {
-      const dir = tempDir("ab-phases-bad")
-      mkdirSync(join(dir, "phases", "build"), { recursive: true })
-      writeFileSync(join(dir, "phases", "build", "phase.toml"), 'time_box = "soon"\n')
-      mkdirSync(join(dir, "phases", "watch"), { recursive: true })
-      writeFileSync(join(dir, "phases", "watch", "phase.toml"), 'name = "watch"\ntakes = "a"\noutput = "b"\ntime_box = "1m"\n')
-      const set = await run(loadPhases(dir))
-      expect(set.broken?.build).toContain(join(dir, "phases", "build", "phase.toml"))
+    test("a bad phase is kept as broken, naming its table or file and the fix; only that phase's prompt fails", async () => {
+      const { home, dir } = folder(
+        "ab-phases-bad",
+        ["[phases.build]", 'time_box = "soon"', "", "[phases.watch]", 'takes = "a"', 'output = "b"', 'time_box = "1m"', ""].join("\n"),
+      )
+      const set = await phasesOf(home)
+      expect(set.broken?.build).toContain("[phases.build]")
       expect(set.broken?.build).toContain("time_box")
-      expect(set.broken?.watch).toContain("no prompt.md")
+      expect(set.broken?.watch).toContain(`no ${join(dir, "phases", "watch", "prompt.md")}; run agent-board config init --update`)
       expect(set.phases.plan).toBeDefined()
       const failed = buildPhasePrompt({ phases: set, phase: "build", file: {} })
       expect(Result.isFailure(failed) && failed.failure.reason).toContain("time_box")
       expect(Result.isSuccess(buildPhasePrompt({ phases: set, phase: "plan", file: {} }))).toBe(true)
 
-      const dir2 = tempDir("ab-phases-order")
-      writeFileSync(join(dir2, "pipeline.toml"), 'order = ["plan", "nope"]\n')
-      expect((await run(Effect.flip(loadPhases(dir2)))).reason).toContain("no such phase: nope")
+      const order = folder("ab-phases-order", '[pipeline]\norder = ["plan", "nope"]\n')
+      expect((await phasesOf(order.home)).broken?.nope).toContain("has no [phases.nope]; run agent-board config init --update")
     })
 
-    test("a folder with no phase.toml that ships with nothing is skipped, with a warning naming it", async () => {
-      const dir = tempDir("ab-phases-stray")
-      mkdirSync(join(dir, "phases", "drafts"), { recursive: true })
-      writeFileSync(join(dir, "phases", "drafts", "notes.md"), "ideas")
+    test("a folder under phases/ with no [phases.<name>] is skipped, with a warning naming it", async () => {
+      const { home, dir } = folder("ab-phases-stray", "", { "phases/drafts/notes.md": "ideas" })
       const logs = captureLogs()
-      const set = await Effect.runPromise(loadPhases(dir).pipe(Effect.provide(Layer.mergeAll(platformLayer, logs.layer))))
+      const set = await phasesOf(home, Layer.mergeAll(platformLayer, logs.layer))
       expect(Object.keys(set.phases)).not.toContain("drafts")
       expect(set.broken).toEqual({})
       expect(logs.lines.some((l) => JSON.stringify(l).includes(join(dir, "phases", "drafts")))).toBe(true)
     })
 
-    test("a phase.toml with an agent key is refused: phases never name their agent", async () => {
-      const dir = tempDir("ab-phases-agent")
-      mkdirSync(join(dir, "phases", "build"), { recursive: true })
-      writeFileSync(join(dir, "phases", "build", "phase.toml"), 'agent = "claude"\n')
-      const set = await run(loadPhases(dir))
-      expect(set.broken?.build).toContain("a phase never names its agent ([routes] in config.toml picks it)")
+    test("a [phases.<name>] with an agent key is refused: phases never name their agent", async () => {
+      const set = await phasesOf(folder("ab-phases-agent", '[phases.build]\nagent = "claude"\n').home)
+      expect(set.broken?.build).toContain("a phase never names its agent ([routes] picks it)")
     })
 
     test("role sessions with no phase never fail on the phases; one that uses a broken phase does, with why", async () => {
       const home = tempDir("ab-phases-roles")
       const dir = join(home, "agent-board")
       mkdirSync(join(dir, "phases", "drafts"), { recursive: true })
-      mkdirSync(join(dir, "phases", "build"), { recursive: true })
-      writeFileSync(join(dir, "phases", "build", "phase.toml"), 'time_box = "soon"\n')
-      writeFileSync(
-        join(dir, "config.toml"),
-        ['url = "http://127.0.0.1:1"', `token = "${"t".repeat(40)}"`, 'machine = "mac-1"', 'serve = ["implementer"]', "maxSessions = 1", `defaultRoot = "${home}"`, "", "[roles.lead]", 'phase = "build"',
-          "", "[roles.reviewer]", 'phase = "nope"', ""].join("\n"),
+      seedConfig(
+        home,
+        ['url = "http://127.0.0.1:1"', `token = "${"t".repeat(40)}"`, 'machine = "mac-1"', 'serve = ["implementer"]', "maxSessions = 1", `defaultRoot = "${home}"`, "",
+          "[phases.build]", 'time_box = "soon"', "", "[roles.lead]", 'phase = "build"', "", "[roles.reviewer]", 'phase = "nope"', ""].join("\n"),
       )
       const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: home } }))
       expect(Result.isFailure(agentPhasePrompt(loaded, { phase: "nope" }))).toBe(true)
       const show = (name: string) => runCli(["prompt", "show", name], { env: cleanEnv({ XDG_CONFIG_HOME: home }), cwd: home })
       const implementer = await show("implementer")
       expect(implementer.stderr).toBe("")
-      expect(implementer.stdout).toContain(`skipped ${join(dir, "phases", "drafts")}: no phase.toml`)
+      expect(implementer.stdout).toContain(`skipped ${join(dir, "phases", "drafts")}: no [phases.drafts]`)
       expect(implementer.code).toBe(0)
       expect(implementer.stdout).toContain("You are the implementer")
       const lead = await show("lead")
@@ -180,18 +201,15 @@ describe("phases", () => {
       expect(reviewer.stderr).toContain("no phase nope")
       const build = await show("build")
       expect(build.code).not.toBe(0)
-      expect(build.stderr).toContain(join(dir, "phases", "build", "phase.toml"))
+      expect(build.stderr).toContain("[phases.build]")
     })
 
-    test("config.toml's [agents] and [routes] layer over the defaults key by key; phase files live beside it", async () => {
-      const home = tempDir("ab-phases-home")
-      const dir = join(home, "agent-board")
-      mkdirSync(join(dir, "phases", "plan"), { recursive: true })
-      writeFileSync(join(dir, "phases", "plan", "prompt.md"), "MINE")
-      writeFileSync(
-        join(dir, "config.toml"),
+    test("config.toml's [agents] and [routes] are the file's; phase files live beside it", async () => {
+      const { home } = folder(
+        "ab-phases-home",
         ['[agents.grok-cloud]', 'reach = "pull"', 'skills = "mcp"', '', '[routes]', 'review = "grok-cloud"', 'build.web = "claude"', '',
           '[roles.lead]', 'phase = "plan"', ''].join("\n"),
+        { "phases/plan/prompt.md": "MINE" },
       )
       const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: home } }))
       expect(Object.keys(loaded.file.agents ?? {}).sort()).toEqual(["claude", "codex", "devin-cloud", "grok-cloud"])
@@ -419,16 +437,13 @@ describe("phases", () => {
       expect(plan).toBe("## Open projects\n\n- checkout-v2: New checkout flow · SUP-1190\n- bare\nv2\n")
     })
 
-    test("Jev's criteria and triage --schema read the meanings from the loaded intents.toml", async () => {
-      const home = tempDir("ab-phases-intents")
-      mkdirSync(join(home, "agent-board"), { recursive: true })
-      writeFileSync(join(home, "agent-board", "intents.toml"), '[rule]\nmeaning = "A standing instruction, machine wording."\n')
-      const set = await run(loadPhases(join(home, "agent-board")))
+    test("Jev's criteria and triage --schema read the meanings from config.toml's [intents]", async () => {
+      const { home } = folder("ab-phases-intents", '[intents.rule]\nmeaning = "A standing instruction, machine wording."\n')
+      const set = await phasesOf(home)
       const meanings = meaningsOf(set.intents)
       expect(meanings.rule).toBe("A standing instruction, machine wording.")
-      expect(meanings.work).toBe(intentMeaning.work)
+      expect(meanings.work).toBe(templateMeanings.work)
       expect(jevRequest("x", [], meanings).questions.intent.criteria.rule).toBe("A standing instruction, machine wording.")
-      expect(jevRequest("x", []).questions.intent.criteria.rule).toBe(intentMeaning.rule)
       const schema = await runCli(["triage", "--schema"], { env: cleanEnv({ XDG_CONFIG_HOME: home }), cwd: home })
       expect(schema.code).toBe(0)
       expect(JSON.parse(schema.stdout).meanings.rule).toBe("A standing instruction, machine wording.")
@@ -440,9 +455,7 @@ describe("phases", () => {
     })
 
     test("agent-board prompt show <phase> prints the assembled prompt, with the machine's files", async () => {
-      const home = tempDir("ab-phases-cli")
-      mkdirSync(join(home, "agent-board", "phases", "verify"), { recursive: true })
-      writeFileSync(join(home, "agent-board", "phases", "verify", "prompt.md"), "VERIFY with\n{{routes}}\n")
+      const { home } = folder("ab-phases-cli", "", { "phases/verify/prompt.md": "VERIFY with\n{{routes}}\n" })
       const show = (phase: string) =>
         runCli(["prompt", "show", phase], { env: cleanEnv({ XDG_CONFIG_HOME: home }), cwd: home })
       const plan = await show("plan")

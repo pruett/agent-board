@@ -23,7 +23,7 @@ import {
 } from "@agent-board/runner"
 import { captureLogs, defaultAgents, FakeBoard, FakeHost, layers, makeTask } from "./support/runner/fakes.ts"
 import { cleanEnv, runCli, tempDir } from "./support/cli-board.ts"
-import { loadPhases } from "../packages/cli/src/phases.ts"
+import { completed, folderPhases } from "./support/config-folder.ts"
 import { platformLayer } from "../packages/cli/src/settings.ts"
 
 const git = (cwd: string, ...args: Array<string>): string => {
@@ -178,7 +178,7 @@ describe("worktree: agent-board worktree remove", () => {
 })
 
 describe("worktree: the runner", () => {
-  const phases = () => Effect.runPromise(loadPhases(tempDir("ab-wt-phases")).pipe(Effect.provide(platformLayer)))
+  const phases = () => folderPhases(completed(tempDir("ab-wt-phases")))
 
   /** The agents config with roles on phases, and phases whose time boxes are overridden. */
   const agentsWith = (set: PhaseSet, roles: Record<string, { phase: string }>, boxes: Record<string, string> = {}): () => Effect.Effect<AgentsConfig> => {

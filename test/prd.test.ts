@@ -23,6 +23,7 @@ import {
   type TaskId,
 } from "@agent-board/protocol"
 import { openProjects, request as jevRequest } from "../packages/cli/src/jev.ts"
+import { templateMeanings } from "./support/config-folder.ts"
 import { startBoard, type TestBoard } from "./support/protocol-board.ts"
 import { sessionOf, World } from "./support/cli-world.ts"
 
@@ -80,10 +81,10 @@ describe("documents: parsing", () => {
   })
 
   test("Jev's request lists each open project as its line; the project choice is still by name", () => {
-    const body = jevRequest("retry the export", [openProject("export", PRD), { name: "bare" }])
+    const body = jevRequest("retry the export", [openProject("export", PRD), { name: "bare" }], templateMeanings)
     expect(body.state.projects).toEqual(["export: Make the nightly export retry failed uploads. · SUP-88", "bare"])
     expect(Object.keys(body.questions.project?.criteria ?? {})).toEqual(["export", "bare"])
-    expect(jevRequest("x", ["plain"]).state.projects).toEqual(["plain"])
+    expect(jevRequest("x", ["plain"], templateMeanings).state.projects).toEqual(["plain"])
   })
 })
 

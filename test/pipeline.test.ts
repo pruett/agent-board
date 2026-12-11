@@ -7,7 +7,7 @@
  * plan → approval → two builds → verify → review.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdirSync, realpathSync } from "node:fs"
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Duration, Effect, Fiber, Layer, Option } from "effect"
 import { TestClock } from "effect/testing"
@@ -31,7 +31,8 @@ import { type AgentsConfig, localAgents, type PhaseSet, run, Runner, type Runner
 import { baseConfig, captureLogs, defaultAgents, FakeBoard, FakeHost, layers, makeTask, withLabels } from "./support/runner/fakes.ts"
 import { tempDir } from "./support/cli-board.ts"
 import { startBoard, type TestBoard } from "./support/protocol-board.ts"
-import { loadPhases } from "../packages/cli/src/phases.ts"
+import { completed, folderPhases } from "./support/config-folder.ts"
+import { loadAgents } from "../packages/cli/src/agentsConfig.ts"
 import { platformLayer } from "../packages/cli/src/settings.ts"
 
 const git = (cwd: string, ...args: Array<string>): string => {
@@ -52,7 +53,7 @@ const bareRepo = (): string => {
   return join(root, "remote.git")
 }
 
-const phases = () => Effect.runPromise(loadPhases(tempDir("ab-pipe-phases")).pipe(Effect.provide(platformLayer)))
+const phases = () => folderPhases(completed(tempDir("ab-pipe-phases")))
 
 /** The agents config with these roles, and phases with any prompt replaced. */
 const agentsWith = (set: PhaseSet, roles: Record<string, { phase: string }> = {}, prompts: Record<string, string> = {}): () => Effect.Effect<AgentsConfig> => {
@@ -107,6 +108,19 @@ describe("pipeline: what the runner gives each phase session", () => {
     expect(byTask("9").prompt.startsWith("You are at the review phase of agent-board.")).toBe(true)
     expect(byTask("10").prompt).toContain("DEFAULT reviewer description.")
     expect(byTask("10").prompt).not.toContain("review phase")
+  })
+
+  test("a phase prompt edited in the config folder is the one a session gets", async () => {
+    const home = completed(tempDir("ab-pipe-folder"))
+    writeFileSync(join(home, "agent-board", "phases", "review", "prompt.md"), "MY REVIEW of {{task_row}}\n")
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(withLabels(makeTask("9", "reviewer", "suppco"), { "ab.phase": "review", "ab.row": "T1" }))
+    // The runner reads the folder as the CLI's runner does, for each session.
+    const agents = () => loadAgents({ env: { XDG_CONFIG_HOME: home } }).pipe(Effect.provide(platformLayer), Effect.orDie)
+    await withRunner(board, host, until(() => host.starts.length > 0), { agents })
+    expect(host.starts[0]!.prompt.startsWith("MY REVIEW of ")).toBe(true)
+    expect(host.starts[0]!.prompt).not.toContain("You are at the review phase")
   })
 
   test("a build session's worktree is written on its task (ab.branch, ab.workspace)", async () => {

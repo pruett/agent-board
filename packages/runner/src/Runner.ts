@@ -182,7 +182,7 @@ interface TimeBox {
 const unitMs = { s: 1_000, m: 60_000, h: 3_600_000 } as const
 
 /**
- * The phase's `time_box` from its `phase.toml`; none for a phase that is not loaded, and none for a
+ * The phase's `time_box` from its `[phases.<name>]` table; none for a phase that is not loaded, and none for a
  * role that stands (orchestrator, lead): one session takes its tasks one after another, so a clock
  * from its start would fail tasks it has not reached yet, and stopping it stops them all.
  */

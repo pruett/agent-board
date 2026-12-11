@@ -1,76 +1,47 @@
 /**
- * The phases (docs/design/phases.md, "Phases"): each a folder with `phase.toml`, `prompt.md` and any
- * other Markdown files its prompt names (plan's `prd.md`), the pipeline's order in
- * `pipeline.toml`, and the intents in `intents.toml`. Shipped in the binary from `packages/cli/phases/`
- * (and `packages/protocol/intents.toml`); the machine's files in `~/.config/agent-board/` win over
- * them:
+ * The phases (docs/design/phases.md, "Phases"), all from the machine's config folder
+ * (`~/.config/agent-board/`), with nothing built in:
  *
- *     phases/<name>/phase.toml   merged over the shipped one key by key
- *     phases/<name>/*.md         each replaces the shipped file of that name
- *     phases/<name>/skills/<skill>/SKILL.md   the phase's skills, over the shipped ones (skills.ts)
- *     pipeline.toml              merged key by key (so `order` is replaced whole)
- *     intents.toml               merged key by key, per intent
+ *     config.toml  [pipeline] order                      the phases' default order
+ *                  [phases.<name>] takes, output, time_box   one table per phase
+ *                  [intents.<intent>] meaning, goes_to, do    the six intents
+ *     phases/<name>/prompt.md                            the phase's prompt
+ *     phases/<name>/*.md                                 other files its prompt names (plan's prd.md)
+ *     phases/<name>/skills/<skill>/SKILL.md              the phase's skills (skills.ts)
+ *
+ * `agent-board config init` writes them from the template (packages/cli/template/); `--update` adds
+ * what a newer agent-board needs. A missing key or file is an error naming it, with that fix.
  *
  * Two prompts in one phase: a phase whose folder has a `project.md` uses it, in place of `prompt.md`,
  * for a task with no PRD Tasks row (no `ab.row`): review's `project.md` is the project's review,
  * which merges every row's PR; `prompt.md` is the review of one row's PR (runner `buildPhasePrompt`).
  *
- * A folder under `phases/` that ships with nothing is a new phase when it has a phase.toml (it needs a
- * prompt.md too); one without is skipped with a warning. A phase whose files do not load is kept in
- * `broken` with the reason: only a session or command that uses it fails. A phase.toml never names
- * an agent. Read with the agents config for every session, so an edit applies to the next one.
+ * A phase whose table or files do not load is kept in `broken` with the reason: only a session or
+ * command that uses it fails. A folder under `phases/` with no table is skipped with a warning. A
+ * phase never names an agent. Read with the agents config for every session, so an edit applies to
+ * the next one.
  */
 import { Effect, FileSystem, Path, Result, Schema } from "effect"
-import { builtInIntents, IntentsFile } from "@agent-board/protocol"
-import { AgentsError, mergeLayers, type Phase, PhaseFile, type PhaseSet, PipelineFile } from "@agent-board/runner"
-import pipelineToml from "../phases/pipeline.toml" with { type: "toml" }
-import planToml from "../phases/plan/phase.toml" with { type: "toml" }
-import planPrompt from "../phases/plan/prompt.md" with { type: "text" }
-import planPrd from "../phases/plan/prd.md" with { type: "text" }
-import buildToml from "../phases/build/phase.toml" with { type: "toml" }
-import buildPrompt from "../phases/build/prompt.md" with { type: "text" }
-import verifyToml from "../phases/verify/phase.toml" with { type: "toml" }
-import verifyPrompt from "../phases/verify/prompt.md" with { type: "text" }
-import reviewToml from "../phases/review/phase.toml" with { type: "toml" }
-import reviewPrompt from "../phases/review/prompt.md" with { type: "text" }
-import reviewProject from "../phases/review/project.md" with { type: "text" }
-import learnToml from "../phases/learn/phase.toml" with { type: "toml" }
-import learnPrompt from "../phases/learn/prompt.md" with { type: "text" }
+import { intentKinds, IntentsFile } from "@agent-board/protocol"
+import { AgentsError, type Phase, PhaseFile, type PhaseSet, PipelineFile } from "@agent-board/runner"
 import { phaseSkills } from "./skills.ts"
-import { parseToml } from "./toml.ts"
+import { templateFiles, updateHint } from "./template.ts"
 
-/** One shipped phase: its phase.toml as data and its Markdown files by name. */
-interface Shipped {
-  readonly toml: unknown
-  readonly md: Readonly<Record<string, string>>
-}
+const { name: _name, ...phaseFields } = PhaseFile.fields
 
-/** The shipped phases, by name. */
-export const shippedPhases: Readonly<Record<string, Shipped>> = {
-  plan: { toml: planToml, md: { "prompt.md": planPrompt, "prd.md": planPrd } },
-  build: { toml: buildToml, md: { "prompt.md": buildPrompt } },
-  verify: { toml: verifyToml, md: { "prompt.md": verifyPrompt } },
-  review: { toml: reviewToml, md: { "prompt.md": reviewPrompt, "project.md": reviewProject } },
-  learn: { toml: learnToml, md: { "prompt.md": learnPrompt } },
-}
+/** One `[phases.<name>]` table: a phase file without its name, which is the table's key. */
+export const PhaseTable = Schema.Struct(phaseFields).annotate({
+  description: "A phase: the record it takes, what it puts out, and how long a session may run. Its prompt is phases/<name>/prompt.md.",
+})
 
-/** The shipped pipeline.toml, as data. */
-export const shippedPipeline: unknown = pipelineToml
+/** The `[phases]` table: one table per phase. */
+export const PhasesTable = Schema.Record(Schema.String, PhaseTable)
 
 const failed = (reason: string) => new AgentsError({ reason })
 
 const oneLine = (error: Schema.SchemaError) => error.message.replace(/\n\s*/g, " ")
 
-/** A TOML file as data; `{}` when there is none. */
-const readToml = (path: string) =>
-  Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
-    if (!(yield* fs.exists(path).pipe(Effect.orElseSucceed(() => false)))) return {}
-    const text = yield* fs.readFileString(path).pipe(Effect.mapError((e) => failed(`could not read ${path}: ${e.message}`)))
-    const parsed = parseToml(text)
-    if (Result.isFailure(parsed)) return yield* failed(`${path} is not TOML`)
-    return parsed.success
-  })
+const isTable = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
 
 /** The Markdown files in a folder, by name; none when there is no folder. */
 const readMarkdown = (dir: string) =>
@@ -90,7 +61,7 @@ const readMarkdown = (dir: string) =>
   })
 
 /** The folders under the machine's `phases/`; none when it has none. */
-const machinePhaseNames = (dir: string) =>
+const folderNames = (dir: string) =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -104,68 +75,73 @@ const machinePhaseNames = (dir: string) =>
     return out
   })
 
-/** One phase: the shipped files with the machine's over them. */
-const loadPhase = (name: string, dir: string) =>
+/** One phase: its table in config.toml and its files in `phases/<name>/`. */
+const loadPhase = (name: string, table: unknown, configPath: string, dir: string) =>
   Effect.gen(function*() {
     const path = yield* Path.Path
-    const shipped = shippedPhases[name]
-    const tomlPath = path.join(dir, "phase.toml")
-    const own = yield* readToml(tomlPath)
-    if ("agent" in own) {
-      return yield* failed(`phase ${name}: ${tomlPath} has an agent key; a phase never names its agent ([routes] in config.toml picks it)`)
+    const where = `${configPath} [phases.${name}]`
+    if (table === undefined) return yield* failed(`${configPath} has no [phases.${name}]; ${updateHint}`)
+    if (isTable(table) && "agent" in table) {
+      return yield* failed(`phase ${name}: ${where} has an agent key; a phase never names its agent ([routes] picks it)`)
     }
-    const decoded = Schema.decodeUnknownResult(PhaseFile)(mergeLayers(shipped?.toml ?? {}, own))
-    if (Result.isFailure(decoded)) return yield* failed(`phase ${name}: ${tomlPath}: ${oneLine(decoded.failure)}`)
-    if (decoded.success.name !== name) {
-      return yield* failed(`phase ${name}: ${tomlPath} names it ${decoded.success.name}; name and folder must match`)
+    const decoded = Schema.decodeUnknownResult(PhaseTable)(table)
+    if (Result.isFailure(decoded)) return yield* failed(`phase ${name}: ${where}: ${oneLine(decoded.failure)}; ${updateHint}`)
+    const md = yield* readMarkdown(dir)
+    // The files the template gives this phase are required: plan's prd.md, review's project.md.
+    const needed = ["prompt.md", ...Object.keys(templateFiles).filter((f) => f.startsWith(`phases/${name}/`)).map((f) => path.basename(f))]
+    const lacking = [...new Set(needed)].filter((file) => md[file] === undefined)
+    if (lacking.length > 0) {
+      return yield* failed(`phase ${name}: no ${lacking.map((file) => path.join(dir, file)).join(", ")}; ${updateHint}`)
     }
-    const md = { ...shipped?.md, ...(yield* readMarkdown(dir)) }
-    const prompt = md["prompt.md"]
-    if (prompt === undefined) return yield* failed(`phase ${name}: no prompt.md in ${dir}`)
     const files = Object.fromEntries(
       Object.entries(md).filter(([file]) => file !== "prompt.md").map(([file, text]) => [file.slice(0, -".md".length), text]),
     )
-    // Its skills: phases/<name>/skills/<skill>/SKILL.md, the machine's over the shipped ones.
-    const skills = phaseSkills(name, path.dirname(path.dirname(dir)))
-    const phase: Phase = { config: decoded.success, prompt, files, skills }
+    const phase: Phase = {
+      config: { name, ...decoded.success },
+      prompt: md["prompt.md"]!,
+      files,
+      skills: phaseSkills(name, path.dirname(path.dirname(dir))),
+    }
     return phase
   })
 
 /**
- * The phases, the pipeline's order and the intents, from the shipped files and the machine's in
- * `dir` (the folder that holds config.toml).
+ * The phases, the pipeline's order and the intents, from the config file's data (`raw`, read from
+ * `configPath`) and the `phases/` folder beside it.
  */
-export const loadPhases = (dir: string): Effect.Effect<PhaseSet, AgentsError, FileSystem.FileSystem | Path.Path> =>
+export const loadPhases = (
+  raw: Record<string, unknown>,
+  configPath: string,
+): Effect.Effect<PhaseSet, AgentsError, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function*() {
     const path = yield* Path.Path
-    const phasesDir = path.join(dir, "phases")
-    const fs = yield* FileSystem.FileSystem
-    const names = [...Object.keys(shippedPhases)]
-    for (const name of yield* machinePhaseNames(phasesDir)) {
-      if (names.includes(name)) continue
-      // A folder that ships with nothing is a phase only when it has a phase.toml; anything else
-      // there (drafts, notes) is skipped, never a reason to fail.
-      if (yield* fs.exists(path.join(phasesDir, name, "phase.toml")).pipe(Effect.orElseSucceed(() => false))) names.push(name)
-      else yield* Effect.logWarning(`skipped ${path.join(phasesDir, name)}: no phase.toml, and no phase ships by that name`)
+    const phasesDir = path.join(path.dirname(configPath), "phases")
+    if (raw.pipeline === undefined) return yield* failed(`${configPath} has no [pipeline] order; ${updateHint}`)
+    const pipeline = Schema.decodeUnknownResult(PipelineFile)(raw.pipeline)
+    if (Result.isFailure(pipeline)) return yield* failed(`${configPath} [pipeline]: ${oneLine(pipeline.failure)}; ${updateHint}`)
+
+    const intentsTable = isTable(raw.intents) ? raw.intents : {}
+    const noIntents = intentKinds.filter((k) => intentsTable[k] === undefined)
+    if (noIntents.length > 0) {
+      return yield* failed(`${configPath} has no ${noIntents.map((k) => `[intents.${k}]`).join(", ")}; ${updateHint}`)
+    }
+    const intents = Schema.decodeUnknownResult(IntentsFile)(intentsTable)
+    if (Result.isFailure(intents)) return yield* failed(`${configPath} [intents]: ${oneLine(intents.failure)}; ${updateHint}`)
+
+    const tables = isTable(raw.phases) ? raw.phases : {}
+    const names = [...new Set([...pipeline.success.order, ...Object.keys(tables)])]
+    for (const name of yield* folderNames(phasesDir)) {
+      if (!names.includes(name)) {
+        yield* Effect.logWarning(`skipped ${path.join(phasesDir, name)}: no [phases.${name}] in ${configPath}`)
+      }
     }
     // A phase that does not load is kept with its reason; only a session or command using it fails.
     const phases: Record<string, Phase> = {}
     const broken: Record<string, string> = {}
     for (const name of names) {
-      const loaded = yield* Effect.result(loadPhase(name, path.join(phasesDir, name)))
+      const loaded = yield* Effect.result(loadPhase(name, tables[name], configPath, path.join(phasesDir, name)))
       if (Result.isSuccess(loaded)) phases[name] = loaded.success
       else broken[name] = loaded.failure.reason
     }
-
-    const pipelinePath = path.join(dir, "pipeline.toml")
-    const pipeline = Schema.decodeUnknownResult(PipelineFile)(mergeLayers(shippedPipeline, yield* readToml(pipelinePath)))
-    if (Result.isFailure(pipeline)) return yield* failed(`${pipelinePath}: ${oneLine(pipeline.failure)}`)
-    const unknown = pipeline.success.order.filter((name) => phases[name] === undefined && broken[name] === undefined)
-    if (unknown.length > 0) return yield* failed(`${pipelinePath}: order names no such phase: ${unknown.join(", ")}`)
-
-    const intentsPath = path.join(dir, "intents.toml")
-    const intents = Schema.decodeUnknownResult(IntentsFile)(mergeLayers(builtInIntents, yield* readToml(intentsPath)))
-    if (Result.isFailure(intents)) return yield* failed(`${intentsPath}: ${oneLine(intents.failure)}`)
-
     return { order: pipeline.success.order, phases, broken, intents: intents.success }
   })

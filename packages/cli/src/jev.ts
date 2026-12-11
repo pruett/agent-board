@@ -11,7 +11,6 @@ import {
   Entries,
   IntentKind,
   intentKinds,
-  intentMeaning,
   type OpenProject,
   openProject,
   projectLine,
@@ -33,14 +32,13 @@ const organization =
 
 /**
  * The request body: the state Jev reads and the questions it answers. All wording lives here and in
- * the intents' meanings: `meanings`, from the loaded intents.toml (the machine's over the shipped
- * one; `meaningsOf`), the shipped ones when left out. Each open project is a line, `name: <PRD goal>
+ * the intents' meanings: `meanings`, from the machine's config.toml `[intents]` (`meaningsOf`). Each open project is a line, `name: <PRD goal>
  * · <ticket id>` (the name alone without a PRD); a bare name is a project without one.
  */
 export const request = (
   text: string,
   open: ReadonlyArray<OpenProject | string>,
-  meanings: Readonly<Record<IntentKind, string>> = intentMeaning,
+  meanings: Readonly<Record<IntentKind, string>>,
 ) => {
   const all = open.map((p): OpenProject => (typeof p === "string" ? { name: p } : p))
   const projects = all.map((p) => p.name)
@@ -111,14 +109,14 @@ const isOverloaded = (error: unknown) =>
 /**
  * Jev as the take-in classifier. `projects` lists the open projects when a request comes in, each
  * with its PRD's goal and ticket id when it has a PRD (`openProjects`). `meanings` gives the intents'
- * meanings for each call, read again each time so an edit to intents.toml applies to the next
- * request; the shipped meanings when left out.
+ * meanings for each call, read again each time so an edit to config.toml applies to the next
+ * request; when they cannot be read, the call proposes nothing.
  * A failed call proposes nothing and is logged: it is never read as an answer.
  */
 export const jevClassifier = (options: {
   readonly key: Redacted.Redacted<string>
   readonly projects: Effect.Effect<ReadonlyArray<OpenProject | string>>
-  readonly meanings?: Effect.Effect<Readonly<Record<IntentKind, string>>>
+  readonly meanings: Effect.Effect<Readonly<Record<IntentKind, string>>, unknown>
 }): Layer.Layer<Classifier> =>
   Layer.effect(
     Classifier,
@@ -135,7 +133,7 @@ export const jevClassifier = (options: {
       const propose = (text: string) =>
         Effect.gen(function*() {
           const projects = yield* options.projects
-          const meanings = options.meanings === undefined ? intentMeaning : yield* options.meanings
+          const meanings = yield* options.meanings
           const response = yield* HttpClientRequest.post("/v1/systemone").pipe(
             HttpClientRequest.bodyJsonUnsafe(request(text, projects, meanings)),
             client.execute,

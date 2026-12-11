@@ -45,8 +45,10 @@ One major per project, pinned in the repo, so two projects on different majors r
 To move to a new major: install its formula, set its port, change `.postgres-version` and `major`
 together, and restore a dump into it.
 
-Every setting is in `~/.config/agent-board/config.toml`, none in the shell's environment. Add a
-`[board]` table beside the top-level `url` and `token` (`agent-board init` writes those):
+Every setting is in the config folder `~/.config/agent-board/`, in its `config.toml`, none in the
+shell's environment (the folder is described under "Run agents on a machine"; `agent-board config
+init` writes it). Add a `[board]` table beside the top-level `url` and `token` (`agent-board init`
+writes those):
 
 ```toml
 url = "http://localhost:8788/api/board"
@@ -117,7 +119,9 @@ task for one of its roles and starts a fresh agent session for it; everything a 
 machine's PATH. While developing, `bun run agent-board <args>` runs it from source.
 
 **1. Set up the machine.** Writes the board settings into `~/.config/agent-board/config.toml`
-(`$XDG_CONFIG_HOME` if set; mode 600; refuses to replace them without `--force`):
+(`$XDG_CONFIG_HOME` if set; mode 600; refuses to replace them without `--force`). On a machine with
+no config folder it first writes the whole folder from the template, as `agent-board config init`
+does:
 
 ```sh
 agent-board init --url http://localhost:8788/api/board --token <token> --machine mac-1
@@ -131,7 +135,7 @@ agent-board init --url http://localhost:8788/api/board --token <token> --machine
 | `--token` | (required) | The board's token, shared by every role (`board serve` signs the owner in with it) |
 | `--max` | `4` | Sessions at once on this machine |
 | `--root` | `~/agent-board/work` | Where a session runs until its lead saves `working_directory.<machine>`: `<root>/<project>`, and `<root>/orchestrator` for the orchestrator |
-| `--agent` | `claude` | The agent command for every role, without the prompt (`config init` moves it into the agent settings) |
+| `--agent` | `claude` | The agent command for every role, without the prompt (applied under the file's own `roles`) |
 | `--print-flag` | `-p` | Headless: the flag put before the prompt |
 | `--log-dir` | `~/.local/state/agent-board/sessions` | Headless: where session logs go |
 | `--check-every` | `15` | Seconds between checks on a running session |
@@ -172,15 +176,38 @@ waited on them, and drops it from `project list`. Within a minute each machine's
 what its host keeps open for it (Herdr: the standing lead and the project's space). `project new
 <name>` brings it back with its context.
 
-**Everything a machine customizes: one file.** `~/.config/agent-board/config.toml` holds the board
-settings `init` writes and, beside them, every dynamic part of a session: harnesses, models, each
-role's model and prompt, every text the prompt is made of, and keys. Each session reads it fresh, so an edit applies to the next
-session without restarting the runner. `agent-board config init` adds the agent settings (the
-built-in defaults, the `commands` `init --agent` wrote moved in) as a commented file to edit in place, with the
-template and each role's prompt inline as multi-line strings, and writes `config.schema.json` beside
-it for editor completion (the file's first line, `#:schema ./config.schema.json`, points Taplo and
-Zed at it); `agent-board config show` prints what each role would run. `init --force` replaces only
-the board settings at the top and keeps the rest of the file as written, comments included. Older
+**Everything a machine customizes: one folder.** agent-board reads only `~/.config/agent-board/`
+(`$XDG_CONFIG_HOME/agent-board/`); nothing is built in. The folder is often a link into a dotfiles
+repo:
+
+```
+~/.config/agent-board/
+  config.toml          [board] [gateway] [harnesses] [models] [roles] [agents] [routes] [env] [prompt]
+                       [pipeline] order · [phases.<name>] takes/output/time_box · [intents.<name>]
+  config.schema.json   written by agent-board config init, for editors
+  phases/
+    plan/prompt.md  plan/prd.md
+    build/prompt.md
+    verify/prompt.md
+    review/prompt.md  review/project.md
+    learn/prompt.md
+    <name>/skills/<skill>/SKILL.md   (optional)
+```
+
+`config.toml` holds the board settings `init` writes and, beside them, every dynamic part of a
+session: harnesses, models, each role's model and prompt, every text the prompt is made of, the
+phases and intents, and keys. Each session reads the folder fresh, so an edit applies to the next
+session without restarting the runner. `agent-board config init` writes the whole folder from the
+template in this repo (`packages/cli/template/`: `config.toml` and `phases/`, embedded in the
+binary), commented to edit in place, and `config.schema.json` for editor completion (the file's
+first line, `#:schema ./config.schema.json`, points Taplo and Zed at it). After an upgrade,
+`agent-board config init --update` adds the keys `config.toml` lacks and the phase files the folder
+lacks, as the template writes them (comments included), and prints each one; it never changes a
+value or a file you have. A command that needs a key or file the folder lacks fails naming it, with
+`run agent-board config init --update`; `agent-board --help` and `config init` work with no folder.
+`agent-board config show` prints the folder, what each role would run, the phases, and any template
+key the file lacks. `init --force` replaces only the board settings at the top and keeps the rest
+of the file as written, comments included. Older
 layouts are not read: `config.json`, a `roles` list (now `serve`) and `typesafeApiKey` (now
 `TYPESAFE_API_KEY` in `[env]`); the CLI refuses a `config.toml` that still has one of those keys,
 naming it. The host is never stored: the runner and `up` start sessions where
@@ -247,23 +274,21 @@ done = '`agent-board done "<result>"`: what changed, where, how you checked it'
 | `routes` | The default agent per kind of task: `<phase> = "<agent>"` or `<phase>.<area> = "<agent>"` (`build.web`); no route: open for any bot to claim. The plan phase fills each PRD Tasks row's agent from these; `review` also routes the project's review |
 | `env` | Variables every session gets. A value `"$NAME"` is read from the runner's environment, and `"op://vault/item/field"` from 1Password by the runner: it reaches the session, shows as `[hidden]` in the prompt and is cut out of logs; one the runner cannot read fails the task with why |
 | `templateFile`, `defaultHarness` | The prompt template, a file (wins over `prompt.template`); the harness a role uses when nothing names one (`claude`) |
-| `prompt` | Every text a prompt is made of, built in from the defaults; override any one: `template` (`{{role}}`, `{{env}}`, `{{commands}}`, `{{role_prompt}}`, `{{notes}}`, `{{task}}`, `{{manual}}`), `idle` (the idle orchestrator's text), `commands.<verb>` (one line per verb), `reading`, `finishing` (`{{finishing_verbs}}`), `standing`, `notes`, `task.*` (the task section's headings and lines), `roles.<role>` (the built-in role prompts, below the board's description). A text is a string (a `'''` multi-line string for several lines) or an array of lines |
+| `prompt` | Every text a prompt is made of (the template writes them all; change any one): `template` (`{{role}}`, `{{env}}`, `{{commands}}`, `{{role_prompt}}`, `{{notes}}`, `{{task}}`, `{{manual}}`), `idle` (the idle orchestrator's text), `commands.<verb>` (one line per verb), `reading`, `finishing` (`{{finishing_verbs}}`), `standing`, `notes`, `task.*` (the task section's headings and lines), `roles.<role>` (the role prompts, below the board's description). A text is a string (a `'''` multi-line string for several lines) or an array of lines |
 
-`serve` lists the roles this machine's runner serves (older files call it `roles`, as a list, and
-still work). The agent settings layer over the built-in defaults (`packages/cli/config.defaults.toml`): tables merge key by key,
-arrays and values are replaced; a key can be replaced but not removed (TOML has no null). Roles themselves are fixed by the protocol
+`serve` lists the roles this machine's runner serves. The `commands` an older `init --agent` wrote
+still apply, under the file's own `roles`. Roles themselves are fixed by the protocol
 (who may assign, ask and answer whom); everything about how each one runs is here.
 `agent-board prompt show <role> [--task <id>]` prints the command and prompt a session would get.
 
-**Phases** (docs/design/phases.md): plan → build → verify → review → learn, each a folder
-shipped in `packages/cli/phases/<name>/` (`phase.toml` with `name`, `takes`, `output`, `time_box`;
-`prompt.md`; plan's `prd.md`, the PRD template; review's `project.md`, the prompt of the project's
-review, used for a phase task with no Tasks row), the order in `pipeline.toml` and the intents
-(`meaning`, `goes_to`, `do`) in `packages/protocol/intents.toml`. Files in
-`~/.config/agent-board/phases/<name>/` replace the shipped ones (`phase.toml` key by key), a new
-folder there adds a phase, and `~/.config/agent-board/pipeline.toml` and `intents.toml` layer over
-the shipped ones key by key. `agent-board prompt show <phase> [--task <id>]` prints a phase's
-prompt with what the runner can fill filled.
+**Phases** (docs/design/phases.md): plan → build → verify → review → learn, each a
+`[phases.<name>]` table in `config.toml` (`takes`, `output`, `time_box`) and a folder
+`~/.config/agent-board/phases/<name>/` (`prompt.md`; plan's `prd.md`, the PRD template; review's
+`project.md`, the prompt of the project's review, used for a phase task with no Tasks row; any
+`skills/<skill>/SKILL.md`). The order is `[pipeline] order` and the intents (`meaning`, `goes_to`,
+`do`) are `[intents.<intent>]`, both in `config.toml`. A new table with its folder adds a phase.
+`agent-board prompt show <phase> [--task <id>]` prints a phase's prompt with what the runner can
+fill filled.
 
 **What the runner does per phase, in code** (docs/design/phases.md, "Code, not prompts";
 `packages/runner/src/worktree.ts`). A session's phase is the one the board records on its task (the
@@ -339,7 +364,7 @@ line to the PRD's Log (the rules doc's, outside a project). Only the owner runs 
 with defaults, and a swarm table (each Tasks row's files and its build, verify and review agent:
 the row's agent, else `[routes]`, else open). `approve <project> [--agent T2=<agent>]...` (owner
 only) edits those rows in a new PRD version, labels the project approved and starts one build task
-per row; each done build task gets a verify task, then a review task (`pipeline.toml`). A failed
+per row; each done build task gets a verify task, then a review task (`[pipeline]`). A failed
 verify or review sends the row back to build with its findings. Once every row's review is done the
 board starts one review of the whole project (or `project review <name>` starts it), which asks the
 owner once to merge every PR, then learn. `report --project <name>` prints each row's state, PR,

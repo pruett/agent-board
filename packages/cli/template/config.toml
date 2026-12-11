@@ -1,5 +1,11 @@
-# The built-in agent settings, compiled into the CLI. A machine's ~/.config/agent-board/config.toml
-# layers over them: tables merge key by key, arrays and values are replaced.
+#:schema ./config.schema.json
+# This machine's agent-board config: ~/.config/agent-board/config.toml, with phases/ beside it.
+# agent-board reads only this folder; nothing is built in. `agent-board init` writes the board
+# settings (url, token, serve, ...) at the top; `agent-board config init` wrote the rest from the
+# template in the agent-board repo (packages/cli/template/). `agent-board config init --update` adds
+# keys and phase files a newer agent-board needs, and never changes what is here.
+# `agent-board config show` prints what each role would run, `agent-board prompt show <role|phase>`
+# the prompt it would get.
 
 defaultHarness = "claude"
 
@@ -78,15 +84,19 @@ build.backend = "claude"
 verify = "claude"
 review = "codex"
 
-# Per role: model, harness, args, env, prompt, and phase (a folder under phases/ whose prompt.md
-# the role's sessions get as their whole head, in place of prompt.template). None built in.
+# Per role: model, harness, args, env, prompt (wins over the board's role description; or
+# promptFile = "prompts/lead.md", beside this file), and phase (a phase whose phases/<phase>/prompt.md
+# the role's sessions get as their whole head, in place of prompt.template). None by default.
 [roles]
 
-# Variables every session gets. None built in.
+# Variables every session gets. A value "$NAME" is read from the runner's environment when a session
+# starts, and "op://vault/item/field" from 1Password by the runner (once per process); either is
+# hidden in the prompt. None by default.
 [env]
 
 # Every text a session's prompt is made of. Placeholders are {{name}}; see buildPrompt. A role with
-# a phase gets packages/cli/phases/<phase>/prompt.md instead (see buildPhasePrompt), with none of these.
+# a phase gets phases/<phase>/prompt.md instead (see buildPhasePrompt), with none of these.
+# `templateFile` (a top-level key) reads the template from a file instead.
 [prompt]
 template = '''
 You are the {{role}} in agent-board: owner → orchestrator → one lead per project → contributors
@@ -146,7 +156,7 @@ thread = "Thread"
 assigned = "Assigned from this task"
 tag = "This is task #{{task_id}}: pass `--task {{task_id}}` to assign, ask, wait, done and fail for it."
 
-# The built-in role prompts; the board's role description and roles.<role>.prompt win over them.
+# The role prompts; the board's role description and roles.<role>.prompt win over them.
 [prompt.roles]
 orchestrator = '''
 You are the orchestrator: the one agent between the owner and the projects. The owner talks to
@@ -254,3 +264,77 @@ You are a researcher: you find out one thing the project needs to know.
 - Does your result answer the question that was asked?
 - Can each claim be traced to a source?
 - Is it clear what is known, what is likely, and what is still open?'''
+
+# The phases' default order (docs/design/phases.md, "Phases"). An agent may enter at any phase.
+[pipeline]
+order = ["plan", "build", "verify", "review", "learn"]
+
+# One table per phase: the record it takes, what it puts out, and how long one session may run
+# (a number and s, m or h). Its prompt is phases/<name>/prompt.md beside this file, with any other
+# Markdown files there that the prompt names (plan's prd.md; review's project.md, the project's
+# review, for a task with no Tasks row). Skills: phases/<name>/skills/<skill>/SKILL.md. A phase
+# never names its agent: [routes] picks it. A new table with a phases/<name>/prompt.md adds a phase.
+[phases.plan]
+takes = "the owner's request"
+output = "a PRD with its Tasks, approved by the owner"
+time_box = "30m"
+
+[phases.build]
+takes = "one row of the approved PRD's Tasks"
+output = "an open PR that passes the repo's checks"
+time_box = "45m"
+
+[phases.verify]
+takes = "a build task's open PR"
+output = "evidence that the PR meets the PRD's acceptance and verify plan"
+time_box = "30m"
+
+[phases.review]
+takes = "a verified PR; or, with no Tasks row, the project once every PR is reviewed"
+output = "a verdict: approve with the PR merge-ready, or the problems, each with where and why; for the project, every PR merged and the project closed"
+time_box = "30m"
+
+[phases.learn]
+takes = "a closed project: every PR merged, its report"
+output = "updates to the org rules and the PRD's log from what the project taught"
+time_box = "15m"
+
+# The global intents: what the owner can want from a request (docs/design/phases.md, "Intents and
+# Jev"), one table each, in the order shown to the orchestrator and to Jev:
+# - meaning: what the intent means; Jev's criteria and `triage --schema` use this wording.
+# - goes_to: where a request with this intent goes.
+# - do: what the plan session does with it, shown under "Other intents" in its prompt. Empty for
+#   work: the plan prompt itself is what work does.
+[intents.question]
+meaning = "The owner wants an answer, such as a status or how something works; nothing is to be built or changed."
+goes_to = "plan: research, answer, stop"
+do = "research and answer it. No PRD."
+
+[intents.work]
+meaning = "The owner wants new work done: something built, fixed, researched or written."
+goes_to = "plan: PRD with Tasks, then the owner's approval, then build"
+do = ""
+
+[intents.change]
+meaning = "The owner changes, redirects, hurries or stops work that is already under way."
+goes_to = "plan: update the PRD (Tasks included); running tasks are told"
+do = """
+update the project's PRD, Tasks included, with `agent-board prd update`. A builder's
+  question or a task that keeps failing arrives here too."""
+
+[intents.rule]
+meaning = "The owner states a standing instruction for later work, such as how to name branches or what always needs a review."
+goes_to = "the org rules doc (rules update)"
+do = """
+add it to the org rules doc's Log with `agent-board remember <rule>` and tell the owner;
+  only the owner rewrites the rules doc (`agent-board rules update`)."""
+
+[intents.close]
+meaning = "The owner says a project is finished or should be shut down."
+goes_to = "review, for the whole project: merge every PR on the owner's yes, then close the project"
+do = "hand the project to its review with `agent-board project review <name>`; that review asks the owner once to merge every PR."
+
+[intents.unclear]
+meaning = "The message does not say what the owner wants, even to a careful reader."
+goes_to = "back to the owner with one question"
+do = "ask the owner one question, with your best guess."

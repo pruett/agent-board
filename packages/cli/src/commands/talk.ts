@@ -228,11 +228,10 @@ export const triage = Command.make(
   },
   Effect.fn(function*({ intent, schema, task, file, json }) {
     if (schema) {
-      // The machine's intents.toml over the shipped one: the meanings Jev is given too.
-      const meanings = yield* loadMachineAgents().pipe(
-        Effect.map((a) => meaningsOf(a.phases?.intents)),
-        Effect.orElseSucceed(() => meaningsOf(undefined)),
-      )
+      // The machine's config.toml [intents]: the meanings Jev is given too.
+      const agents = yield* loadMachineAgents()
+      if (agents.phases === undefined) return yield* new Refused({ message: agents.phasesError ?? "no intents loaded" })
+      const meanings = meaningsOf(agents.phases.intents)
       return yield* printJson({ meanings, schema: Schema.toJsonSchemaDocument(Intent, { onExcessProperty: "error" }).schema })
     }
     const body = yield* resolveText("intent", intent, file)

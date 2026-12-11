@@ -1,5 +1,0 @@
-# The build phase (docs/design/phases.md, "Phases"). A phase never names its agent.
-name = "build"
-takes = "one row of the approved PRD's Tasks"
-output = "an open PR that passes the repo's checks"
-time_box = "45m"

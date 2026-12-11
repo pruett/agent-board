@@ -89,7 +89,7 @@ other token stays out of `main`.
 An owner token calls `request`, `release_show`, `approve`, `rules_show`, `rules_update` and
 `get_skill`; any other verb is `403 NotAllowed`. `approve`, `release_show` and `rules_update` are
 the owner's alone: a lead's or contributor's is refused. `release_show` and `approve` plan with the
-gateway machine's `[routes]` and `pipeline.toml` (`gateway serve` reads them at start).
+gateway machine's `[routes]` and `[pipeline]` in config.toml (`gateway serve` reads them at start).
 
 ### Publish it with a Cloudflare Tunnel
 

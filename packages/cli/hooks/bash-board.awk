@@ -5,7 +5,7 @@
 # in bun/node/deno code, with /api/board, BOARD_URL or BOARD_TOKEN in the command; 0 (allow)
 # otherwise. Quoted text, heredoc bodies and search patterns are words, never commands.
 # Plain POSIX awk (macOS and Linux) and no single quote, so it fits in sh -c '...'.
-# config.defaults.toml carries this file verbatim: bun packages/cli/scripts/bash-hook.ts writes it.
+# The template config.toml (packages/cli/template/config.toml) carries this file verbatim: bun packages/cli/scripts/bash-hook.ts writes it.
 BEGIN { SQ = sprintf("%c", 39); NL = "\n" }
 { IN = IN $0 NL }
 END {

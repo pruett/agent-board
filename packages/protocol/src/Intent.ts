@@ -5,16 +5,17 @@
  * (Jev) may propose an intent first; the orchestrator confirms or corrects it.
  */
 import { Context, type Effect, Option, Schema } from "effect"
-import intentsFile from "../intents.toml" with { type: "toml" }
-
-/** Every intent, in the order shown to the orchestrator and to a classifier. `intents.toml` defines each. */
+/**
+ * Every intent, in the order shown to the orchestrator and to a classifier. The machine's
+ * config.toml defines each (`[intents.<intent>]`).
+ */
 export const intentKinds = ["question", "work", "change", "rule", "close", "unclear"] as const
 
 /** One intent. */
 export const IntentKind = Schema.Literals(intentKinds)
 export type IntentKind = typeof IntentKind.Type
 
-/** One intent's entry in `intents.toml`: what it means, where it goes, what the plan does with it. */
+/** One intent's table in config.toml: what it means, where it goes, what the plan does with it. */
 export const IntentEntry = Schema.Struct({
   /** What the intent means: Jev's criteria and the CLI's help. */
   meaning: Schema.String,
@@ -25,32 +26,19 @@ export const IntentEntry = Schema.Struct({
 })
 export type IntentEntry = typeof IntentEntry.Type
 
-/** `intents.toml`: one entry per intent, every intent present. */
+/** config.toml's `[intents]`: one table per intent, every intent present. */
 export const IntentsFile = Schema.Struct(
   Object.fromEntries(intentKinds.map((k) => [k, IntentEntry])) as { readonly [K in IntentKind]: typeof IntentEntry },
 )
 export type IntentsFile = typeof IntentsFile.Type
 
-/** The shipped intents, from `packages/protocol/intents.toml`; a malformed file fails at load. */
-export const builtInIntents: IntentsFile = Schema.decodeUnknownSync(IntentsFile)(intentsFile)
-
 /**
- * What each intent means: the one wording the role text, the CLI's help and a classifier's criteria
- * all use, so they never drift apart. From `intents.toml`.
+ * What each intent means in these intents (the machine's config.toml `[intents]`, as the CLI loads
+ * it): the one wording a classifier's criteria and `triage --schema` both use, so they never drift
+ * apart.
  */
-export const intentMeaning: Record<IntentKind, string> = Object.fromEntries(
-  intentKinds.map((k) => [k, builtInIntents[k].meaning]),
-) as Record<IntentKind, string>
-
-/**
- * What each intent means in these intents (the machine's `intents.toml` over the shipped one, as the
- * CLI loads it); the shipped meanings when none are given. Jev's criteria and `triage --schema` read
- * this, so a machine's intents.toml changes both.
- */
-export const meaningsOf = (intents: IntentsFile | undefined): Record<IntentKind, string> =>
-  intents === undefined
-    ? intentMeaning
-    : Object.fromEntries(intentKinds.map((k) => [k, intents[k].meaning])) as Record<IntentKind, string>
+export const meaningsOf = (intents: IntentsFile): Record<IntentKind, string> =>
+  Object.fromEntries(intentKinds.map((k) => [k, intents[k].meaning])) as Record<IntentKind, string>
 
 /** The intents the orchestrator may assign a lead from, in a project the intent names. */
 export const assignable: ReadonlyArray<IntentKind> = ["work", "change"]
