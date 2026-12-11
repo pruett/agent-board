@@ -239,18 +239,15 @@ export const runner = Command.make(
     const configPath = yield* settingsPath()
     // Every op:// value in the file, whatever its key ([board] databaseUrl, [gateway] boardToken,
     // tokens), is read now too, in this one unlock.
-    const share = yield* Effect.try({
-      try: () => startOpShare({ configPath, env: process.env, account: settings.opAccount }),
-      catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
-    }).pipe(
-      Effect.tap((started) =>
-        Effect.forEach(started.failed, (reason) =>
-          Effect.logWarning("a config file op:// value could not be read; processes that need it will run op", { reason }), { discard: true })
-      ),
-      Effect.map((started) => started.share),
-      Effect.tapError((reason) => Effect.logWarning("could not share 1Password values; other agent-board processes will run op", { reason })),
-      Effect.orElseSucceed(() => undefined),
-    )
+    // A reference that could not be read and a socket that could not be opened are each said.
+    const started = startOpShare({ configPath, env: process.env, account: settings.opAccount })
+    for (const reason of started.failed) {
+      yield* Effect.logWarning("a config file op:// value could not be read; processes that need it will run op", { reason })
+    }
+    if (started.shareFailed !== undefined) {
+      yield* Effect.logWarning("could not share 1Password values; other agent-board processes will run op", { reason: started.shareFailed })
+    }
+    const share = started.share
     const fallbackKey = orchestratorEnv.TYPESAFE_API_KEY ?? process.env.TYPESAFE_API_KEY
     const typesafeKey = fallbackKey === undefined || fallbackKey === "" ? undefined : Redacted.make(fallbackKey)
     const classifier = typesafeKey === undefined ? undefined : jevClassifier({

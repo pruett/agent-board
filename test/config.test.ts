@@ -1117,6 +1117,20 @@ esac
       }
     })
 
+    // #17079 finding 4: a socket that could not be opened dropped the per-reference failures.
+    test("the runner's start keeps each unread reference's reason when the socket cannot be opened", () => {
+      const home = mkdtempSync("/tmp/ab-opstart-")
+      const configPath = join(home, "config.toml")
+      writeFileSync(configPath, encodeToml({ ...good, token: TOKEN_REF, gateway: { boardToken: "op://v/missing/field" } }), { mode: 0o600 })
+      // The state folder's parent is a file, so the socket's folder cannot be made.
+      writeFileSync(join(home, "state"), "")
+      const started = startOpShare({ configPath, env: { PATH: fakeOp.PATH, XDG_STATE_HOME: join(home, "state") } })
+      expect(started.share).toBeUndefined()
+      expect(started.shareFailed).toBeString()
+      expect(started.failed).toHaveLength(1)
+      expect(started.failed[0]).toContain("op://v/missing/field")
+    })
+
     test("only the config file's op:// values are shared", () => {
       expect([...opRefsIn({ token: TOKEN_REF, url: "http://x", board: { databaseUrl: DB_REF }, env: { K: KEY_REF, N: "$N" }, serve: ["lead"] })].sort())
         .toEqual([DB_REF, KEY_REF, TOKEN_REF].sort())

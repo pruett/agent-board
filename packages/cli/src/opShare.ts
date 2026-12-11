@@ -115,13 +115,14 @@ export const serveOpShare = (options: {
  * any depth and under any key (so a new key cannot be left out), in the one unlock, then share them
  * on this environment's socket. `failed` holds the reason for each reference that could not be read
  * (a process that needs it runs `op` itself); `share` is undefined when the environment names no
- * state folder. A reference added to the file later is read on its first ask.
+ * state folder, or when the socket could not be opened: then `shareFailed` says why, and `failed` is
+ * still told. A reference added to the file later is read on its first ask.
  */
 export const startOpShare = (options: {
   readonly configPath: string
   readonly env: Env
   readonly account?: string | undefined
-}): { readonly share: OpShare | undefined; readonly failed: ReadonlyArray<string> } => {
+}): { readonly share: OpShare | undefined; readonly failed: ReadonlyArray<string>; readonly shareFailed?: string } => {
   const { configPath, env, account } = options
   const values = new Map<string, string>()
   const failed: Array<string> = []
@@ -132,18 +133,23 @@ export const startOpShare = (options: {
   }
   const path = opSocketPath(env)
   if (path === undefined) return { share: undefined, failed }
-  const share = serveOpShare({
-    path,
-    allowed: () => configOpRefs(configPath),
-    read: async (ref) => {
-      const known = values.get(ref)
-      if (known !== undefined) return Result.succeed(known)
-      const read = await readOpRefAsync(ref, env, account)
-      if (Result.isSuccess(read)) values.set(ref, read.success)
-      return read
-    },
-  })
-  return { share, failed }
+  try {
+    const share = serveOpShare({
+      path,
+      allowed: () => configOpRefs(configPath),
+      read: async (ref) => {
+        const known = values.get(ref)
+        if (known !== undefined) return Result.succeed(known)
+        const read = await readOpRefAsync(ref, env, account)
+        if (Result.isSuccess(read)) values.set(ref, read.success)
+        return read
+      },
+    })
+    return { share, failed }
+  } catch (cause) {
+    // The reads above are done either way: their failures are not lost with the socket's.
+    return { share: undefined, failed, shareFailed: cause instanceof Error ? cause.message : String(cause) }
+  }
 }
 
 /** How long a process waits for the runner: as long as the runner's own `op read` may take, and a little. */
