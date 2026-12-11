@@ -257,7 +257,13 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       if (parent === "owner") {
         // The owner hears it in the thread the work came from (for the orchestrator, its own task's
         // thread); this task waits, blocked, until the owner replies there and the runner lets it go.
-        const root = yield* ownerThread("ask", id)
+        const source = yield* sourceOf(board, id)
+        // A chain that reaches no thread of the owner's (a question from under a build task that
+        // `plan approve` made) starts one in main; answer and relay find it by its ab.about.
+        if (Option.isNone(source)) {
+          return approval ? yield* refuse("ask", `#${id} came from no thread of the owner's in main`) : yield* askInMain(id, mine, question)
+        }
+        const root = source.value
         const project = approval ? yield* approvalProject(id, mine) : undefined
         const text = project === undefined
           ? question

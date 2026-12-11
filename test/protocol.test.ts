@@ -934,6 +934,74 @@ describe("protocol-checks", () => {
     expect(await s.state(root.id)).toBe("ready")
   })
 
+  /**
+   * The #17446 chain: a build task `plan approve` made has no parent, so nothing above it is a thread
+   * of the owner's in main. Its implementer asks the lead, the lead's owner call goes to the
+   * orchestrator, and the orchestrator asks the owner.
+   */
+  const fromBuild = async (s: ReturnType<typeof session>) => {
+    const build = await s.run("orchestrator", Board.use((b) => b.createTask({
+      channel: workChannel("a"),
+      text: "T1 | a build row | x.ts | - | claude",
+      labels: { "ab.for": "implementer", "ab.from": "orchestrator", "ab.kind": "assign", "ab.project": "a" },
+    })))
+    await s.claim("implementer", ["a"])
+    await s.talk("implementer", build.id, (t) => t.fail("flaky"))
+    // The failure goes to the lead, who assigns the row again from it.
+    const failed = (await s.claim("lead", ["a"])).task
+    expect(failed.kind).toBe("failed")
+    expect(Option.getOrUndefined(failed.parent)).toBe(build.id)
+    const retry = await s.child(failed.id)
+    await s.claim("implementer", ["a"])
+    const q1 = await s.talk("implementer", retry.id, (t) => t.ask("which price table?"))
+    expect((await s.claim("lead", ["a"])).task.id).toBe(q1.id)
+    const q2 = await s.talk("lead", q1.id, (t) => t.ask("which price table? owner's call", { ownerCall: true }))
+    expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
+    // A1: posted in main, in a thread of its own.
+    const up = await s.talk("orchestrator", q2.id, (t) => t.ask("which price table?", { ownerCall: true }))
+    expect(up.channel).toBe("main")
+    expect(await s.state(q2.id)).toBe("blocked")
+    const thread = await s.run("owner", Board.use((b) => b.thread(MessageId.make(up.id))))
+    return { q1, q2, thread: MessageId.make(up.id), root: thread.root }
+  }
+
+  check("an owner call from under a build task with no owner thread above it starts one in main, which the owner reads and answers", async (s, tb) => {
+    const { q1, q2, thread, root } = await fromBuild(s)
+    // A6: it names the project and the task it is about.
+    expect(root.text).toBe("❓ a: which price table?")
+    expect(root.labels["ab.about"]).toBe(q2.id)
+    expect(root.labels["ab.owner-call"]).toBe("true")
+    // A2: in the owner's inbox, with its text.
+    const inbox = await s.run("owner", Read.use((r) => r.inbox()))
+    expect(inbox.map((t) => t.id)).toEqual([q2.id])
+    expect(inbox[0]!.brief).toContain("which price table?")
+    // A3: the owner answers by the task's id; the take-in watch wakes it with the answer.
+    await s.run("owner", Talk.use((t) => t.answer(q2.id, "the 2026 one")))
+    const reply = (await s.run("owner", Board.use((b) => b.thread(thread)))).replies.findLast((m) => m.text === "the 2026 one")!
+    expect(reply.labels["ab.answers"]).toBe(q2.id)
+    await tb.takeIn(thread)
+    expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
+    const seen = await s.run("orchestrator", Read.use((r) => r.thread(q2.id)), { task: q2.id })
+    expect(seen.messages.map((m) => m.text)).toContain(`answer: the 2026 one (owner's reply ${reply.id})`)
+    // The orchestrator passes it on, naming the owner's reply; the lead's question goes on.
+    await s.talk("orchestrator", q2.id, (t) => t.answer(q2.id, "the 2026 one (owner)", reply.id))
+    expect(await s.state(q2.id)).toBe("completed")
+    expect(await s.state(q1.id)).toBe("ready")
+    expect(await s.run("owner", Read.use((r) => r.inbox()))).toEqual([])
+  })
+
+  check("an owner call from under a build task: the orchestrator relays the owner's chat answer to it", async (s, tb) => {
+    const { q2, thread } = await fromBuild(s)
+    // A4
+    await s.run("orchestrator", Talk.use((t) => t.relay(q2.id, "the 2026 one")))
+    const reply = (await s.run("owner", Board.use((b) => b.thread(thread)))).replies.findLast((m) => m.text === "the 2026 one")!
+    expect(reply.labels).toMatchObject({ "ab.from": "owner", "ab.answers": q2.id, "ab.via": "orchestrator" })
+    await tb.takeIn(thread)
+    expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
+    await s.talk("orchestrator", q2.id, (t) => t.answer(q2.id, "the 2026 one (owner)", reply.id))
+    expect(await s.state(q2.id)).toBe("completed")
+  })
+
   check("1000 character failure raises failed ask", async (s) => {
     const { parent } = await s.lead()
     const one = await s.child(parent.id)
