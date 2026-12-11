@@ -12,8 +12,8 @@
  * Reads are synchronous: the runner's prompt is a pure function of what was read, and a skill
  * folder is a few small files.
  */
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { dirname, join, sep } from "node:path"
 import { type Skill, uniqueSkills } from "@agent-board/runner"
 
 /** A skill's name: its folder's, letters, digits, `.`, `_` and `-`. */
@@ -50,9 +50,30 @@ export const parseSkill = (name: string, text: string, source: string): Skill =>
   return { name, description: (fm.description ?? firstLine).replace(/\s+/g, " ").trim(), text, source }
 }
 
-/** The skills in a folder of skill folders, by name; none when there is no folder. */
-export const readSkillsDir = (dir: string, source: string): ReadonlyArray<Skill> => {
+/** Whether `path` is `root` or inside it. */
+const within = (root: string, path: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)
+
+/** The real path, or none when it can't be resolved. */
+const real = (path: string): string | undefined => {
+  try {
+    return realpathSync(path)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The skills in a folder of skill folders, by name; none when there is no folder. A skill is served
+ * from a file only: a skill folder or SKILL.md that is a symlink is skipped, and every path must
+ * resolve inside `base` (the repo or the phases folder the skills belong to), so a skills folder
+ * (or a folder above it) that links elsewhere serves nothing. Text from a repo is never a way to
+ * read another file on this machine.
+ */
+export const readSkillsDir = (dir: string, source: string, base: string = dir): ReadonlyArray<Skill> => {
   if (!isDir(dir)) return []
+  const realBase = real(base)
+  const realDir = real(dir)
+  if (realBase === undefined || realDir === undefined || !within(realBase, realDir)) return []
   let names: Array<string>
   try {
     names = readdirSync(dir).sort()
@@ -61,12 +82,18 @@ export const readSkillsDir = (dir: string, source: string): ReadonlyArray<Skill>
   }
   const out: Array<Skill> = []
   for (const name of names) {
-    const file = join(dir, name, "SKILL.md")
-    if (!skillNamePattern.test(name) || !existsSync(file)) continue
+    if (!skillNamePattern.test(name)) continue
+    const folder = join(dir, name)
+    const file = join(folder, "SKILL.md")
     try {
-      out.push(parseSkill(name, readFileSync(file, "utf8"), source))
+      if (!lstatSync(folder).isDirectory()) continue
+      const info = lstatSync(file)
+      if (!info.isFile()) continue
+      const realFile = real(file)
+      if (realFile === undefined || !within(realDir, realFile)) continue
+      out.push(parseSkill(name, readFileSync(realFile, "utf8"), source))
     } catch {
-      // An unreadable skill is skipped, never a reason to fail a session.
+      // A missing or unreadable skill is skipped, never a reason to fail a session.
     }
   }
   return out
@@ -75,15 +102,15 @@ export const readSkillsDir = (dir: string, source: string): ReadonlyArray<Skill>
 /** One phase's skills: the machine's (`<configDir>/phases/<phase>/skills`) over the shipped ones. */
 export const phaseSkills = (phase: string, configDir: string | undefined, shippedDir: string = shippedPhasesDir): ReadonlyArray<Skill> =>
   [...uniqueSkills([
-    ...(configDir === undefined ? [] : readSkillsDir(join(configDir, "phases", phase, "skills"), `phase ${phase} (${configDir})`)),
-    ...readSkillsDir(join(shippedDir, phase, "skills"), `phase ${phase}`),
+    ...(configDir === undefined ? [] : readSkillsDir(join(configDir, "phases", phase, "skills"), `phase ${phase} (${configDir})`, configDir)),
+    ...readSkillsDir(join(shippedDir, phase, "skills"), `phase ${phase}`, shippedDir),
   ])].sort((a, b) => a.name.localeCompare(b.name))
 
 /** The task repo's skills: its `.agents/skills`, then its `.claude/skills`. */
 export const repoSkills = (repo: string): ReadonlyArray<Skill> =>
   uniqueSkills([
-    ...readSkillsDir(join(repo, ".agents", "skills"), `repo ${repo}`),
-    ...readSkillsDir(join(repo, ".claude", "skills"), `repo ${repo}`),
+    ...readSkillsDir(join(repo, ".agents", "skills"), `repo ${repo}`, repo),
+    ...readSkillsDir(join(repo, ".claude", "skills"), `repo ${repo}`, repo),
   ])
 
 /** The repo a directory is in: the nearest folder up with a `.git`; the directory itself when none. */

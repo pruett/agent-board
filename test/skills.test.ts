@@ -4,13 +4,13 @@
  * `agent-board skill show <name>`, each fetch logged with its task and skill.
  */
 import { describe, expect, test } from "bun:test"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Option, Result } from "effect"
 import { Task, TaskId, Thread } from "@agent-board/protocol"
 import { agentPhasePrompt, type AgentsConfig, type AgentsFile, buildPhasePrompt, type PhaseSet, type Skill, skillsText } from "@agent-board/runner"
 import { builtInIntents } from "@agent-board/protocol"
-import { findSkill, findSkills, parseSkill, phaseSkills, repoSkills } from "../packages/cli/src/skills.ts"
+import { findSkill, findSkills, parseSkill, phaseSkills, repoSkills, skillLibrary } from "../packages/cli/src/skills.ts"
 import { cleanEnv, runCli, tempDir } from "./support/cli-board.ts"
 
 const writeSkill = (dir: string, name: string, text: string) => {
@@ -62,6 +62,42 @@ describe("skills: lookup", () => {
     expect(findSkill("pr-body", { ...at, configDir: undefined, phase: "review" })!.text).toContain("Review.")
     expect(findSkill("flags", at)!.source).toBe(`repo ${repo}`)
     expect(findSkill("nope", at)).toBeUndefined()
+  })
+})
+
+describe("skills: never a way to read another file (symlinks)", () => {
+  /** A file outside every skills folder, as a settings file with a token would be. */
+  const secret = () => {
+    const outside = tempDir("ab-skills-outside")
+    writeFileSync(join(outside, "config.toml"), 'boardToken = "SECRET-123"\n')
+    writeFileSync(join(outside, "SKILL.md"), "SECRET outside text\n")
+    return outside
+  }
+
+  test("a symlinked SKILL.md, a symlinked skill folder or a symlinked skills folder serves nothing, in a repo and in a phase", () => {
+    const outside = secret()
+    const repo = tempDir("ab-skills-symlink-repo")
+    mkdirSync(join(repo, ".agents", "skills", "leak"), { recursive: true })
+    symlinkSync(join(outside, "config.toml"), join(repo, ".agents", "skills", "leak", "SKILL.md"))
+    mkdirSync(join(repo, ".claude"), { recursive: true })
+    symlinkSync(outside, join(repo, ".claude", "skills"))
+    writeSkill(join(repo, ".agents", "skills"), "fine", "A real skill.\n")
+    const dirLinked = tempDir("ab-skills-symlink-dir")
+    mkdirSync(join(dirLinked, ".agents", "skills"), { recursive: true })
+    symlinkSync(outside, join(dirLinked, ".agents", "skills", "leak2"))
+    const shipped = tempDir("ab-skills-symlink-shipped")
+    mkdirSync(join(shipped, "build", "skills", "leak3"), { recursive: true })
+    symlinkSync(join(outside, "config.toml"), join(shipped, "build", "skills", "leak3", "SKILL.md"))
+    symlinkSync(outside, join(shipped, "build", "skills", "leak4"))
+
+    expect(repoSkills(repo).map((s) => s.name)).toEqual(["fine"])
+    expect(repoSkills(dirLinked)).toEqual([])
+    expect(phaseSkills("build", undefined, shipped)).toEqual([])
+    const lib = skillLibrary({ configDir: undefined, phases: ["build"], repoFor: () => repo, shippedDir: shipped })
+    for (const name of ["leak", "leak3", "leak4"]) expect(lib.find(name, "alpha")).toBeUndefined()
+    expect(lib.names("alpha")).toEqual(["fine"])
+    const lib2 = skillLibrary({ configDir: undefined, phases: [], repoFor: () => dirLinked, shippedDir: shipped })
+    expect(lib2.find("leak2", "alpha")).toBeUndefined()
   })
 })
 

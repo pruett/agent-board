@@ -5,7 +5,7 @@
  * main. `get_skill` gives any token a skill's text, and its log line names the task and the skill.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { type Context, Effect, Exit, Layer, Redacted, Scope } from "effect"
 import { McpClient, McpProtocol, type McpSchema } from "effect/ai"
@@ -204,6 +204,35 @@ describe("gateway: get_skill", () => {
     const missing = await call(gw, "get_skill", impl.plaintext, { name: "nope" })
     expect(missing).toMatchObject({ status: 403, body: { reason: "NotFound", message: "no skill nope; there are: pr-body, web-e2e" } })
     expect((await call(gw, "get_skill", impl.plaintext, { name: "../etc" })).status).toBe(400)
+    await gw.dispose()
+  })
+
+  test("a symlinked SKILL.md or skill folder in a repo serves nothing over HTTP or MCP: never a file outside the skills folder", async () => {
+    const outside = tempDir("ab-gw-skills-outside")
+    writeFileSync(join(outside, "config.toml"), 'boardToken = "SECRET-123"\n')
+    writeFileSync(join(outside, "SKILL.md"), "SECRET outside text\n")
+    const root = tempDir("ab-gw-skills-symlinks")
+    mkdirSync(join(root, P, ".agents", "skills", "leak"), { recursive: true })
+    symlinkSync(join(outside, "config.toml"), join(root, P, ".agents", "skills", "leak", "SKILL.md"))
+    mkdirSync(join(root, P, ".claude", "skills"), { recursive: true })
+    symlinkSync(outside, join(root, P, ".claude", "skills", "leak2"))
+    const gw = makeGateway(
+      {
+        board: { url: tb.url, token: Redacted.make(GATEWAY_TOKEN) },
+        skills: skillLibrary({ configDir: undefined, phases: [], repoFor: (project) => join(root, project), shippedDir: tempDir("ab-gw-none") }),
+        log: (line) => lines.push(line),
+      },
+      Layer.succeedContext(store),
+      tb.httpClient,
+    )
+    const impl = await token("implementer", P)
+    for (const name of ["leak", "leak2"]) {
+      const http = await call(gw, "get_skill", impl.plaintext, { name })
+      expect(http).toMatchObject({ status: 403, body: { reason: "NotFound", message: `no skill ${name}; there are none` } })
+      const mcp = await mcpTool(gw, impl.plaintext, "get_skill", { name })
+      expect(mcp).toMatchObject({ isError: true, body: { reason: "NotFound" } })
+      expect(JSON.stringify([http, mcp])).not.toContain("SECRET")
+    }
     await gw.dispose()
   })
 
