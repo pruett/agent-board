@@ -34,12 +34,13 @@ Bot token records live in the board's Postgres, so the gateway runs where `[boar
    channels and context but not `main`:
 
    ```sh
-   bun adapters/auth-token/src/mint.ts gateway '{"p/": "all", "context/": ["read","post","react","label"]}'
+   agent-board board mint gateway --can '{"p/": "all", "context/": ["read","post","react","label"]}' \
+     --op "op://Personal/Agent Board/gateway_token"
    ```
 
-   It prints the token once and its `[board] tokens` entry. Put the token in 1Password (say
-   `op://Personal/Agent Board/gateway_token`) and add the entry to `[board] tokens` (the JSON object of
-   sha256 → `{id, handle, can}`), then restart `agent-board board serve`. `p/` needs `all` (claim,
+   It writes the token to 1Password (without `--op` it prints it once) and merges its entry into
+   config.toml's `[board] tokens` (the JSON object of sha256 → `{id, handle, can}`), on that line
+   only; then restart `agent-board board serve`. `p/` needs `all` (claim,
    complete, block, cancel); without `main` in its `can`, the board itself refuses the gateway
    there, whatever a bot sends.
 
@@ -77,11 +78,13 @@ other token stays out of `main`.
    running tasks, and the build tasks `approve` starts):
 
    ```sh
-   bun adapters/auth-token/src/mint.ts gateway-owner '{"main": ["read","post","label"], "p/": ["read","post","react","label"], "context/": ["read","post","react","label"]}'
+   agent-board board mint gateway-owner \
+     --can '{"main": ["read","post","label"], "p/": ["read","post","react","label"], "context/": ["read","post","react","label"]}' \
+     --op "op://Personal/Agent Board/gateway_owner_token"
    ```
 
-   Add its entry to `[board] tokens`, keep the token in 1Password, and set
-   `[gateway] ownerBoardToken` to it. The gateway uses it only for an owner token's calls; bots' calls
+   Then set
+   `[gateway] ownerBoardToken` to that reference and restart `board serve` and `gateway serve`. The gateway uses it only for an owner token's calls; bots' calls
    keep the first token, which the board refuses in `main`. Without `ownerBoardToken` the gateway
    refuses owner tokens (403, saying so).
 2. `agent-board token new --role owner --machine phone --op op://…`.

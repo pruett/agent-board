@@ -72,6 +72,7 @@
         "@agent-board/host-rex": "workspace:*",
         "@agent-board/protocol": "workspace:*",
         "@agent-board/runner": "workspace:*",
+        "@board/auth-token": "workspace:*",
         "@effect/platform-bun": "4.2.1",
         "effect": "4.2.1",
       },
