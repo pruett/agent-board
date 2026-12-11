@@ -1130,6 +1130,33 @@ describe("protocol-checks", () => {
     expect(relayed.labels).toMatchObject({ "ab.from": "owner", "ab.answers": two.call.id, "ab.via": "orchestrator" })
     await tb.takeIn(MessageId.make(up2.id))
     expect(await s.state(two.call.id)).toBe("ready")
+
+    // A follow-up from the same question goes in the thread its first ask started, not a new one.
+    expect((await s.claim("orchestrator")).task.id).toBe(two.call.id)
+    const again = await s.talk("orchestrator", two.call.id, (t) => t.ask("round half up?", { ownerCall: true }))
+    expect(again.id).toBe(up2.id)
+    expect((await main(MessageId.make(up2.id))).replies.map((m) => m.text)).toContain("❓ round half up?")
+    expect((await s.run("owner", Read.use((r) => r.inbox()))).map((t) => t.id)).toContain(two.call.id)
+  })
+
+  check("an orchestrator's plain question from under no owner thread starts one in main, not marked an owner call", async (s) => {
+    const build = await s.run("owner", Board.use((b) => b.createTask({
+      channel: workChannel("a"),
+      text: "T1 build",
+      labels: { "ab.for": "implementer", "ab.from": "owner", "ab.kind": "assign", "ab.project": "a", "ab.phase": "build", "ab.row": "T1" },
+    })))
+    const q = await s.run("owner", Board.use((b) => b.createTask({
+      channel: "p/a",
+      text: "which region?",
+      labels: { "ab.for": "orchestrator", "ab.from": "lead", "ab.kind": "ask", "ab.project": "a", "ab.parent": build.id, "ab.about": build.id },
+    })))
+    expect((await s.claim("orchestrator")).task.id).toBe(q.id)
+    const up = await s.talk("orchestrator", q.id, (t) => t.ask("which region?"))
+    const root = (await s.run("owner", Board.use((b) => b.thread(MessageId.make(up.id))))).root
+    expect(root.channel).toBe("main")
+    expect(root.text).toBe("❓ a: which region?")
+    expect(root.labels["ab.owner-call"]).toBeUndefined()
+    expect(await s.state(q.id)).toBe("blocked")
   })
 
   check("an orchestrator's own question to the owner blocks its request", async (s, tb) => {

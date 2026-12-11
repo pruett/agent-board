@@ -82,11 +82,13 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       return new TaskRef({ id: made.id, channel: made.channel })
     })
 
+    const noOwnerThread = (id: TaskId) => `#${id} came from no thread of the owner's in main`
+
     /** The owner's thread in main that a task serves; refused when there is none. */
     const ownerThread = (verb: Verb, id: TaskId) =>
       sourceOf(board, id).pipe(
         Effect.flatMap(Option.match({
-          onNone: () => refuse(verb, `#${id} came from no thread of the owner's in main`),
+          onNone: () => refuse(verb, noOwnerThread(id)),
           onSome: (root) => Effect.succeed(root),
         })),
       )
@@ -204,11 +206,12 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       })
 
     /**
-     * An owner call from a project-level phase task: a new thread in main, `❓ <project>: <question>`,
-     * labelled `ab.asking` with this task, which waits, blocked. The owner answers in that thread; the
-     * take-in watch passes the answer on and lets the task go, as for any question in main.
+     * A question to the owner from a task under no thread of the owner's (a project-level phase task,
+     * or a build task `plan approve` made): a new thread in main, `❓ <project>: <question>`, labelled
+     * `ab.about` and `ab.asking` with this task, which waits, blocked. The owner answers in that thread;
+     * the take-in watch passes the answer on and lets the task go, as for any question in main.
      */
-    const askInMain = (id: TaskId, mine: BoardTask, question: string) =>
+    const askInMain = (id: TaskId, mine: BoardTask, question: string, ownerCall: Labels) =>
       Effect.gen(function*() {
         const project = mine.labels[label.project]
         const text = `${project === undefined ? "" : `${project}: `}${question}`
@@ -219,7 +222,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
             [label.from]: role,
             [label.kind]: "ask",
             [label.about]: id,
-            [label.ownerCall]: "true",
+            ...ownerCall,
             [label.asking]: askingValue([id]),
             ...(project === undefined ? {} : { [label.project]: project }),
           }),
@@ -242,7 +245,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       if (phase !== undefined && phase !== "plan" && mine.labels[label.row] === undefined && options.ownerCall === true && !approval) {
         // A project-level phase task (the project's review, learn) came from no thread of the owner's:
         // its owner call starts one in main, which the take-in watch wakes it from.
-        return yield* askInMain(id, mine, question)
+        return yield* askInMain(id, mine, question, ownerCall)
       }
       if (phase !== undefined && phase !== "plan" && !approval) {
         // A builder's question changes the plan: it starts a plan `change` run, not a lead's answer.
@@ -257,7 +260,12 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       if (parent === "owner") {
         // The owner hears it in the thread the work came from (for the orchestrator, its own task's
         // thread); this task waits, blocked, until the owner replies there and the runner lets it go.
-        const root = yield* ownerThread("ask", id)
+        const source = yield* sourceOf(board, id)
+        if (Option.isNone(source)) {
+          if (approval) return yield* refuse("ask", noOwnerThread(id))
+          return yield* askInMain(id, mine, question, ownerCall)
+        }
+        const root = source.value
         const project = approval ? yield* approvalProject(id, mine) : undefined
         const text = project === undefined
           ? question
