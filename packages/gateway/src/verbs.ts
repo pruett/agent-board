@@ -11,11 +11,13 @@
  * What a bot posts is untrusted text: capped in size, free of control characters, and stored as
  * plain text, never interpreted.
  *
- * An owner token (no project) calls only what its verbs' `who` allows it: `request`, the rules doc
- * and `get_skill`; a bot token never calls those marked `owner`.
+ * An owner token (no project) calls only what its verbs' `who` allows it: `request`, `approve`,
+ * `release_show`, the rules doc and `get_skill`; a bot token never calls those marked `owner`.
  */
 import { Context, DateTime, Effect, Option, Schema } from "effect"
 import {
+  type Approval,
+  Approval as ApprovalService,
   Board,
   type BoardError,
   type BoardTask,
@@ -36,6 +38,9 @@ import {
   parentOf,
   projectChannel,
   type Read,
+  type ReleasePlan,
+  type ReleaseRequest,
+  releaseText,
   Read as ReadService,
   recordHolder,
   RoleDescription,
@@ -56,7 +61,7 @@ import type { ResolvedBot } from "@agent-board/bot-tokens"
 import { Conflict, Refused, type VerbError } from "./errors.ts"
 
 /** The protocol's services, as the bot, over the gateway's own board token. */
-export type Protocol = Talk | Read | Entries | Claims | Board | Caller
+export type Protocol = Talk | Read | Entries | Claims | Approval | Board | Caller
 
 /** A skill as `get_skill` gives it; where it was found goes only in the log. */
 export interface SkillFound {
@@ -94,6 +99,8 @@ export class Session extends Context.Service<Session, {
   readonly skills: SkillLibrary
   /** The skill this call fetched, for its log line. */
   readonly noteSkill: (skill: string) => Effect.Effect<void>
+  /** The routes and pipeline order `release_show` and `approve` plan with; none: both are refused. */
+  readonly releasePlan?: ReleasePlan | undefined
 }>()("@agent-board/gateway/Session") {}
 
 // ---------------------------------------------------------------------------------------------
@@ -321,13 +328,20 @@ const fail = verb({
 const ask = verb({
   name: "ask",
   description:
-    "Ask the role above about a task this token holds, with your recommendation, rather than guess; the task waits (and its claim ends) until answered, then claim gives it back with the answer in its thread. ownerCall: only the owner can decide it (a lead's question).",
-  payload: Schema.Struct({ task: TaskIdIn, question: Text, ownerCall: Schema.optionalKey(Schema.Boolean) }),
+    "Ask the role above about a task this token holds, with your recommendation, rather than guess; the task waits (and its claim ends) until answered, then claim gives it back with the answer in its thread. ownerCall: only the owner can decide it (a lead's question). approval: intake asks the owner to approve the project's saved PRD (an owner call); the owner answers with approve.",
+  payload: Schema.Struct({
+    task: TaskIdIn,
+    question: Text,
+    ownerCall: Schema.optionalKey(Schema.Boolean),
+    approval: Schema.optionalKey(Schema.Boolean),
+  }),
   success: TaskRef,
   posting: true,
-  handler: ({ task, question, ownerCall }) =>
+  handler: ({ task, question, ownerCall, approval }) =>
     Effect.gen(function*() {
-      return yield* onHeld(task, TalkService.use((t) => t.ask(question, ownerCall === undefined ? {} : { ownerCall })))
+      // An approval ask is an owner call, as `agent-board ask --approval` makes it.
+      const options = { ...(ownerCall || approval ? { ownerCall: true } : {}), ...(approval ? { approval: true } : {}) }
+      return yield* onHeld(task, TalkService.use((t) => t.ask(question, options)))
     }),
 })
 
@@ -600,6 +614,113 @@ const request = verb({
     }),
 })
 
+// ---------------------------------------------------------------------------------------------
+// The one human gate: the release request and the owner's approval (docs/design/phases.md).
+
+/** A release request as `release_show` gives it (and `release show --json` prints): the text, then each part. */
+export const ReleaseShown = Schema.Struct({
+  project: Schema.String,
+  version: Schema.Number,
+  goal: Schema.NullOr(Schema.String),
+  decisions: Schema.Array(Schema.Struct({ text: Schema.String, default: Schema.optionalKey(Schema.String), blocking: Schema.Boolean })),
+  phases: Schema.Array(Schema.String),
+  swarm: Schema.Array(Schema.Struct({
+    task: Schema.String,
+    what: Schema.String,
+    files: Schema.Array(Schema.String),
+    after: Schema.Array(Schema.String),
+    area: Schema.optionalKey(Schema.String),
+    agents: Schema.Record(Schema.String, Schema.NullOr(Schema.String)),
+  })),
+  problems: Schema.Array(Schema.String),
+  /** The release request as `release show` prints it. */
+  text: Schema.String,
+})
+
+/** A release request in `ReleaseShown`'s shape. */
+export const releaseShown = (r: ReleaseRequest): typeof ReleaseShown.Type => ({
+  project: r.project,
+  version: r.version,
+  goal: r.goal ?? null,
+  decisions: r.decisions.map((d) => ({ text: d.text, ...(d.default === undefined ? {} : { default: d.default }), blocking: d.blocking })),
+  phases: [...r.phases],
+  swarm: r.swarm.map(({ row, agents }) => ({
+    task: row.id,
+    what: row.what,
+    files: [...row.files],
+    after: [...row.after],
+    ...(row.area === undefined ? {} : { area: row.area }),
+    agents: Object.fromEntries(Object.entries(agents).map(([phase, agent]) => [phase, agent ?? null])),
+  })),
+  problems: [...r.problems],
+  text: releaseText(r),
+})
+
+/** What `approve` did, as `approve --json` prints it. */
+export const ApprovedShown = Schema.Struct({
+  project: Schema.String,
+  version: Schema.Number,
+  tasks: Schema.Array(Schema.Struct({ row: Schema.String, id: Schema.String, agent: Schema.NullOr(Schema.String) })),
+  answered: Schema.Array(Schema.String),
+})
+
+/** The plan the gateway was given, or a refusal saying it has none. */
+const planned = Effect.gen(function*() {
+  const { releasePlan } = yield* Session
+  if (releasePlan === undefined) {
+    return yield* refuse("NotAllowed", "this gateway has no release plan ([routes] and pipeline.toml); serve it with agent-board gateway serve")
+  }
+  return releasePlan
+})
+
+/** A row and its agent, as `approve --agent T2=grok-cloud` names them. */
+const OverrideIn = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9_-]{1,32}=[A-Za-z0-9_.-]{1,64}$/, { message: "must be <row>=<agent>, like T2=grok-cloud" }),
+)
+
+const release_show = verb({
+  name: "release_show",
+  description:
+    "The owner's: the release request for a project, made by the board from its PRD: the goal, open decisions with defaults, and who builds, verifies and reviews each task. Read it before approve. Only an owner token may.",
+  payload: Schema.Struct({ project: ProjectIn }),
+  success: ReleaseShown,
+  posting: false,
+  who: "owner",
+  handler: ({ project }) =>
+    Effect.gen(function*() {
+      const plan = yield* planned
+      return releaseShown(yield* asBot(ApprovalService.use((a) => a.release(project, plan))))
+    }),
+})
+
+const approve = verb({
+  name: "approve",
+  description:
+    "The owner's: approve a project's PRD, as `agent-board approve` does. The board labels it approved and starts one build task per row of its Tasks (each then verified and reviewed). agents: change a row's agent first, as <row>=<agent> (T2=grok-cloud), which writes a new PRD version. Only an owner token may; refused when the PRD has problems (see release_show) or is approved already.",
+  payload: Schema.Struct({
+    project: ProjectIn,
+    agents: Schema.optionalKey(Schema.Array(OverrideIn).check(Schema.isMaxLength(50, { message: "at most 50 overrides" }))),
+  }),
+  success: ApprovedShown,
+  posting: true,
+  who: "owner",
+  handler: ({ project, agents }) =>
+    Effect.gen(function*() {
+      const plan = yield* planned
+      const overrides = (agents ?? []).map((a) => {
+        const [row, agent] = a.split("=") as [string, string]
+        return { row, agent }
+      })
+      const done = yield* asBot(staleIsConflict(ApprovalService.use((a) => a.approve(project, plan, overrides))))
+      return {
+        project: done.project,
+        version: done.version,
+        tasks: done.tasks.map((t) => ({ row: t.row, id: t.id, agent: t.agent ?? null })),
+        answered: [...done.answered],
+      }
+    }),
+})
+
 /** A skill's name: its folder's. */
 const SkillNameIn = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, { message: "must be a skill name" }))
 
@@ -662,6 +783,8 @@ export const verbs = {
   rules_show,
   rules_update,
   request,
+  release_show,
+  approve,
   get_skill,
 } as const
 

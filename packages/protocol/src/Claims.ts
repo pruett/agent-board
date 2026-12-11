@@ -55,6 +55,18 @@ export interface NextOptions {
   readonly projects?: ReadonlyArray<string>
   /** Tasks not to claim: the runner's own, whose sessions it still supervises. */
   readonly exclude?: ReadonlyArray<string>
+  /**
+   * Only tasks routed to one of these agents (`ab.agent`), or to none (open): a runner names the
+   * agents it starts locally, so a task for a cloud agent stays for its cloud host or a pull bot.
+   * Absent: any task, whatever its agent.
+   */
+  readonly agents?: ReadonlyArray<string>
+}
+
+/** Where a phase task's session works, written on it when its worktree is made (`ab.branch`, `ab.workspace`). */
+export interface StartedWorkspace {
+  readonly path: string
+  readonly branch: string
 }
 
 /** How a task failed, beyond its reason. */
@@ -85,9 +97,11 @@ export class Claims extends Context.Service<Claims, {
   resetRestarts(task: Task): Effect.Effect<void, BoardError>
   /**
    * Post the one start line in the task's thread (`started · <machine> · <where>`), and record the
-   * session on the task so a runner started later can pick it up.
+   * session on the task so a runner started later can pick it up. With a workspace (a build
+   * session's worktree), label the task `ab.branch` and `ab.workspace`, which the next phase's
+   * task inherits.
    */
-  started(claim: Claim, where: string, session: RecordedSession): Effect.Effect<void, BoardError>
+  started(claim: Claim, where: string, session: RecordedSession, workspace?: StartedWorkspace): Effect.Effect<void, BoardError>
   /**
    * The open tasks for these roles with a session recorded on this caller's machine: claimed under
    * the claim the session started with, or ready again because that claim lapsed. Tasks claimed

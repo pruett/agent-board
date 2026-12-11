@@ -7,6 +7,7 @@
 import { Console, Effect, Option } from "effect"
 import { Command, Flag } from "effect/cli"
 import { Refused } from "../errors.ts"
+import { releasePlan } from "./approve.ts"
 import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { shippedPhases } from "../phases.ts"
@@ -58,12 +59,15 @@ export const serve = Command.make(
         return existsSync(repo) ? repo : undefined
       },
     })
+    // release_show and approve: this machine's [routes] and pipeline order, as `approve` reads them here.
+    const plan = yield* releasePlan
     yield* Effect.scoped(Effect.gen(function*() {
       const gw = makeGateway(
         {
           board: { url: config.boardUrl, token: config.boardToken, ownerToken: Option.getOrUndefined(config.ownerBoardToken) },
           limits: config.limits,
           skills,
+          releasePlan: plan,
         },
         layerPostgresUrl(board.value.databaseUrl),
       )

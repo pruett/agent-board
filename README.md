@@ -263,9 +263,17 @@ the shipped ones key by key. `agent-board prompt show <phase> [--task <id>]` pri
 prompt with what the runner can fill filled; placeholders it cannot fill yet stay as written.
 
 **What the runner does per phase, in code** (docs/design/phases.md, "Code, not prompts";
-`packages/runner/src/worktree.ts`). A session's phase is the one the board records on its task (a
-`phase` field, or the label `ab.phase`, read defensively until the protocol declares it), else its
-role's `roles.<role>.phase`; a role with no phase runs as before.
+`packages/runner/src/worktree.ts`). A session's phase is the one the board records on its task (the
+label `ab.phase`, which `approve` and phase chaining write), else its role's `roles.<role>.phase`; a
+task with neither runs as before, with its role's prompt. Set `roles.orchestrator.phase = "intake"`
+in config.toml for the owner's requests to get the intake prompt (their tasks carry no `ab.phase`).
+
+- *Phase prompts.* A phase session's prompt is its phase's `prompt.md`, filled with the board's
+  documents (protocol `phaseDocs`): the project's PRD and its version, the org rules doc, and the
+  open projects.
+- *Who claims.* A runner claims a task routed to an agent (`ab.agent`) only when `[agents]` gives
+  that agent `reach = "local"`; a task for a cloud agent (`push`, `pull`) stays for its cloud host
+  or a bot through the gateway. A task with no `ab.agent` is claimed as before.
 
 - *Build worktrees.* Before a build session the runner makes sure the project's checkout exists
   (`working_directory.<machine>`, else `<root>/<project>`): kept when it is a git checkout, cloned
@@ -278,7 +286,10 @@ role's `roles.<role>.phase`; a role with no phase runs as before.
   line), at most 48 characters; otherwise `ab-<task id>`. The task id keeps every task on its own
   branch, even two of one ticket. The worktree and branch reach the session in its
   environment, `AGENT_BOARD_WORKSPACE` and `AGENT_BOARD_BRANCH`, and fill the phase prompt's
-  `{{workspace}}` and `{{branch}}`. Every other session keeps the checkout as its working directory.
+  `{{workspace}}` and `{{branch}}`. The runner writes both on the build task (`ab.branch`,
+  `ab.workspace`), and the verify and review tasks made from it inherit them: their sessions run in
+  that worktree (when it is on this machine) with the same environment. Every other session keeps
+  the checkout as its working directory.
   Ship removes a task's worktree after merge with `agent-board worktree remove <task>`
   (`--checkout <path>` to name the checkout; default the one the runner uses here), which wraps
   `removeWorktree(checkout, taskId)` from `@agent-board/runner`: it removes only that worktree

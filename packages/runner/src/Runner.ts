@@ -27,11 +27,13 @@ import {
   Entries,
   Intake,
   type Orphan,
+  phaseDocs,
   Read,
   RecordedSession,
   type Role,
   type TaskId,
 } from "@agent-board/protocol"
+import { statSync } from "node:fs"
 import { type AgentsConfig, type AgentsError, resolveAgent, type ResolveRef } from "./agents.ts"
 import { Host, HostError, SessionHandle, SessionSpec } from "./Host.ts"
 import { agentPhasePrompt, buildPrompt, promptTexts, taskMessage } from "./prompt.ts"
@@ -146,12 +148,28 @@ const spoken = (ms: number): string =>
 const buildPhase = "build"
 
 /**
- * A session's phase: the one the board records on its task (a `phase` field, or the label
- * `ab.phase`, read defensively until the protocol declares it), else its role's `phase` setting.
- * None: the role has no phase, and the session runs as before (no worktree, no time box).
+ * A session's phase: the one the board records on its task (`ab.phase`, as its thread reads it, or a
+ * `phase` field), else its role's `phase` setting. None: no label and no setting, and the session
+ * runs as before (the role's prompt, no worktree, no time box).
  */
-const phaseOf = (task: Claim["task"], agents: AgentsConfig): string | undefined =>
-  taskExtra(task, "phase") ?? (task.for === "owner" ? undefined : agents.file.roles?.[task.for]?.phase)
+const phaseOf = (task: Claim["task"], agents: AgentsConfig, labelled?: string): string | undefined =>
+  labelled ?? taskExtra(task, "phase") ?? (task.for === "owner" ? undefined : agents.file.roles?.[task.for]?.phase)
+
+/**
+ * The agents a runner here starts: those `[agents]` gives `reach = "local"`. A task routed to any
+ * other (`ab.agent`, a cloud agent's) is left for its cloud host or a pull bot.
+ */
+export const localAgents = (agents: AgentsConfig): ReadonlyArray<string> =>
+  Object.entries(agents.file.agents ?? {}).flatMap(([name, entry]) => (entry.reach === "local" ? [name] : []))
+
+/** Whether a folder is there, to start a session in it. */
+const isDirectory = (path: string): boolean => {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
 
 /** A phase's time box: its `time_box` as written (`45m`) and in milliseconds. */
 interface TimeBox {
@@ -178,14 +196,17 @@ type Supervising = Set<TaskId>
  * already supervises. None means try again after a pause.
  */
 const claimNext = (config: RunnerConfig, supervising: Supervising) =>
-  Effect.suspend(() =>
-    Claims.use((claims) =>
+  Effect.gen(function*() {
+    // Only tasks for an agent this machine runs, or for none; an unreadable config claims only the latter.
+    const agents = yield* config.agents().pipe(Effect.map(localAgents), Effect.orElseSucceed((): ReadonlyArray<string> => []))
+    return yield* Claims.use((claims) =>
       claims.next(config.roles, {
         ...(config.projects === undefined ? {} : { projects: config.projects }),
         exclude: [...supervising],
+        agents,
       })
     )
-  ).pipe(
+  }).pipe(
     Effect.tapError((e) => Effect.logWarning("claim failed", { reason: e.reason })),
     Effect.flatMap(Effect.fromOption),
     Effect.retry({ while: (e) => e._tag === "NoSuchElementError", schedule: Schedule.spaced(idle) }),
@@ -380,7 +401,7 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     const secretValues = [...agent.secrets, ...Object.values(config.secretEnv ?? {})].filter((s) => s.length > 0)
     const redactAll = secretValues.length === 0 ? redact : (text: string) => redactor(secretValues)(redact(text))
     if (agent.unset.length > 0) yield* Effect.logWarning("agents file names unset variables", { unset: agent.unset.join(",") })
-    const phase = phaseOf(task, agents)
+    const phase = phaseOf(task, agents, thread.phase)
     /** Fail the task with why it could not start, so its parent hears; the runner goes on. */
     const cannotStart = (why: string) =>
       Effect.gen(function*() {
@@ -390,12 +411,16 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
         return Effect.void
       })
     // A build session gets its own worktree and branch, from the project's checkout (cloned when
-    // missing); every other session runs in the checkout as before.
-    let workspace: Workspace | undefined
+    // missing), and its task is labelled with both (ab.branch, ab.workspace). A later phase's task
+    // inherits those labels: its session runs in that worktree when it is on this machine. Every
+    // other session runs in the checkout as before.
+    let workspace: Pick<Workspace, "path" | "branch"> | undefined
     if (phase === buildPhase) {
       const made = yield* Effect.result(prepareWorkspace({ checkout: dir.path, repo: resolved.settings.repo, task }))
       if (Result.isFailure(made)) return yield* cannotStart(made.failure.reason)
       workspace = made.success
+    } else if (phase !== undefined && thread.workspace !== undefined && thread.branch !== undefined && isDirectory(thread.workspace)) {
+      workspace = { path: thread.workspace, branch: thread.branch }
     }
     const cwd = workspace?.path ?? dir.path
     const base = sessionEnv({ task, machine: config.machine, ...(workspace === undefined ? {} : { workspace }) })
@@ -406,10 +431,13 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       ...agent.env,
       ...(config.binDir === undefined ? {} : { PATH: sessionPath(config.binDir, agent.env.PATH ?? hostEnv.PATH) }),
     }
-    // A role with a phase gets the phase's prompt as its whole head (docs/design/phases.md, "Prompts").
-    // {{workspace}} and {{branch}} are filled here: the worktree and its branch for a build session.
+    // A task with a phase (its ab.phase, else its role's setting) gets the phase's prompt as its whole
+    // head (docs/design/phases.md, "Prompts"), with the board's documents: the project's PRD and its
+    // version, the org rules doc and the open projects. {{workspace}} and {{branch}} are filled here:
+    // the worktree and its branch.
     const prompt = phase !== undefined
       ? (yield* Effect.fromResult(agentPhasePrompt(agents, {
+        ...(yield* phaseDocs(task.project)),
         phase,
         role: task.for,
         notes: resolved.notes,
@@ -462,7 +490,9 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       startedAt,
     })
     // One attempt only: a start line that committed but lost its reply must not be posted twice.
-    yield* Claims.use((claims) => claims.started(claim, where, record)).pipe(
+    // A worktree made here is written on the task, for the phases after it.
+    const made = phase === buildPhase && workspace !== undefined ? { path: workspace.path, branch: workspace.branch } : undefined
+    yield* Claims.use((claims) => claims.started(claim, where, record, made)).pipe(
       Effect.catchTag("BoardError", (e) => Effect.logWarning("start line not posted", { reason: redactAll(e.reason) })),
     )
     yield* Effect.logInfo("started").pipe(Effect.annotateLogs({ where }))
@@ -544,7 +574,11 @@ const adoptOrphans = (config: RunnerConfig, supervising: Supervising, slots: Sem
       }
       // The time box runs from the session's own start, so an adopted session keeps what it had left.
       const agents = yield* config.agents().pipe(Effect.option)
-      const timeBox = Option.isSome(agents) ? timeBoxOf(agents.value, phaseOf(orphan.task, agents.value)) : undefined
+      const labelled = yield* Read.use((r) => r.thread(orphan.task.id)).pipe(
+        Effect.map((t) => t.phase),
+        Effect.orElseSucceed(() => undefined),
+      )
+      const timeBox = Option.isSome(agents) ? timeBoxOf(agents.value, phaseOf(orphan.task, agents.value, labelled)) : undefined
       yield* slots.take(1)
       yield* Effect.logInfo("adopted").pipe(log)
       yield* FiberSet.run(

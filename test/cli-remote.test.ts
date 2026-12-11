@@ -10,7 +10,7 @@ import { join } from "node:path"
 import { Context, Effect, Layer, Option, Redacted } from "effect"
 import { hashToken } from "@board/auth-token"
 import { BotTokenStore, issue } from "@agent-board/bot-tokens"
-import { Board, Claims, Intake, MessageId, protocolLayer, type Role, Talk, TaskId } from "@agent-board/protocol"
+import { Board, Claims, Entries, Intake, MessageId, protocolLayer, type Role, Talk, TaskId } from "@agent-board/protocol"
 import { type Gateway, makeGateway } from "@agent-board/gateway"
 import { commandPath, worksRemotely } from "../packages/cli/src/remote.ts"
 import { sessionOf, World } from "./support/cli-world.ts"
@@ -22,9 +22,9 @@ const P = "alpha"
 const OTHER = "beta"
 const GATEWAY_TOKEN = "cli-remote-gateway-token-".repeat(3)
 const GATEWAY_CAN = { "p/": "all", "context/": ["read", "post", "react", "label"] }
-/** The gateway's owner board token, for owner tokens' calls (the rules doc, a request). */
+/** The gateway's owner board token, for owner tokens' calls (the rules doc, a request, approve). */
 const OWNER_BOARD_TOKEN = "cli-remote-owner-board-token-".repeat(3)
-const OWNER_CAN = { main: ["post", "label"], "p/": ["read", "post", "react", "label"], "context/": ["read", "post", "react", "label"] }
+const OWNER_CAN = { main: ["read", "post", "label"], "p/": ["read", "post", "react", "label"], "context/": ["read", "post", "react", "label"] }
 
 let w: World
 let store: Context.Context<BotTokenStore>
@@ -97,6 +97,11 @@ beforeAll(async () => {
     {
       board: { url: w.board.url, token: Redacted.make(GATEWAY_TOKEN), ownerToken: Redacted.make(OWNER_BOARD_TOKEN) },
       limits: { postingPerMinute: 100 },
+      // The shipped [routes] and pipeline, as this test machine's config has them.
+      releasePlan: {
+        routes: { build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" },
+        order: ["intake", "build", "verify", "review", "ship", "learn"],
+      },
       log: (line) => lines.push(line),
     },
     Layer.succeedContext(store),
@@ -261,6 +266,33 @@ describe("remote mode: the PRD and the rules doc", () => {
   })
 })
 
+describe("remote mode: the owner's release show and approve", () => {
+  test("release show prints as direct mode does; approve goes through the gateway with an owner token, and a bot's is refused", async () => {
+    const prd = [
+      "## Goal *", "", "Retry the sync.", "", "## Decisions *", "", "- Decided: 3 tries.", "", "## Tasks *", "",
+      "| id | what | files | after | agent |", "|----|------|-------|-------|-------|",
+      "| T1 | Retry loop | backend/sync.ts | - | |", "| T2 | Retry note | web/notes.tsx | T1 | |", "",
+    ].join("\n")
+    const doc = await as("lead", Entries.use((e) => e.doc({ project: OTHER })), { project: OTHER })
+    await as("lead", Entries.use((e) => e.docUpdate({ project: OTHER }, prd, doc.version, "plan")), { project: OTHER })
+    const owner = await token("owner")
+    for (const args of [["release", "show", OTHER], ["release", "show", OTHER, "--json"]]) {
+      const local = await w.ab(args)
+      expect(local.code).toBe(0)
+      expect(await w.ab(args, bot(owner))).toEqual(local)
+    }
+    expect(await w.ok(["release", "show", OTHER], bot(owner))).toContain("Retry the sync.")
+    const refused = await w.ab(["approve", OTHER], bot(await token("lead", OTHER)))
+    expect(refused.stderr).toBe("agent-board: approve refused: approve is the owner's: only an owner token may call it\n")
+    const approved = await w.ab(["approve", OTHER, "--agent", "T2=grok-cloud"], bot(owner))
+    expect(approved.code).toBe(0)
+    expect(approved.stdout).toMatch(new RegExp(`^approved ${OTHER} at PRD v\\d+\nbuild T1 #\\d+ → claude\nbuild T2 #\\d+ → grok-cloud\n`))
+    const again = await w.ab(["approve", OTHER], bot(owner))
+    expect(again.code).toBe(1)
+    expect(again.stderr).toContain("approved already")
+  })
+})
+
 describe("remote mode: local-only commands", () => {
   test("runner, up, map, board serve, token and the rest say they need the board's machine, and do nothing", async () => {
     for (const args of [["runner"], ["up"], ["map"], ["board", "serve"], ["token", "list"], ["gateway", "serve"], ["request", "x"], ["setting", "set", "repo", "x"]]) {
@@ -286,7 +318,7 @@ describe("remote mode: local-only commands", () => {
     expect(commandPath(["inbox", "--json"])).toBe("inbox")
     expect(commandPath(["map", "--help"])).toBeUndefined()
     expect(commandPath([])).toBeUndefined()
-    for (const ok of ["inbox", "thread 12", "done x", "context show", "context", "prd show", "prd append", "rules update", "skill show", "prd"]) {
+    for (const ok of ["inbox", "thread 12", "done x", "context show", "context", "prd show", "prd append", "rules update", "skill show", "prd", "release show", "approve"]) {
       expect(worksRemotely(ok)).toBe(true)
     }
     for (const no of ["runner", "up", "map", "board serve", "token new", "context remove", "context history", "role show", "config show", "skill list"]) {

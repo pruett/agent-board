@@ -149,9 +149,22 @@ Labels on every phase task, for the runner and gateway to read:
 | `ab.branch`, `ab.workspace` | written by whoever makes the worktree or clone; copied to the next phase's task; fill `{{branch}}` and `{{workspace}}` |
 
 The phase prompt fills `{{prd}}`, `{{prd_version}}`, `{{org_rules}}` (the rules doc, else the
-notes) and `{{open_projects}}` when its caller passes them: protocol `phaseDocs(project)` reads
-them from the board (`prompt show <phase> --task <id>` does; the runner can spread it into
-`agentPhasePrompt`).
+notes) and `{{open_projects}}`: protocol `phaseDocs(project)` reads them from the board, for
+`prompt show <phase> --task <id>` and for every phase session the runner starts.
+
+### As built: the runner (packages/runner Runner.ts)
+
+- A task labelled `ab.phase` gets that phase's prompt; one without gets `roles.<role>.phase`'s,
+  else its role's prompt as before. The owner's request carries no `ab.phase`: the orchestrator
+  gets the intake prompt with `roles.orchestrator.phase = "intake"`.
+- A runner claims only tasks whose `ab.agent` has `reach = "local"` in `[agents]`, or that have no
+  `ab.agent`; a cloud agent's task stays for its cloud host or a pull bot.
+- Before a build session it makes the worktree and labels the task `ab.branch` and `ab.workspace`
+  (with the session's start line); verify and review inherit them and run in that worktree when it
+  is on the machine.
+- The gateway serves `release_show` and `approve` to owner tokens (planned with the gateway
+  machine's `[routes]` and pipeline), and `ask` takes `approval`; the CLI's remote mode has
+  `release show` and `approve`.
 
 ## Code, not prompts
 
