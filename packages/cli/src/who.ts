@@ -14,6 +14,7 @@
  */
 import { Config, ConfigProvider, Effect, FileSystem, Layer, Option, Path, Redacted, Schema } from "effect"
 import {
+  type Approval,
   type BoardConfig,
   type Caller,
   type Claims,
@@ -74,6 +75,7 @@ export const whoIsCalling = (
           machine: s.AGENT_BOARD_MACHINE,
           project: Option.fromNullishOr(s.AGENT_BOARD_PROJECT),
           task: Option.fromNullishOr(s.AGENT_BOARD_TASK),
+          strict: settings.strict ?? false,
         },
         settings: Option.none(),
       }
@@ -81,13 +83,13 @@ export const whoIsCalling = (
     const settings = yield* readSettings(yield* settingsPath(env))
     return {
       board: { url: settings.url, token: Redacted.value(settings.token) },
-      caller: { role: "owner", machine: settings.machine, project: Option.none(), task: Option.none() },
+      caller: { role: "owner", machine: settings.machine, project: Option.none(), task: Option.none(), strict: settings.strict ?? false },
       settings: Option.some(settings),
     }
   })
 
 /** Every protocol service, as the caller. */
-export type Protocol = Talk | Read | Entries | Claims | Caller
+export type Protocol = Talk | Read | Entries | Claims | Approval | Caller
 
 /**
  * Run an effect with the protocol services for whoever is calling. `task` names the task the verb

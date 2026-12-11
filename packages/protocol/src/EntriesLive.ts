@@ -7,7 +7,7 @@ import { Effect, Layer, Option, Result, Schema } from "effect"
 import { Board, type Message, type TaskId, type ThreadSummary } from "./Board.ts"
 import { appendToSection, type DocKey, DocKey as DocKeySchema, docKeyOf, docNotice } from "./Doc.ts"
 import { Caller } from "./Caller.ts"
-import { contextRefusal, orgContextChannel, projectChannel, projectContextChannel, refusal, workChannel, type Role, Role as RoleSchema } from "./chain.ts"
+import { contextRefusal, orgContextChannel, ownerOnlyRefusal, projectChannel, projectContextChannel, refusal, workChannel, type Role, Role as RoleSchema } from "./chain.ts"
 import {
   Entries,
   type DocVersion,
@@ -62,9 +62,10 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
     const board = yield* Board
     const caller = yield* Caller
     const role = caller.role
+    const strict = caller.strict ?? true
 
     const mayChange = (verb: string) =>
-      Option.match(contextRefusal(role), {
+      Option.match(contextRefusal(role, strict), {
         onNone: () => Effect.void,
         onSome: (reason) => Effect.fail(new NotAllowed({ role, verb, reason })),
       })
@@ -196,7 +197,7 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
     })
 
     const remember = Effect.fn("Entries.remember")(function*(scope: Scope, text: string, aimed?: Role) {
-      const refused = refusal(role, "remember")
+      const refused = refusal(role, "remember", strict)
       if (Option.isSome(refused)) return yield* new NotAllowed({ role, verb: "remember", reason: refused.value })
       yield* fits("remember", text)
       yield* board.post(channelOf(scope), text, { [label.entry]: "note", ...(aimed ? { [label.role]: aimed } : {}) })
@@ -290,13 +291,18 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
     })
 
     const docUpdate = Effect.fn("Entries.docUpdate")(function*(scope: Scope, text: string, read: number, reason: string) {
+      // Rewriting the org rules doc is the owner's alone, whatever `strict` says; others add to its Log.
+      if (scope === "org") {
+        const ownerOnly = ownerOnlyRefusal(role, "rules update")
+        if (Option.isSome(ownerOnly)) return yield* new NotAllowed({ role, verb: "rules update", reason: ownerOnly.value })
+      }
       yield* mayChange(`${docKeyOf(scope)} update`)
       return yield* docWrite(scope, text, read, reason)
     })
 
     /** Appending is open to whoever may remember. */
     const mayAppend = (verb: string) =>
-      Option.match(refusal(role, "remember"), {
+      Option.match(refusal(role, "remember", strict), {
         onNone: () => Effect.void,
         onSome: (reason) => Effect.fail(new NotAllowed({ role, verb, reason })),
       })

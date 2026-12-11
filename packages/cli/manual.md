@@ -52,6 +52,18 @@ Nothing after it is seen.
 - `agent-board wait` (orchestrator and lead): you assigned work and must wait for it. Your task
   waits until every task you assigned from it is done; a new session picks it up then.
 
+## Phases: approval, build, verify, review
+
+- Intake saves the PRD with its Tasks (`prd update`), then asks once for approval:
+  `agent-board ask --owner-call --approval "<what to approve>"`. Then stop. Only the owner
+  approves (`agent-board approve <project> [--agent T2=<agent>]`); no agent can, and `relay` does
+  not count. On approval the board starts one build task per Tasks row, after the rows its
+  `after` names. `agent-board release show <project>` prints what the owner approves: the goal,
+  open decisions with defaults, and each task's build, verify and review agent.
+- A build, verify or review task (its thread says which phase): `done` hands it on (the board
+  makes the next phase's task); `ask` goes to a short intake run that updates the PRD, and your
+  task waits for its answer; a first `fail` runs the task again, a second goes to intake.
+
 ## Handing work down (orchestrator and lead)
 
 - `agent-board triage '<json>'` (orchestrator): before acting on an owner's request, record what
@@ -87,7 +99,8 @@ Context is what every session starts with, kept on the board.
 - `agent-board prd append <section> "<text>" --version <n>`: add text to the end of one section
   (Log, Decisions, Research notes, …).
 - `agent-board rules show` and `rules update --reason --file --version`: the org rules doc, the
-  same way; running tasks in every project are told.
+  same way; running tasks in every project are told. Only the owner rewrites it; an agent adds a
+  line to its Log with `remember`.
 - `agent-board remember "<text>"`: a line in your project's PRD Log (the rules doc's, outside a
   project), on whatever version is current. `--role r` keeps a separate note aimed at one role.
 - `agent-board setting set <key> <value>`: a setting. Keys: `repo`,

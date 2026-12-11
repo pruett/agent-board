@@ -19,7 +19,25 @@ export interface Assignment {
   readonly project?: string
 }
 
-/** The talking verbs: request, assign, ask, answer, relay, done, fail, wait, cancel. */
+/** How to ask. */
+export interface AskOptions {
+  /** Only the owner can answer it (`ab.owner-call`). */
+  readonly ownerCall?: boolean
+  /**
+   * The intake asks the owner to approve the project's PRD (`ab.approval` on the thread in main);
+   * an owner call. The owner answers with `approve`, which starts the build.
+   */
+  readonly approval?: boolean
+}
+
+/**
+ * The talking verbs: request, assign, ask, answer, relay, done, fail, wait, cancel.
+ *
+ * Phase tasks (labelled `ab.phase`, made by `approve`): `done` makes the next phase's task (build →
+ * verify → review, per `ab.next`); `ask` starts a short intake run with intent `change` in the
+ * project, not a lead's answer; `fail` runs the task again once, and on a second failure starts that
+ * intake `change` too, which reopens it when answered.
+ */
 export class Talk extends Context.Service<Talk, {
   /** Owner only: a task for the orchestrator, in main. */
   request(text: string): Effect.Effect<TaskRef, ProtocolError>
@@ -29,7 +47,7 @@ export class Talk extends Context.Service<Talk, {
    * Any agent: a question for my parent; my current task waits until it is answered. `ownerCall`:
    * only the owner can answer it (`ab.owner-call`), so an agent's answer must name the owner's reply.
    */
-  ask(question: string, options?: { readonly ownerCall?: boolean }): Effect.Effect<TaskRef, ProtocolError>
+  ask(question: string, options?: AskOptions): Effect.Effect<TaskRef, ProtocolError>
   /**
    * Whoever was asked: close the question; the asker's task is ready again. The owner may give a
    * `response` id: their reply carries it (`ab.response`) and posts once under it, however often it is sent.

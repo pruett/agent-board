@@ -11,6 +11,7 @@ import {
   builtInIntents,
   intentKinds,
   intentMeaning,
+  meaningsOf,
   MessageId,
   parseProposalLine,
   proposalLine,
@@ -23,6 +24,7 @@ import { agentPhasePrompt, type AgentsFile, buildPhasePrompt, type PhaseSet, rou
 import { captureLogs } from "./support/runner/fakes.ts"
 import { loadAgents } from "../packages/cli/src/agentsConfig.ts"
 import { loadPhases } from "../packages/cli/src/phases.ts"
+import { request as jevRequest } from "../packages/cli/src/jev.ts"
 import { platformLayer } from "../packages/cli/src/settings.ts"
 import { cleanEnv, runCli, tempDir } from "./support/cli-board.ts"
 
@@ -309,6 +311,53 @@ describe("phases", () => {
         .replace(index, between("## Skills\n", "## Questions"))
         .replace("## Finishing", `${full.slice(full.indexOf("## Org rules"), full.indexOf("## Finishing"))}## Finishing`)
       expect(flat(filled)).toBe(flat(full))
+    })
+
+    test("filled from the board: {{prd}}, {{prd_version}}, {{org_rules}} from the rules doc, {{open_projects}}, and {{branch}}/{{workspace}} from the task's labels", async () => {
+      const set = await shipped()
+      const row = "T1 | Picker | web/drawers.tsx | - | claude"
+      const thread = new Thread({ task: task("assign", row, "web"), messages: [], branch: "sup-1-picker", workspace: "/w/picker" })
+      const prd = "## Goal\n\nPick a frequency.\n"
+      const build = Result.getOrThrow(buildPhasePrompt({
+        phases: set,
+        phase: "build",
+        file,
+        role: "implementer",
+        thread,
+        workspace: "/elsewhere",
+        prd: { text: prd, version: 4 },
+        rules: "- Never deploy.",
+        notes: [{ kind: "note", id: "n1", text: "an interim note" }],
+      }))
+      expect(placeholders(build)).toEqual(["skills"])
+      expect(build).toContain("You are in /w/picker, on branch sup-1-picker")
+      expect(build).toContain("<prd>\n## Goal\n\nPick a frequency.\n</prd>")
+      expect(build).toContain("## Org rules\n\n- Never deploy.")
+      expect(build).not.toContain("an interim note")
+
+      const intake = Result.getOrThrow(buildPhasePrompt({
+        phases: { ...set, phases: { ...set.phases, intake: { ...set.phases.intake!, prompt: "{{open_projects}}\nv{{prd_version}}" } } },
+        phase: "intake",
+        file,
+        openProjects: [{ name: "checkout-v2", goal: "New checkout flow", ticket: "SUP-1190" }, { name: "bare" }],
+        prd: { text: "x", version: 2 },
+      }))
+      expect(intake).toBe("## Open projects\n\n- checkout-v2: New checkout flow · SUP-1190\n- bare\nv2\n")
+    })
+
+    test("Jev's criteria and triage --schema read the meanings from the loaded intents.toml", async () => {
+      const home = tempDir("ab-phases-intents")
+      mkdirSync(join(home, "agent-board"), { recursive: true })
+      writeFileSync(join(home, "agent-board", "intents.toml"), '[rule]\nmeaning = "A standing instruction, machine wording."\n')
+      const set = await run(loadPhases(join(home, "agent-board")))
+      const meanings = meaningsOf(set.intents)
+      expect(meanings.rule).toBe("A standing instruction, machine wording.")
+      expect(meanings.work).toBe(intentMeaning.work)
+      expect(jevRequest("x", [], meanings).questions.intent.criteria.rule).toBe("A standing instruction, machine wording.")
+      expect(jevRequest("x", []).questions.intent.criteria.rule).toBe(intentMeaning.rule)
+      const schema = await runCli(["triage", "--schema"], { env: cleanEnv({ XDG_CONFIG_HOME: home }), cwd: home })
+      expect(schema.code).toBe(0)
+      expect(JSON.parse(schema.stdout).meanings.rule).toBe("A standing instruction, machine wording.")
     })
 
     test("an unknown phase is refused", async () => {

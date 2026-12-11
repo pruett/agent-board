@@ -307,7 +307,16 @@ agent-board thread 412               # one task's whole history
 (a project's PRD, its only memory) and `rules show | update` (the org rules doc). Each write is a
 new version in `context history prd|rules`, names the version it read (a stale one is refused),
 and tells the project's running tasks "PRD v3 → v4: <reason>". `remember` without `--role` adds a
-line to the PRD's Log (the rules doc's, outside a project).
+line to the PRD's Log (the rules doc's, outside a project). Only the owner runs `rules update`.
+**The one human gate** (docs/design/phases.md): the intake asks once with `ask --owner-call
+--approval`, and the project shows in the owner's `inbox` as awaiting approval. `release show
+<project> [--json]` prints the release request the board makes from the PRD: goal, open decisions
+with defaults, and a swarm table (each Tasks row's files and its build, verify and review agent:
+the row's agent, else `[routes]`, else open). `approve <project> [--agent T2=<agent>]...` (owner
+only) edits those rows in a new PRD version, labels the project approved and starts one build task
+per row; each done build task gets a verify task, then a review task (`pipeline.toml`).
+`strict = false` in config.toml (the default while exploring) turns off the per-role verb checks;
+`strict = true` turns them on. Approve and `rules update` are the owner's either way.
 Every command takes `--json` and `--help`; a refused command exits non-zero with the reason.
 `agent-board --skill` prints the manual agents get; `skill/SKILL.md` points an agent at it.
 

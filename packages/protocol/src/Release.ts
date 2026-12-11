@@ -1,0 +1,297 @@
+/**
+ * The release request: what the owner approves (docs/design/phases.md, "The one human gate"). The
+ * board makes it from the project's PRD, never from an agent's words: the goal, the open decisions
+ * with their defaults, and a swarm table with one line per row of the PRD's Tasks, each with its
+ * files and its build, verify and review agent. Pure functions; ApprovalLive reads and writes the board.
+ *
+ * Tasks rows: `id | what | files | after | agent`, as a Markdown table (a header row naming the
+ * columns, then a `---` row) or bare lines. A table may add a `repo` (or `area`) column, which picks
+ * the `build.<repo>` route. Without one, a row's area is the `<area>:` prefix of a file
+ * (`web:src/app.ts`), else the first folder of a file when a `build.<folder>` route exists.
+ *
+ * Who does each phase of a row, most specific first: the row's own agent (its `agent` cell, which
+ * `approve --agent T2=<agent>` edits; build only) > the route (`[routes]` `build.<repo>` or `build`,
+ * `verify`, `review`) > open for any bot to claim.
+ */
+import { docSection, prdGoal, sectionRange } from "./Doc.ts"
+import type { Role } from "./chain.ts"
+
+/** `[routes]` from the config: `<phase> = "<agent>"`, or `<phase>.<area> = "<agent>"`. */
+export type Routes = Readonly<Record<string, string | Readonly<Record<string, string>>>>
+
+/** What the board needs from the config to plan a release: the routes and the pipeline's order. */
+export interface ReleasePlan {
+  readonly routes: Routes
+  readonly order: ReadonlyArray<string>
+}
+
+/** One row of the PRD's Tasks. */
+export interface TaskRow {
+  readonly id: string
+  readonly what: string
+  readonly files: ReadonlyArray<string>
+  readonly after: ReadonlyArray<string>
+  /** The row's own agent; none when the cell is empty, `-` or `open`. */
+  readonly agent?: string
+  /** The repo or area that picks a `build.<area>` route. */
+  readonly area?: string
+}
+
+/** A decision from the PRD's Decisions section. */
+export interface Decision {
+  readonly text: string
+  readonly default?: string
+  readonly blocking: boolean
+}
+
+/** One line of the swarm table: a row and the agent for each of its phases (none: open). */
+export interface SwarmLine {
+  readonly row: TaskRow
+  readonly agents: Readonly<Record<string, string | undefined>>
+}
+
+/** The release request for one project, from its PRD. */
+export interface ReleaseRequest {
+  readonly project: string
+  readonly version: number
+  readonly goal?: string
+  /** The decisions still open, each with its default. */
+  readonly decisions: ReadonlyArray<Decision>
+  /** The phases each row goes through, in the pipeline's order: `build`, `verify`, `review`. */
+  readonly phases: ReadonlyArray<string>
+  readonly swarm: ReadonlyArray<SwarmLine>
+  /** What keeps the PRD from being approved as it is; empty when it can be. */
+  readonly problems: ReadonlyArray<string>
+}
+
+/** The role whose runner takes a phase's task. */
+export const phaseRole = (phase: string): Exclude<Role, "owner"> =>
+  phase === "intake" ? "orchestrator" : phase === "verify" || phase === "review" ? "reviewer" : "implementer"
+
+/**
+ * The phases each Tasks row goes through, in the pipeline's order: from build up to (not including)
+ * ship, which takes the project whole; learn and intake are never per row.
+ */
+export const rowPhases = (order: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const start = order.indexOf("build")
+  if (start === -1) return ["build"]
+  const ship = order.indexOf("ship")
+  return order.slice(start, ship > start ? ship : undefined).filter((p) => p !== "learn" && p !== "intake")
+}
+
+const defaultColumns = ["id", "what", "files", "after", "agent"]
+
+const none = (cell: string) => /^(|-+|—|none|open|n\/a)$/i.test(cell.trim())
+
+const cellsOf = (line: string): ReadonlyArray<string> | undefined => {
+  if (!line.includes("|")) return undefined
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "")
+  return trimmed.split("|").map((c) => c.trim().replace(/^`(.*)`$/, "$1"))
+}
+
+const isSeparator = (cells: ReadonlyArray<string>) => cells.every((c) => /^:?-+:?$/.test(c) || c === "")
+
+const list = (cell: string | undefined, split: RegExp): ReadonlyArray<string> =>
+  cell === undefined || none(cell) ? [] : cell.split(split).map((s) => s.trim().replace(/^`|`$/g, "")).filter((s) => s !== "" && !none(s))
+
+/** The Tasks section's lines, each with its index in the whole document, and the columns they use. */
+const tableOf = (prd: string) => {
+  const lines = prd.split("\n")
+  const range = sectionRange(lines, "Tasks")
+  const out: Array<{ readonly at: number; readonly cells: ReadonlyArray<string> }> = []
+  let columns = defaultColumns
+  let leadingPipe = true
+  if (range === undefined) return { lines, rows: out, columns, leadingPipe }
+  for (let at = range.start; at < range.end; at++) {
+    const cells = cellsOf(lines[at]!)
+    if (cells === undefined || isSeparator(cells)) continue
+    if (cells[0]!.toLowerCase() === "id") {
+      columns = cells.map((c) => c.toLowerCase())
+      leadingPipe = lines[at]!.trim().startsWith("|")
+      continue
+    }
+    if (cells[0] === "") continue
+    out.push({ at, cells })
+  }
+  return { lines, rows: out, columns, leadingPipe }
+}
+
+/** The PRD's Tasks rows, in order. */
+export const parseTasks = (prd: string, routes: Routes = {}): ReadonlyArray<TaskRow> => {
+  const { rows, columns } = tableOf(prd)
+  const col = (name: string) => columns.indexOf(name)
+  const buildAreas = typeof routes.build === "object" ? Object.keys(routes.build) : []
+  return rows.map(({ cells }) => {
+    const get = (name: string) => (col(name) === -1 ? undefined : cells[col(name)])
+    const rawFiles = list(get("files"), /\s*,\s*|\s+/)
+    const named = get("repo") ?? get("area")
+    const prefixed = rawFiles.map((f) => /^([a-z0-9][a-z0-9-]*):(?!\/)/i.exec(f)?.[1]).find((a) => a !== undefined)
+    const folder = rawFiles.map((f) => f.split("/")[0]!).find((first) => buildAreas.includes(first))
+    const area = named !== undefined && !none(named) ? named : prefixed ?? folder
+    const agent = get("agent")
+    return {
+      id: cells[col("id") === -1 ? 0 : col("id")]!,
+      what: get("what") ?? "",
+      files: rawFiles,
+      after: list(get("after"), /[,\s]+/),
+      ...(agent === undefined || none(agent) ? {} : { agent }),
+      ...(area === undefined ? {} : { area }),
+    }
+  })
+}
+
+/** The route for a phase (and area): `build.<area>`, else a plain `build`; none when no route says. */
+export const routeFor = (routes: Routes, phase: string, area?: string): string | undefined => {
+  const route = routes[phase]
+  if (route === undefined) return undefined
+  if (typeof route === "string") return route
+  return area === undefined ? undefined : route[area]
+}
+
+/** Who does a phase of a row: the row's agent (build only) > the route > open (none). */
+export const agentFor = (row: TaskRow, phase: string, routes: Routes): string | undefined =>
+  (phase === "build" ? row.agent : undefined) ?? routeFor(routes, phase, row.area)
+
+/**
+ * The PRD with one row's agent cell set (an `agent` column is added to a row that lacks one).
+ * Undefined when the PRD has no such row.
+ */
+export const setRowAgent = (prd: string, id: string, agent: string): string | undefined => {
+  const { lines, rows, columns, leadingPipe } = tableOf(prd)
+  const col = columns.indexOf("agent") === -1 ? columns.length : columns.indexOf("agent")
+  const row = rows.find((r) => r.cells[0] === id)
+  if (row === undefined) return undefined
+  const cells = [...row.cells]
+  while (cells.length <= col) cells.push("")
+  cells[col] = agent
+  const pipe = lines[row.at]!.trim().startsWith("|") || leadingPipe
+  lines[row.at] = pipe ? `| ${cells.join(" | ")} |` : cells.join(" | ")
+  return lines.join("\n")
+}
+
+/**
+ * The open decisions in the PRD's Decisions section: each item (a `-`, `*` or numbered line, with
+ * the lines under it), except one marked decided (`decided`, `resolved`, `[x]`). Its default is the
+ * text after `default` (to the next `;` or bracket); it blocks when it says so and not "non-blocking".
+ */
+export const openDecisions = (prd: string): ReadonlyArray<Decision> => {
+  const body = docSection(prd, "Decisions")
+  if (body === undefined) return []
+  const items: Array<string> = []
+  for (const line of body.split("\n")) {
+    if (/^\s*([-*]|\d+[.)])\s+/.test(line)) items.push(line.replace(/^\s*([-*]|\d+[.)])\s+/, "").trim())
+    else if (line.trim() !== "" && items.length > 0) items[items.length - 1] += ` ${line.trim()}`
+    else if (line.trim() !== "") items.push(line.trim())
+  }
+  return items
+    .filter((t) => !/^(\[x\]|~~|decided\b|resolved\b|done\b)/i.test(t) && !/^none\b/i.test(t))
+    .map((text) => {
+      const d = /\bdefault(?:s)?\b\s*(?:[:=-]|is|to)?\s*([^;()]+)/i.exec(text)?.[1]?.trim().replace(/[.,]$/, "")
+      const blocking = /\bblock(s|ing)?\b/i.test(text) && !/\b(non-?blocking|not blocking|doesn't block|does not block)\b/i.test(text)
+      return { text, ...(d === undefined || d === "" ? {} : { default: d }), blocking }
+    })
+}
+
+/** Rows in an order where each comes after the rows it names in `after`; with the problems found. */
+export const buildOrder = (rows: ReadonlyArray<TaskRow>): { readonly order: ReadonlyArray<TaskRow>; readonly problems: ReadonlyArray<string> } => {
+  const problems: Array<string> = []
+  const ids = rows.map((r) => r.id)
+  for (const id of new Set(ids.filter((id, i) => ids.indexOf(id) !== i))) problems.push(`Tasks has two rows ${id}`)
+  for (const r of rows) {
+    for (const a of r.after) if (!ids.includes(a)) problems.push(`${r.id} runs after ${a}, which is not a row of Tasks`)
+    if (r.after.includes(r.id)) problems.push(`${r.id} runs after itself`)
+  }
+  const done = new Set<string>()
+  const order: Array<TaskRow> = []
+  let left = rows.filter((r, i) => ids.indexOf(r.id) === i)
+  while (left.length > 0) {
+    const ready = left.filter((r) => r.after.every((a) => done.has(a) || !ids.includes(a)))
+    if (ready.length === 0) {
+      problems.push(`the after column goes round in a circle: ${left.map((r) => r.id).join(", ")}`)
+      break
+    }
+    for (const r of ready) {
+      order.push(r)
+      done.add(r.id)
+    }
+    left = left.filter((r) => !done.has(r.id))
+  }
+  return { order, problems }
+}
+
+/** The release request for a project's PRD at a version. */
+export const releaseRequest = (project: string, version: number, prd: string, plan: ReleasePlan): ReleaseRequest => {
+  const rows = parseTasks(prd, plan.routes)
+  const phases = rowPhases(plan.order)
+  const { problems } = buildOrder(rows)
+  const decisions = openDecisions(prd)
+  const goal = prdGoal(prd)
+  return {
+    project,
+    version,
+    ...(goal === undefined ? {} : { goal }),
+    decisions,
+    phases,
+    swarm: rows.map((row) => ({ row, agents: Object.fromEntries(phases.map((p) => [p, agentFor(row, p, plan.routes)])) })),
+    problems: [
+      ...(version === 0 ? [`${project} has no PRD yet: the intake saves one with prd update`] : []),
+      ...(version > 0 && goal === undefined ? ["the PRD has no Goal"] : []),
+      ...(version > 0 && rows.length === 0 ? ["the PRD's Tasks has no rows (id | what | files | after | agent)"] : []),
+      ...decisions.filter((d) => d.blocking && d.default === undefined).map((d) => `a blocking decision has no default: ${d.text}`),
+      ...problems,
+    ],
+  }
+}
+
+/** A table as aligned text columns. */
+const table = (head: ReadonlyArray<string>, rows: ReadonlyArray<ReadonlyArray<string>>): ReadonlyArray<string> => {
+  const widths = head.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i]!.length)))
+  const line = (cells: ReadonlyArray<string>) => cells.map((c, i) => c.padEnd(widths[i]!)).join("  ").trimEnd()
+  return [line(head), line(widths.map((w) => "-".repeat(w))), ...rows.map(line)]
+}
+
+/** The release request as the owner reads it (`release show`). */
+export const releaseText = (r: ReleaseRequest): string => {
+  const swarm = table(
+    ["task", "what", "files", ...r.phases, "after"],
+    r.swarm.map(({ row, agents }) => [
+      row.id,
+      row.what.length > 40 ? `${row.what.slice(0, 39)}…` : row.what,
+      row.files.join(", ") || "-",
+      ...r.phases.map((p) => agents[p] ?? "open"),
+      row.after.join(", ") || "-",
+    ]),
+  )
+  return [
+    `Release request: ${r.project} (PRD v${r.version})`,
+    "",
+    `Goal: ${r.goal ?? "unknown"}`,
+    "",
+    "Open decisions (the default holds unless you answer):",
+    ...(r.decisions.length === 0
+      ? ["- none"]
+      : r.decisions.map((d) => `- ${d.text}${d.default === undefined ? "" : ` [default: ${d.default}]`}${d.blocking ? " (blocking)" : ""}`)),
+    "",
+    "Swarm (open: any bot may claim it):",
+    ...swarm,
+    "",
+    ...(r.problems.length === 0
+      ? [`Approve: agent-board approve ${r.project}  (change an agent: --agent ${r.swarm[0]?.row.id ?? "T1"}=<agent>)`]
+      : ["Not ready to approve:", ...r.problems.map((p) => `- ${p}`)]),
+  ].join("\n")
+}
+
+/** A row as a build task's brief: `T1 | what | files | after | agent`, the line the build prompt reads. */
+export const rowLine = (row: TaskRow, agent: string | undefined): string =>
+  [row.id, row.what, row.files.join(", ") || "-", row.after.join(", ") || "-", agent ?? "open"].join(" | ")
+
+/** The `ab.next` value: the phases after `phase` and each one's agent (`-`: open). */
+export const nextValue = (phases: ReadonlyArray<{ readonly phase: string; readonly agent: string | undefined }>): string =>
+  phases.map((p) => `${p.phase}:${p.agent ?? "-"}`).join(" ")
+
+/** The phases an `ab.next` value names, in order. */
+export const parseNext = (value: string | undefined): ReadonlyArray<{ readonly phase: string; readonly agent: string | undefined }> =>
+  (value ?? "").split(/\s+/).filter((s) => s !== "").map((s) => {
+    const [phase, agent] = s.split(":") as [string, string | undefined]
+    return { phase, agent: agent === undefined || agent === "-" || agent === "" ? undefined : agent }
+  })

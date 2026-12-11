@@ -3,7 +3,7 @@ import { homedir } from "node:os"
 import { ChildProcessSpawner } from "effect/process"
 import { Console, Duration, Effect, FileSystem, Layer, Logger, Option, Path, Redacted, Result, Schema, Semaphore } from "effect"
 import { Command, Flag } from "effect/cli"
-import { protocolLayer, Read, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
+import { meaningsOf, protocolLayer, Read, type Role, Role as RoleSchema, roles as allRoles } from "@agent-board/protocol"
 import { Host, run as runRunner, Runner, type RunnerConfig, SessionSpec, withPreflight } from "@agent-board/runner"
 import * as Headless from "@agent-board/host-headless"
 import * as Herdr from "@agent-board/host-herdr"
@@ -257,6 +257,11 @@ export const runner = Command.make(
       projects: openProjects.pipe(
         Effect.provide(protocolLayer(boardConfig, caller("orchestrator"))),
         Effect.orElseSucceed(() => []),
+      ),
+      // The machine's intents.toml over the shipped one, read for each request.
+      meanings: config.agents().pipe(
+        Effect.map((a) => meaningsOf(a.phases?.intents)),
+        Effect.orElseSucceed(() => meaningsOf(undefined)),
       ),
     })
     if (served.includes("orchestrator")) {

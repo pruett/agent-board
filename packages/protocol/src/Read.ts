@@ -53,6 +53,12 @@ export class Thread extends Schema.Class<Thread>("@agent-board/protocol/Thread")
   messages: Schema.Array(ThreadMessage),
   /** The tasks assigned from this one, oldest first, each with where it stands and its result. */
   assigned: Schema.optionalKey(Schema.Array(Task)),
+  /** A phase task's phase (`ab.phase`), when it is one. */
+  phase: Schema.optionalKey(Schema.String),
+  /** The git branch made for the task (`ab.branch`), when one was. */
+  branch: Schema.optionalKey(Schema.String),
+  /** Where the task's session works (`ab.workspace`), when set. */
+  workspace: Schema.optionalKey(Schema.String),
 }) {}
 
 /** A question waiting on the owner: the task it holds up, the thread in main to answer in, and the question. */

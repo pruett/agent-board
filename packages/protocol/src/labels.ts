@@ -84,4 +84,33 @@ export const label = {
    * (docs/design/phases.md, "Code, not prompts"); the value is the time box, e.g. `45m`.
    */
   timedOut: "ab.timed-out",
+  /**
+   * Phase task root: the phase it is a task of (`build`, `verify`, `review`; `intake` for the short
+   * intake run a builder's question or a failing task starts). docs/design/phases.md, "The one human gate".
+   */
+  phase: "ab.phase",
+  /** Phase task root: the agent it is routed to (a name in `[agents]`); absent when open for any bot. */
+  agent: "ab.agent",
+  /** Phase task root: the PRD Tasks row it builds (`T2`). */
+  row: "ab.row",
+  /**
+   * Phase task root: the phases still to come for its row and the agent of each, space separated, as
+   * `<phase>:<agent>` (`-` for open): `verify:claude review:codex`. The task after this one gets the rest.
+   */
+  next: "ab.next",
+  /** Phase task root: the PRD version the owner approved it from (`5`). */
+  prdVersion: "ab.prd",
+  /** Phase task root: how many times it has failed; the second failure starts an intake `change`. */
+  failures: "ab.failures",
+  /** Phase task root: the git branch made for it (set by whoever makes its worktree or clone). */
+  branch: "ab.branch",
+  /** Phase task root: where its session works (a worktree path), set with its branch. */
+  workspace: "ab.workspace",
+  /**
+   * Main thread root, and the `❓` reply in it: the project whose PRD waits for the owner's approval
+   * (`ask --approval`). Cleared from the root once the owner approves.
+   */
+  approval: "ab.approval",
+  /** Project note root (org context): the PRD version the owner approved (`approve`). */
+  approved: "ab.approved",
 } as const

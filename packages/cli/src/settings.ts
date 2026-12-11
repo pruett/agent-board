@@ -186,6 +186,12 @@ export const Settings = Schema.Struct({
   sessionLimit: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0, { message: "must be above 0" }))),
   /** Seconds between checks on a running session; 15 when absent. */
   checkEvery: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0, { message: "must be above 0" }))),
+  /**
+   * Whether each role's verbs are checked (chain.ts): `true` refuses a verb the role may not use;
+   * `false`, the default while exploring, lets any role use any verb. Approving a project and
+   * rewriting the org rules doc stay the owner's either way.
+   */
+  strict: Schema.optionalKey(Schema.Boolean),
   /** The headless host's options. */
   headless: Schema.optionalKey(Schema.Struct({
     printFlag: Schema.optionalKey(Schema.String),

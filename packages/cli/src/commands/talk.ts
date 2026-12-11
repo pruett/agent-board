@@ -5,7 +5,7 @@ import {
   decodeIntentJson,
   Intent,
   intentLine,
-  intentMeaning,
+  meaningsOf,
   type ProtocolError,
   roles,
   Talk,
@@ -15,6 +15,7 @@ import {
 import { Refused, refused } from "../errors.ts"
 import { file, json, printJson, resolveText, taskJson, taskLine, textArg } from "../io.ts"
 import { asCaller } from "../who.ts"
+import { loadMachineAgents } from "../agentsConfig.ts"
 import { logAnswer, newResponseId } from "../answers.ts"
 import { callGateway, remoteMode, remoteOr, remoteTask } from "../remote.ts"
 
@@ -109,17 +110,22 @@ export const ask = Command.make(
       Flag.withDescription("Only the owner can answer this (label ab.owner-call): an agent's answer must name the owner's reply, by message id, with --response"),
       Flag.withDefault(false),
     ),
+    approval: Flag.Boolean("approval").pipe(
+      Flag.withDescription("Intake: ask the owner to approve the project's saved PRD (an owner call); the owner sees it in inbox and answers with agent-board approve <project>, which starts the build"),
+      Flag.withDefault(false),
+    ),
     task,
     file,
     json,
   },
-  Effect.fn(function*({ question, ownerCall, task, file, json }) {
+  Effect.fn(function*({ question, ownerCall, approval, task, file, json }) {
     const body = yield* resolveText("question", question, file)
+    const options = { ...(ownerCall || approval ? { ownerCall: true } : {}), ...(approval ? { approval } : {}) }
     const ref = yield* onTask(
       "ask",
       task,
-      (r, id) => callGateway(r, "ask", { task: id, question: body, ...(ownerCall ? { ownerCall } : {}) }),
-      (t) => t.ask(body, ownerCall ? { ownerCall } : {}),
+      (r, id) => callGateway(r, "ask", { task: id, question: body, ...options }),
+      (t) => t.ask(body, options),
     )
     if (json) yield* printJson({ id: ref.id, channel: ref.channel })
     else yield* Console.log(`ask #${ref.id} in ${ref.channel}: your task waits for the answer; stop work on it now`)
@@ -222,7 +228,12 @@ export const triage = Command.make(
   },
   Effect.fn(function*({ intent, schema, task, file, json }) {
     if (schema) {
-      return yield* printJson({ meanings: intentMeaning, schema: Schema.toJsonSchemaDocument(Intent, { onExcessProperty: "error" }).schema })
+      // The machine's intents.toml over the shipped one: the meanings Jev is given too.
+      const meanings = yield* loadMachineAgents().pipe(
+        Effect.map((a) => meaningsOf(a.phases?.intents)),
+        Effect.orElseSucceed(() => meaningsOf(undefined)),
+      )
+      return yield* printJson({ meanings, schema: Schema.toJsonSchemaDocument(Intent, { onExcessProperty: "error" }).schema })
     }
     const body = yield* resolveText("intent", intent, file)
     const decoded = yield* decodeIntentJson(body).pipe(

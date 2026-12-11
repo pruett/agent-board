@@ -102,6 +102,46 @@ Six phases, in this default order (`pipeline.toml`):
 - A builder's `ask`, or a task that keeps failing, starts a short Intake run with intent
   `change` that updates the PRD.
 
+### As built (packages/protocol Release.ts, Approval.ts, ApprovalLive.ts, TalkLive.ts)
+
+- `ask --approval` (an owner call) labels the owner's thread in main and its `❓` reply
+  `ab.approval = <project>`; the project is the caller's, the task's, or the one its request was
+  triaged for. The owner's `inbox` marks that task "awaiting approval".
+- Tasks rows: `id | what | files | after | agent`, a Markdown table or bare lines; an optional
+  `repo` (or `area`) column picks `build.<repo>`, else a file's `<area>:` prefix, else its first
+  folder when a `build.<folder>` route exists. The row's agent counts for build only; verify and
+  review come from `[routes]` (`verify`, `review`, or `verify.<area>`); no route: open.
+- Per row the board runs the phases from `build` up to (not including) `ship` in `pipeline.toml`'s
+  order. Roles: build → implementer, verify and review → reviewer, intake → orchestrator. Every
+  phase task is in `p/<project>/work`, kind `assign`.
+- `approve` refuses any role but the owner (strict or not), a PRD with problems (no Goal, no Tasks
+  rows, an unknown or circular `after`, a blocking decision without a default), and a second
+  approval. It labels the project's note in `context/org` `ab.approved = <PRD version>`, makes the
+  build tasks (`needs` = the build tasks of the rows in `after`) and replies as the owner in each
+  waiting approval thread, naming the ask, so the intake's watch wakes the intake task.
+- `done` on a phase task makes the next phase's task from `ab.next`, assigned from it. `ask` on a
+  phase task (build, verify, review) makes a task for the orchestrator in `p/<project>`, kind
+  `ask`, labelled `ab.phase = intake`, `ab.intent = change`, about the asking task; its answer
+  wakes the task. `fail` on a phase task reopens it the first time (`ab.failures = 1`); the second
+  time it stays failed and the same intake task is made, kind `failed`, whose answer reopens it.
+
+Labels on every phase task, for the runner and gateway to read:
+
+| label | value |
+|---|---|
+| `ab.phase` | `build`, `verify`, `review` (`intake` on the change task) |
+| `ab.agent` | the resolved agent (an `[agents]` name); absent: open for any bot |
+| `ab.row` | the PRD Tasks row id (`T2`) |
+| `ab.next` | the phases still to come, `verify:claude review:codex` (`-`: open) |
+| `ab.prd` | the PRD version approved |
+| `ab.failures` | how many times it failed |
+| `ab.branch`, `ab.workspace` | written by whoever makes the worktree or clone; copied to the next phase's task; fill `{{branch}}` and `{{workspace}}` |
+
+The phase prompt fills `{{prd}}`, `{{prd_version}}`, `{{org_rules}}` (the rules doc, else the
+notes) and `{{open_projects}}` when its caller passes them: protocol `phaseDocs(project)` reads
+them from the board (`prompt show <phase> --task <id>` does; the runner can spread it into
+`agentPhasePrompt`).
+
 ## Code, not prompts
 
 - Time: every phase has a `time_box`; the runner (local) or cloud host (push) enforces it, stops
@@ -115,7 +155,10 @@ Six phases, in this default order (`pipeline.toml`):
 ## Access, push and pull
 
 - Light access while exploring: keep tokens, revoke and the call log; drop per-role action
-  checks behind `strict = false` (`packages/protocol/src/chain.ts`).
+  checks behind `strict = false` (`packages/protocol/src/chain.ts`). As built: `strict` in
+  config.toml, false when absent, passed to the protocol as `Caller.strict`; a Caller without it
+  (the gateway's, today) stays strict. Owner-only actions (`approve`, `rules update`) never relax;
+  the rule intent's intake appends to the rules doc's Log with `remember` instead.
 - Push and pull share one core: both end with a per-task token. Push: a cloud host starts the
   vendor session and renews the claim. Pull: a bot's identity token claims through the gateway.
 - Skills are served by the board: MCP tool `get_skill`, CLI `agent-board skill show`, or inlined,

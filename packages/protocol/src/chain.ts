@@ -121,9 +121,13 @@ const allowed: Record<Verb, ReadonlyArray<Role>> = {
   remember: roles,
 }
 
-/** Why a role may not use a verb; none when it may. The text is what the CLI prints. */
-export const refusal = (role: Role, verb: Verb): Option.Option<string> => {
-  if (allowed[verb].includes(role)) return Option.none()
+/**
+ * Why a role may not use a verb; none when it may. The text is what the CLI prints. With `strict`
+ * false (the `strict = false` setting, while exploring) no verb is refused for the role: the
+ * per-role checks are off. Owner-only actions are not verbs and never relax (see `ownerOnlyRefusal`).
+ */
+export const refusal = (role: Role, verb: Verb, strict = true): Option.Option<string> => {
+  if (!strict || allowed[verb].includes(role)) return Option.none()
   switch (verb) {
     case "request":
       return Option.some(`only the owner and the orchestrator request; ${a(role)} assigns or asks`)
@@ -151,6 +155,29 @@ export const allowedVerbs = (role: Role): ReadonlyArray<Verb> => verbs.filter((v
 /** "an implementer", "a lead". */
 const a = (role: Role): string => (/^[aeiou]/.test(role) ? `an ${role}` : `a ${role}`)
 
-/** Why a role may not change context (settings, removals, role descriptions); none when it may. Any role may remember. */
-export const contextRefusal = (role: Role): Option.Option<string> =>
-  isContributor(role) ? Option.some(`${a(role)} remembers notes; the owner, the orchestrator or a lead changes context`) : Option.none()
+/**
+ * Why a role may not change context (settings, removals, role descriptions); none when it may. Any
+ * role may remember. With `strict` false, any role may.
+ */
+export const contextRefusal = (role: Role, strict = true): Option.Option<string> =>
+  strict && isContributor(role)
+    ? Option.some(`${a(role)} remembers notes; the owner, the orchestrator or a lead changes context`)
+    : Option.none()
+
+/**
+ * The actions only the owner may take, whatever `strict` says: approving a project's PRD (which
+ * starts its build) and rewriting the org rules doc. An agent, or the orchestrator relaying for the
+ * owner, is refused.
+ */
+export const ownerOnlyActions = ["approve", "rules update"] as const
+export type OwnerOnlyAction = (typeof ownerOnlyActions)[number]
+
+/** Why a role may not take an owner-only action; none for the owner. Never relaxed by `strict`. */
+export const ownerOnlyRefusal = (role: Role, action: OwnerOnlyAction): Option.Option<string> =>
+  role === "owner"
+    ? Option.none()
+    : Option.some(
+      action === "approve"
+        ? `only the owner approves a project, with the owner's own token; ${a(role)} asks for approval (ask --owner-call --approval)`
+        : `only the owner rewrites the org rules doc; ${a(role)} adds to its Log with remember`,
+    )

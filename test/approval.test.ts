@@ -1,0 +1,364 @@
+/**
+ * The one human gate and phase routing (docs/design/phases.md, "The one human gate"): the release
+ * request made from the PRD, `ask --approval`, `approve` (owner only, --agent edits the PRD), one build
+ * task per Tasks row honoring `after`, build → verify → review on done, a builder's ask and a second
+ * failure starting an intake `change`, and `strict` on and off.
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { Effect, Exit, Layer, Option } from "effect"
+import {
+  agentFor,
+  Approval,
+  ApprovalLive,
+  Board,
+  buildOrder,
+  Caller,
+  Claims,
+  docSection,
+  Entries,
+  EntriesLive,
+  openDecisions,
+  parseTasks,
+  Read,
+  type ReleasePlan,
+  releaseRequest,
+  releaseText,
+  type Role,
+  rowPhases,
+  setRowAgent,
+  Talk,
+  TalkLive,
+  type TaskId,
+} from "@agent-board/protocol"
+import { startBoard, type TestBoard } from "./support/protocol-board.ts"
+import { sessionOf, World } from "./support/cli-world.ts"
+
+const PRD = `# PRD: CSV export
+
+## Source *
+
+LIN-7
+
+## Goal *
+
+Add a CSV export to the reports page.
+
+## Decisions *
+
+- Delimiter: comma or semicolon? Default: comma (non-blocking)
+- Decided: UTF-8 only.
+- Retention of exports; default 7 days; blocking
+
+## Tasks *
+
+| id | what | files | after | agent |
+|----|------|-------|-------|-------|
+| T1 | Export endpoint | backend/export.ts | - | |
+| T2 | Export button | web/button.tsx, web/page.tsx | T1 | |
+| T3 | Docs | docs/export.md | T1, T2 | codex |
+
+## Log
+`
+
+const plan: ReleasePlan = {
+  routes: { build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" },
+  order: ["intake", "build", "verify", "review", "ship", "learn"],
+}
+
+describe("release request: from the PRD", () => {
+  test("Tasks rows: id, what, files, after, agent; the area from the file's folder when a build route names it", () => {
+    const rows = parseTasks(PRD, plan.routes)
+    expect(rows.map((r) => r.id)).toEqual(["T1", "T2", "T3"])
+    expect(rows[1]).toEqual({ id: "T2", what: "Export button", files: ["web/button.tsx", "web/page.tsx"], after: ["T1"], area: "web" })
+    expect(rows[2]!.after).toEqual(["T1", "T2"])
+    expect(rows[2]!.agent).toBe("codex")
+    expect(parseTasks("## Tasks\n\nT1 | do it | web:src/a.ts | - | claude\n")[0]).toMatchObject({ id: "T1", area: "web", agent: "claude" })
+    expect(parseTasks("## Tasks\n\n| id | what | files | after | agent | repo |\n|-|-|-|-|-|-|\n| T9 | x | a.ts | | | backend |\n")[0]!.area)
+      .toBe("backend")
+  })
+
+  test("precedence: the row's agent > the route (build.<repo>, verify, review) > open", () => {
+    const [t1, t2, t3] = parseTasks(PRD, plan.routes)
+    expect(agentFor(t1!, "build", plan.routes)).toBe("claude")
+    expect(agentFor(t2!, "build", plan.routes)).toBe("devin-cloud")
+    expect(agentFor(t3!, "build", plan.routes)).toBe("codex")
+    expect(agentFor(t3!, "review", plan.routes)).toBe("codex")
+    expect(agentFor(t2!, "verify", plan.routes)).toBe("claude")
+    // docs/ has no build route: open.
+    expect(agentFor({ ...t3!, agent: undefined } as never, "build", plan.routes)).toBeUndefined()
+    expect(agentFor(t1!, "verify", {})).toBeUndefined()
+  })
+
+  test("per-row phases follow pipeline.toml, from build up to ship", () => {
+    expect(rowPhases(plan.order)).toEqual(["build", "verify", "review"])
+    expect(rowPhases(["intake", "build", "review", "ship"])).toEqual(["build", "review"])
+  })
+
+  test("open decisions with defaults; decided ones left out", () => {
+    expect(openDecisions(PRD)).toEqual([
+      { text: "Delimiter: comma or semicolon? Default: comma (non-blocking)", default: "comma", blocking: false },
+      { text: "Retention of exports; default 7 days; blocking", default: "7 days", blocking: true },
+    ])
+  })
+
+  test("after: an unknown row or a circle is a problem; otherwise rows come after what they name", () => {
+    const rows = parseTasks(PRD)
+    expect(buildOrder(rows).order.map((r) => r.id)).toEqual(["T1", "T2", "T3"])
+    expect(buildOrder(parseTasks("## Tasks\n\nA | x | f | B | \nB | y | g | A | \n")).problems[0]).toContain("circle")
+    expect(buildOrder(parseTasks("## Tasks\n\nA | x | f | Z | \n")).problems).toEqual(["A runs after Z, which is not a row of Tasks"])
+  })
+
+  test("the release request text: goal, open decisions, the swarm table with each phase's agent", () => {
+    const r = releaseRequest("export", 3, PRD, plan)
+    expect(r.problems).toEqual([])
+    const text = releaseText(r)
+    expect(text).toContain("Release request: export (PRD v3)")
+    expect(text).toContain("Goal: Add a CSV export to the reports page.")
+    expect(text).toContain("[default: 7 days] (blocking)")
+    expect(text).toMatch(/T2\s+Export button\s+web\/button.tsx, web\/page.tsx\s+devin-cloud\s+claude\s+codex\s+T1/)
+    expect(text).toContain("Approve: agent-board approve export")
+    expect(releaseRequest("export", 0, "", plan).problems[0]).toContain("no PRD")
+  })
+
+  test("--agent edits that row's agent cell, and only that row", () => {
+    const edited = setRowAgent(PRD, "T2", "grok-cloud")!
+    expect(parseTasks(edited).map((r) => r.agent)).toEqual([undefined, "grok-cloud", "codex"])
+    const changed = edited.split("\n").filter((line, i) => line !== PRD.split("\n")[i])
+    expect(changed).toEqual(["| T2 | Export button | web/button.tsx, web/page.tsx | T1 | grok-cloud |"])
+    expect(setRowAgent(PRD, "T9", "x")).toBeUndefined()
+  })
+})
+
+describe("the gate on the board", () => {
+  const P = "export"
+  let tb: TestBoard
+  beforeAll(async () => { tb = await startBoard([P]) })
+  afterAll(() => tb.close())
+
+  /** Every service as a role, with Approval, and `strict` as given (true when left out). */
+  const layer = (role: Role, opts: { task?: TaskId; project?: string; strict?: boolean } = {}) => {
+    const caller = Caller.layer({
+      role,
+      machine: "mac-1",
+      project: Option.fromNullishOr(opts.project),
+      task: Option.fromNullishOr(opts.task),
+      ...(opts.strict === undefined ? {} : { strict: opts.strict }),
+    })
+    const base = Layer.merge(tb.boardAs(role), caller)
+    return opts.strict === undefined
+      ? ApprovalLive.pipe(Layer.provideMerge(tb.as(role, opts)))
+      : Layer.mergeAll(TalkLive, ApprovalLive).pipe(Layer.provideMerge(EntriesLive), Layer.provideMerge(base))
+  }
+  const as = <A, E>(role: Role, effect: Effect.Effect<A, E, any>, opts: { task?: TaskId; project?: string; strict?: boolean } = {}) =>
+    Effect.runPromise(effect.pipe(Effect.provide(layer(role, opts))) as Effect.Effect<A, E>)
+  const exit = <A, E>(role: Role, effect: Effect.Effect<A, E, any>, opts: { task?: TaskId; project?: string; strict?: boolean } = {}) =>
+    Effect.runPromise(Effect.exit(effect.pipe(Effect.provide(layer(role, opts)))) as Effect.Effect<Exit.Exit<A, E>>)
+  const reason = (e: Exit.Exit<unknown, unknown>) => JSON.stringify(e)
+  const task = (id: TaskId) => as("owner", Board.use((b) => b.task(id)))
+  const claim = async (role: Role, project: string) => {
+    const got = await as(role, Claims.use((c) => c.next([role], { projects: [project] })), { project })
+    if (Option.isNone(got)) throw new Error(`nothing ready for the ${role}`)
+    return got.value.task.id
+  }
+
+  let intakeTask: TaskId
+  let thread: TaskId
+  const build: Record<string, TaskId> = {}
+
+  test("the intake saves the PRD and asks once with --approval: the owner sees the project awaiting approval in inbox", async () => {
+    await as("owner", Entries.use((e) => e.makeProject(P)))
+    const request = await tb.request("add a CSV export")
+    thread = request.id
+    const orch = await as("orchestrator", Claims.use((c) => c.next(["orchestrator"])))
+    intakeTask = Option.getOrThrow(orch).task.id
+    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: "CSV export", projects: [P] })), { task: intakeTask })
+    const prd = await as("orchestrator", Entries.use((e) => e.doc({ project: P })))
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P }, PRD, prd.version, "first draft")))
+    // Approval before the PRD is approved builds nothing.
+    expect(await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all" })))).toEqual([])
+
+    const ref = await as("orchestrator", Talk.use((t) => t.ask("Approve the CSV export plan?", { approval: true })), { task: intakeTask })
+    expect(ref.channel).toBe("main")
+    const root = await as("owner", Board.use((b) => b.thread(thread)))
+    const asked = root.replies.find((r) => r.labels["ab.approval"] === P)!
+    expect(asked.text).toContain(`approval for ${P}:`)
+    expect(asked.labels["ab.owner-call"]).toBe("true")
+    expect(root.root.labels["ab.approval"]).toBe(P)
+    expect((await as("owner", Approval.use((a) => a.pending())))).toEqual([{ project: P, thread, ask: intakeTask }])
+    const inbox = await as("owner", Read.use((r) => r.inbox()))
+    expect(inbox.map((t) => t.id)).toContain(intakeTask)
+    // Only the intake asks the owner for approval: a lead asks the orchestrator.
+    expect((await as("orchestrator", Approval.use((a) => a.pending())))).toEqual([])
+  })
+
+  test("approve is the owner's alone: an agent is refused, strict or not", async () => {
+    for (const role of ["orchestrator", "lead", "implementer"] as const) {
+      const refused = await exit(role, Approval.use((a) => a.approve(P, plan)), { project: P })
+      expect(Exit.isFailure(refused)).toBe(true)
+      expect(reason(refused)).toContain("only the owner approves")
+      const loose = await exit(role, Approval.use((a) => a.approve(P, plan)), { project: P, strict: false })
+      expect(reason(loose)).toContain("only the owner approves")
+    }
+    const unknownRow = await exit("owner", Approval.use((a) => a.approve(P, plan, [{ row: "T9", agent: "x" }])))
+    expect(reason(unknownRow)).toContain("no row T9")
+  })
+
+  test("approve --agent edits the row in a new PRD version, labels the project, starts one build task per row after its after, and answers the ask", async () => {
+    const before = await as("owner", Entries.use((e) => e.doc({ project: P })))
+    const done = await as("owner", Approval.use((a) => a.approve(P, plan, [{ row: "T2", agent: "grok-cloud" }])))
+    expect(done.version).toBe(before.version + 1)
+    const after = await as("owner", Entries.use((e) => e.doc({ project: P })))
+    expect(parseTasks(after.text).find((r) => r.id === "T2")!.agent).toBe("grok-cloud")
+    expect(done.tasks.map((t) => [t.row, t.agent])).toEqual([["T1", "claude"], ["T2", "grok-cloud"], ["T3", "codex"]])
+    for (const t of done.tasks) build[t.row] = t.id
+
+    const t1 = await task(build.T1!)
+    expect(t1.channel).toBe(`p/${P}/work`)
+    expect(t1.text).toBe("T1 | Export endpoint | backend/export.ts | - | claude")
+    expect(t1.labels).toMatchObject({
+      "ab.for": "implementer",
+      "ab.phase": "build",
+      "ab.agent": "claude",
+      "ab.row": "T1",
+      "ab.next": "verify:claude review:codex",
+      "ab.prd": String(done.version),
+      "ab.project": P,
+    })
+    expect(t1.state).toBe("ready")
+    const t2 = await task(build.T2!)
+    expect(t2.needs).toEqual([build.T1!])
+    expect(t2.state).toBe("waiting")
+    expect([...(await task(build.T3!)).needs].sort()).toEqual([build.T1!, build.T2!].sort())
+
+    // The owner's reply names the ask; the intake's watch lets the intake task go.
+    expect(done.answered).toEqual([intakeTask])
+    const root = await as("owner", Board.use((b) => b.thread(thread)))
+    expect(root.replies.at(-1)!.labels["ab.answers"]).toBe(intakeTask)
+    expect(root.root.labels["ab.approval"]).toBeUndefined()
+    await tb.intake(thread)
+    expect((await task(intakeTask)).state).not.toBe("blocked")
+    expect(await as("owner", Approval.use((a) => a.pending()))).toEqual([])
+
+    const again = await exit("owner", Approval.use((a) => a.approve(P, plan)))
+    expect(reason(again)).toContain("approved already")
+  })
+
+  test("a build task done makes its verify task, and verify done its review task, each with phase and agent", async () => {
+    const id = await claim("implementer", P)
+    expect(id).toBe(build.T1!)
+    await as("implementer", Talk.use((t) => t.done("PR #12 opened; bun test passes")), { project: P, task: id })
+    const verifyId = await claim("reviewer", P)
+    const verify = await task(verifyId)
+    expect(verify.labels).toMatchObject({
+      "ab.for": "reviewer",
+      "ab.phase": "verify",
+      "ab.agent": "claude",
+      "ab.row": "T1",
+      "ab.next": "review:codex",
+      "ab.parent": id,
+    })
+    expect(verify.text).toBe(`T1 | Export endpoint | backend/export.ts | - | claude\n\nbuild #${id} done: PR #12 opened; bun test passes`)
+    // T2 waited on T1's build; it is ready now.
+    expect((await task(build.T2!)).state).toBe("ready")
+
+    await as("reviewer", Talk.use((t) => t.done("verified: acceptance met")), { project: P, task: verifyId })
+    const reviewId = await claim("reviewer", P)
+    const review = await task(reviewId)
+    expect(review.labels).toMatchObject({ "ab.phase": "review", "ab.agent": "codex", "ab.row": "T1", "ab.parent": verifyId })
+    expect(review.labels["ab.next"]).toBeUndefined()
+    await as("reviewer", Talk.use((t) => t.done("approve")), { project: P, task: reviewId })
+    const all = await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all", labels: { "ab.row": "T1" } })))
+    expect(all).toHaveLength(3)
+  })
+
+  test("a builder's ask starts an intake task with intent change in the project; its answer wakes the builder", async () => {
+    const id = await claim("implementer", P)
+    expect(id).toBe(build.T2!)
+    const ref = await as("implementer", Talk.use((t) => t.ask("Should the button live in the toolbar? I'd put it there.")), { project: P, task: id })
+    expect(ref.channel).toBe(`p/${P}`)
+    const intake = await task(ref.id)
+    expect(intake.labels).toMatchObject({
+      "ab.for": "orchestrator",
+      "ab.kind": "ask",
+      "ab.phase": "intake",
+      "ab.intent": "change",
+      "ab.about": id,
+      "ab.row": "T2",
+      "ab.project": P,
+    })
+    expect(intake.text).toContain("toolbar")
+    expect((await task(id)).state).toBe("blocked")
+    await as("orchestrator", Talk.use((t) => t.answer(ref.id, "Toolbar; the PRD says so now (v3).")))
+    expect((await task(id)).state).toBe("ready")
+    expect(await claim("implementer", P)).toBe(id)
+  })
+
+  test("a build task failing once runs again; failing twice starts an intake change about it", async () => {
+    const id = build.T2!
+    await as("implementer", Talk.use((t) => t.fail("tests flake")), { project: P, task: id })
+    expect((await task(id)).state).toBe("ready")
+    expect((await task(id)).labels["ab.failures"]).toBe("1")
+    const again = await claim("implementer", P)
+    expect(again).toBe(id)
+    await as("implementer", Talk.use((t) => t.fail("the API has no CSV route")), { project: P, task: id })
+    const failed = await task(id)
+    expect(failed.state).toBe("failed")
+    const intakes = await as("owner", Board.use((b) => b.listTasks(`p/${P}`, { state: "open", labels: { "ab.about": id, "ab.kind": "failed" } })))
+    expect(intakes).toHaveLength(1)
+    expect(intakes[0]!.labels).toMatchObject({ "ab.for": "orchestrator", "ab.phase": "intake", "ab.intent": "change" })
+    expect(intakes[0]!.text).toContain("failed 2 times: the API has no CSV route")
+    // The intake updates the PRD and answers: the task opens again.
+    await as("orchestrator", Talk.use((t) => t.answer(intakes[0]!.id, "Added T1b for the route; retry after it.")))
+    expect((await task(id)).state).toBe("ready")
+  })
+
+  test("strict on refuses a verb the role may not use; strict off allows it, except rules update", async () => {
+    const strict = await exit("lead", Talk.use((t) => t.request("a lead files a request")), { project: P, strict: true })
+    expect(reason(strict)).toContain("only the owner and the orchestrator request")
+    const loose = await exit("lead", Talk.use((t) => t.request("a lead files a request")), { project: P, strict: false })
+    expect(Exit.isSuccess(loose)).toBe(true)
+    const setting = await exit("implementer", Entries.use((e) => e.set({ project: P }, "repo", "x")), { project: P, strict: true })
+    expect(Exit.isFailure(setting)).toBe(true)
+    expect(Exit.isSuccess(await exit("implementer", Entries.use((e) => e.set({ project: P }, "repo", "x")), { project: P, strict: false }))).toBe(true)
+    const rules = await as("owner", Entries.use((e) => e.doc("org")))
+    for (const role of ["orchestrator", "lead"] as const) {
+      const refused = await exit(role, Entries.use((e) => e.docUpdate("org", "## Rules\n", rules.version, "x")), { strict: false })
+      expect(reason(refused)).toContain("only the owner rewrites the org rules doc")
+    }
+    expect(Exit.isSuccess(await exit("owner", Entries.use((e) => e.docUpdate("org", "## Rules\n\n- one\n", rules.version, "x"))))).toBe(true)
+  })
+})
+
+describe("the gate: the CLI", () => {
+  const w = new World("approve", { roles: "orchestrator,lead,implementer", projects: ["csv"] })
+  beforeAll(async () => { await w.setup() })
+  afterAll(() => w.close())
+
+  test("release show prints the request from the PRD; approve is refused in an agent's session and works for the owner with --agent", async () => {
+    const file = join(w.dir, "prd.md")
+    writeFileSync(file, PRD)
+    await w.ok(["prd", "update", "--project", "csv", "--reason", "draft", "--file", file, "--version", "0"])
+    const shown = await w.ok(["release", "show", "csv"])
+    expect(shown).toContain("Release request: csv (PRD v1)")
+    expect(shown).toContain("Add a CSV export to the reports page.")
+    // The built-in routes: build.backend claude, build.web devin-cloud, verify claude, review codex.
+    expect(shown).toMatch(/T1\s+Export endpoint\s+backend\/export.ts\s+claude\s+claude\s+codex/)
+    const asJson = JSON.parse(await w.ok(["release", "show", "csv", "--json"]))
+    expect(asJson.swarm[1]).toMatchObject({ task: "T2", agents: { build: "devin-cloud", verify: "claude", review: "codex" } })
+
+    const agent = await w.ab(["approve", "csv"], sessionOf(w, "lead", "csv"))
+    expect(agent.code).toBe(1)
+    expect(agent.stderr).toContain("only the owner approves")
+
+    const approved = await w.ok(["approve", "csv", "--agent", "T2=grok-cloud"])
+    expect(approved).toContain("approved csv at PRD v2")
+    expect(approved).toContain("build T2 #")
+    expect(approved).toContain("→ grok-cloud")
+    const prd = JSON.parse(await w.ok(["prd", "show", "--project", "csv", "--json"]))
+    expect(docSection(prd.text, "Tasks")).toContain("| T2 | Export button | web/button.tsx, web/page.tsx | T1 | grok-cloud |")
+    const bad = await w.ab(["approve", "csv", "--agent", "T2"])
+    expect(bad.code).toBe(2)
+  })
+})
