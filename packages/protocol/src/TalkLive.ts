@@ -18,6 +18,7 @@ import {
   askingValue,
   failAndRaise,
   finishWait,
+  settleNeed,
   fits,
   label,
   MESSAGE_MAX,
@@ -64,12 +65,12 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       })
     const ref = (t: { readonly id: TaskId; readonly channel: string }) => new TaskRef({ id: t.id, channel: t.channel })
 
-    /** The open tasks assigned from `parent`, failed ones included: they wait to be reopened. */
+    /** The open tasks assigned from `parent`. A failed one is settled: a parent never waits on it (settleNeed). */
     const openChildren = (parent: TaskId) => {
       const below = channelBelow(role, Option.getOrUndefined(caller.project)).pipe(Option.getOrElse(() => allProjects))
       return board.listTasks(below, { state: "all", labels: { [label.parent]: parent } }).pipe(
         Effect.flatMap((all) => protocolTasks("wait", all)),
-        Effect.map((all) => all.filter((t) => t.kind === "assign" && t.state !== "completed" && t.state !== "canceled")),
+        Effect.map((all) => all.filter((t) => t.kind === "assign" && t.state !== "completed" && t.state !== "canceled" && t.state !== "failed")),
       )
     }
 
@@ -593,10 +594,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       const child = yield* board.task(id).pipe(Effect.flatMap((t) => toTask("cancel", t)))
       if (child.kind !== "assign" || child.from !== role) return yield* refuse("cancel", `#${id} was not assigned by ${a}`)
       yield* board.cancel(id, summary(reason))
-      if (Option.isSome(child.parent)) {
-        const parent = yield* board.task(child.parent.value)
-        if (parent.needs.includes(id)) yield* board.setNeeds(parent.id, parent.needs.filter((n) => n !== id))
-      }
+      yield* settleNeed(board, yield* board.task(id))
     })
 
     return Talk.of({ request, assign, ask, answer, relay, done, fail, wait, cancel, triage })

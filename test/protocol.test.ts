@@ -299,25 +299,79 @@ describe("protocol-flow", () => {
   })
 
   describe("failure", () => {
-    test("an implementer fails; the lead gets a failed ask; answering reopens the child; its completion readies the lead", async () => {
+    test("an implementer fails: its lead wakes and gets a failed ask; answering reopens the child, and the lead waits on it again", async () => {
       const { request, lead } = await toLead("failure flow")
       const impl = await talk("lead", lead.id, (t) => t.assign({ to: "implementer", brief: "flaky thing" }))
       await talk("lead", lead.id, (t) => t.wait())
       await claimed("implementer")
       await talk("implementer", impl.id, (t) => t.fail("the test server is down"))
       expect(await stateOf(impl.id)).toBe("failed")
-      expect(await stateOf(lead.id)).toBe("waiting")
+      // A failed task is settled: the lead's task stops waiting on it.
+      expect(await stateOf(lead.id)).toBe("ready")
 
-      const f = await claimed("lead")
+      const two = [await claimed("lead"), await claimed("lead")]
+      expect(two.map((c) => c.task.id)).toContain(lead.id)
+      const f = two.find((c) => c.task.kind === "failed")!
       expect(f.task).toMatchObject({ kind: "failed", for: "lead", from: "implementer" })
       await talk("lead", f.task.id, (t) => t.answer(f.task.id, "it is back up; try again"))
       expect(await stateOf(impl.id)).toBe("ready")
+      await talk("lead", lead.id, (t) => t.wait())
+      expect(await stateOf(lead.id)).toBe("waiting")
       await claimed("implementer")
       await talk("implementer", impl.id, (t) => t.done("passed"))
       expect(await stateOf(lead.id)).toBe("ready")
       await claimed("lead")
       await talk("lead", lead.id, (t) => t.done("ok"))
       expect(await stateOf(request.id)).toBe("ready")
+      await claimed("orchestrator")
+    })
+
+    test("two children, one completes and one fails: the waiting parent is ready, and reads which one failed (#16776)", async () => {
+      const { lead } = await toLead("one fails")
+      const ok = await talk("lead", lead.id, (t) => t.assign({ to: "implementer", brief: "works" }))
+      const bad = await talk("lead", lead.id, (t) => t.assign({ to: "researcher", brief: "breaks" }))
+      await talk("lead", lead.id, (t) => t.wait())
+      expect(await stateOf(lead.id)).toBe("waiting")
+      await claimed("implementer")
+      await talk("implementer", ok.id, (t) => t.done("worked"))
+      expect(await stateOf(lead.id)).toBe("waiting")
+      await claimed("researcher")
+      await talk("researcher", bad.id, (t) => t.fail("no source says"))
+      expect(await stateOf(bad.id)).toBe("failed")
+      expect(await stateOf(lead.id)).toBe("ready")
+
+      const two = [await claimed("lead"), await claimed("lead")]
+      expect(two.map((c) => c.task.id)).toContain(lead.id)
+      const woken = await as("lead", Read.use((r) => r.thread(lead.id)))
+      expect(woken.assigned?.map((t) => [t.id, t.state, Option.getOrNull(t.result)])).toEqual([
+        [ok.id, "completed", "worked"],
+        [bad.id, "failed", "no source says"],
+      ])
+      // Nothing open is left to wait for: the failed child does not park the parent again.
+      const again = await exitAs("lead", Talk.use((t) => t.wait()), { task: lead.id })
+      expect(Exit.isFailure(again)).toBe(true)
+      expect(await stateOf(lead.id)).toBe("claimed")
+      const f = two.find((c) => c.task.kind === "failed")!
+      await talk("lead", f.task.id, (t) => t.cancel(bad.id, "dropped"))
+      await talk("lead", lead.id, (t) => t.done("ok"))
+      await claimed("orchestrator")
+    })
+
+    test("the failing child comes first: the parent is ready once the other completes", async () => {
+      const { lead } = await toLead("fails first")
+      const ok = await talk("lead", lead.id, (t) => t.assign({ to: "implementer", brief: "works" }))
+      const bad = await talk("lead", lead.id, (t) => t.assign({ to: "researcher", brief: "breaks" }))
+      await talk("lead", lead.id, (t) => t.wait())
+      await claimed("researcher")
+      await talk("researcher", bad.id, (t) => t.fail("no source says"))
+      expect(await stateOf(lead.id)).toBe("waiting")
+      await claimed("implementer")
+      await talk("implementer", ok.id, (t) => t.done("worked"))
+      expect(await stateOf(lead.id)).toBe("ready")
+      const two = [await claimed("lead"), await claimed("lead")]
+      const f = two.find((c) => c.task.kind === "failed")!
+      await talk("lead", f.task.id, (t) => t.cancel(bad.id, "dropped"))
+      await talk("lead", lead.id, (t) => t.done("ok"))
       await claimed("orchestrator")
     })
   })
@@ -336,6 +390,22 @@ describe("protocol-flow", () => {
       await talk("implementer", keep.id, (t) => t.done("kept"))
       expect(await stateOf(lead.id)).toBe("ready")
       await claimed("lead")
+      await talk("lead", lead.id, (t) => t.done("ok"))
+      await claimed("orchestrator")
+    })
+
+    test("two children, one completes and one is canceled: the waiting parent is ready (#16776)", async () => {
+      const { lead } = await toLead("cancel after one completes")
+      const keep = await talk("lead", lead.id, (t) => t.assign({ to: "implementer", brief: "keep" }))
+      const drop = await talk("lead", lead.id, (t) => t.assign({ to: "researcher", brief: "drop" }))
+      await talk("lead", lead.id, (t) => t.wait())
+      await claimed("implementer")
+      await talk("implementer", keep.id, (t) => t.done("kept"))
+      expect(await stateOf(lead.id)).toBe("waiting")
+      await as("lead", Talk.use((t) => t.cancel(drop.id, "not needed")))
+      expect(await stateOf(drop.id)).toBe("canceled")
+      expect(await stateOf(lead.id)).toBe("ready")
+      expect((await claimed("lead")).task.id).toBe(lead.id)
       await talk("lead", lead.id, (t) => t.done("ok"))
       await claimed("orchestrator")
     })
@@ -434,8 +504,10 @@ describe("protocol-flow", () => {
       const failed = inbox.find((t) => t.kind === "failed" && t.brief.includes(impl.id))
       expect(failed).toMatchObject({ for: "lead", from: "implementer" })
       // Leave the board tidy for the tests after this one.
-      const f = await claimed("lead")
+      // The failure woke the lead's task too; it waits again on the retried child.
+      const f = [await claimed("lead"), await claimed("lead")].find((x) => x.task.kind === "failed")!
       await talk("lead", f.task.id, (t) => t.answer(f.task.id, "retry"))
+      await talk("lead", lead.id, (t) => t.wait())
       await claimed("implementer")
       await talk("implementer", impl.id, (t) => t.done("ok"))
       await claimed("lead")
@@ -1354,7 +1426,8 @@ describe("protocol-orphans", () => {
     const { impl } = await toImplementer("fail up")
     const c = await claimed("implementer")
     await as("implementer", Claims.use((x) => x.fail(c, "could not start a session")))
-    const heard = await claimed("lead")
+    // The lead's own task woke too: the failed child no longer holds it.
+    const heard = [await claimed("lead"), await claimed("lead")].find((x) => x.task.kind === "failed")!
     expect(heard.task).toMatchObject({ kind: "failed", channel: `p/${P}/work` })
     await as("lead", Claims.use((x) => x.fail(heard, "could not start a session either")))
     const inbox = await as("orchestrator", Read.use((r) => r.inbox()))

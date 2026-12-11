@@ -168,6 +168,24 @@ export const sourceOf = (board: Board["Service"], id: TaskId): Effect.Effect<Opt
   })
 
 /**
+ * A task that failed or was canceled stops holding up the task it was assigned from: the board keeps
+ * a task waiting while one it needs has not completed, so the closed one comes out of its parent's
+ * needs. The parent is ready once the rest are done, and reads what failed in its thread. A parent
+ * this caller cannot write stays as it is, with a note in the closed task's thread.
+ */
+export const settleNeed = Effect.fnUntraced(function*(board: Board["Service"], closed: BoardTask) {
+  const up = closed.labels[label.parent]
+  if (up === undefined) return
+  const drop = Effect.gen(function*() {
+    const parent = yield* board.task(TaskId.make(up))
+    if (parent.needs.includes(closed.id)) yield* board.setNeeds(parent.id, parent.needs.filter((n) => n !== closed.id))
+  })
+  yield* drop.pipe(
+    Effect.catch((e) => board.reply(closed.id, `could not stop #${up} waiting on this task: ${e.reason}`).pipe(Effect.ignore)),
+  )
+})
+
+/**
  * Give up a task the caller holds and tell its parent: fail it with the reason, note it in its
  * thread, and raise an ask of kind `failed` in the channel above, about the failed task. The
  * owner hears an orchestrator's failure in its thread in main.
@@ -178,6 +196,7 @@ export const failAndRaise = Effect.fnUntraced(function*(board: Board["Service"],
   const failed = yield* toTask("fail", root)
   yield* board.fail(id, summary(reason))
   yield* resultReply(board, id, "failed", reason)
+  yield* settleNeed(board, root)
   const parent = parentOf(failed.for)
   if (Option.isNone(parent)) return
   if (parent.value === "owner") {
@@ -215,7 +234,10 @@ export const failAndRaise = Effect.fnUntraced(function*(board: Board["Service"],
 export const finishWait = Effect.fnUntraced(function*(board: Board["Service"], task: BoardTask) {
   const on = task.labels[label.waitOn]
   if (task.state !== "blocked" || on === undefined) return task
-  const needs = on.split(" ").filter((id) => id !== "").map((id) => TaskId.make(id))
+  const named = on.split(" ").filter((id) => id !== "").map((id) => TaskId.make(id))
+  // One that failed or was canceled since the wait was called would hold the task forever (settleNeed).
+  const states = yield* Effect.forEach(named, (id) => board.task(id).pipe(Effect.map((t) => t.state)))
+  const needs = named.filter((_, i) => states[i] !== "failed" && states[i] !== "canceled")
   const same = task.needs.length === needs.length && needs.every((n) => task.needs.includes(n))
   if (!same) yield* board.setNeeds(task.id, needs)
   // While it is blocked no one can claim it, so the parked claim's label goes before it is let go.
