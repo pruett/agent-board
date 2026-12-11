@@ -69,12 +69,6 @@ export interface ReleaseRequest {
   readonly problems: ReadonlyArray<string>
 }
 
-/**
- * A phase as a task records it (`ab.phase`): `intake`, the plan phase's name before it was renamed,
- * reads as `plan`, so tasks made before the rename still get the plan prompt and role.
- */
-export const phaseName = <P extends string | undefined>(recorded: P): P => (recorded === "intake" ? "plan" : recorded) as P
-
 /** The role whose runner takes a phase's task. */
 export const phaseRole = (phase: string): Exclude<Role, "owner"> =>
   phase === "plan" || phase === "learn" ? "orchestrator" : phase === "verify" || phase === "review" ? "reviewer" : "implementer"

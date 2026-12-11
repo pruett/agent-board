@@ -21,8 +21,6 @@ import {
   EntriesLive,
   openDecisions,
   parseTasks,
-  phaseName,
-  phaseRole,
   prOf,
   projectPhases,
   prsText,
@@ -116,14 +114,6 @@ describe("release request: from the PRD", () => {
     const rows = parseTasks("## Tasks\n\n| id | what | files | after | agent | base |\n|-|-|-|-|-|-|\n| T1 | x | a.ts | | | origin/release |\n| T2 | y | b.ts | | | |\n").rows
     expect(rows[0]!.base).toBe("origin/release")
     expect(rows[1]!.base).toBeUndefined()
-  })
-
-  test("an old task's ab.phase = intake reads as plan", () => {
-    expect(phaseName("intake")).toBe("plan")
-    expect(phaseName("plan")).toBe("plan")
-    expect(phaseName("build")).toBe("build")
-    expect(phaseName(undefined)).toBeUndefined()
-    expect(phaseRole(phaseName("intake"))).toBe("orchestrator")
   })
 
   test("open decisions with defaults; decided ones left out", () => {
@@ -323,12 +313,6 @@ describe("the gate on the board", () => {
     await as("orchestrator", Talk.use((t) => t.answer(ref.id, "Toolbar; the PRD says so now (v3).")))
     expect((await task(id)).state).toBe("ready")
     expect(await claim("implementer", P)).toBe(id)
-  })
-
-  test("a task made before the rename (ab.phase = intake) reads as the plan phase in its thread", async () => {
-    const made = await as("owner", Board.use((b) => b.createTask({ channel: `p/${P}`, text: "old plan task", labels: { "ab.for": "orchestrator", "ab.from": "lead", "ab.kind": "ask", "ab.project": P, "ab.phase": "intake" } })))
-    const thread = await as("owner", Read.use((r) => r.thread(made.id)))
-    expect(thread.phase).toBe("plan")
   })
 
   test("a build task failing once runs again; failing twice starts a plan change about it", async () => {

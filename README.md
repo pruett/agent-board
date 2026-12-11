@@ -267,8 +267,7 @@ prompt with what the runner can fill filled.
 `packages/runner/src/worktree.ts`). A session's phase is the one the board records on its task (the
 label `ab.phase`), else its role's `roles.<role>.phase`; a task with neither runs as before, with
 its role's prompt. Each new thread the owner starts in `main` is labelled `ab.phase = plan` when
-it is taken in, so the orchestrator gets the plan prompt (a task still labelled `intake`, the old
-name, reads as plan); `approve` and phase chaining label the
+it is taken in, so the orchestrator gets the plan prompt; `approve` and phase chaining label the
 build, verify and review tasks.
 
 - *Phase prompts.* A phase session's prompt is its phase's `prompt.md`, filled with the board's

@@ -14,7 +14,7 @@ import { type Role, workChannel } from "./chain.ts"
 import type { BoardError } from "./errors.ts"
 import { label, taskLabels } from "./internal.ts"
 import type { ProjectReport } from "./Read.ts"
-import { nextValue, parseNext, phaseName, phaseRole } from "./Release.ts"
+import { nextValue, parseNext, phaseRole } from "./Release.ts"
 
 /**
  * One line per row's PR, for the project review's prompt (`{{prs}}`): `T1: <PR link> at <head> (task
@@ -51,13 +51,13 @@ export const rowsReviewed = (tasks: ReadonlyArray<BoardTask>): boolean => {
   }
   if (latest.size === 0) return false
   return [...latest.values()].every((t) =>
-    phaseName(t.labels[label.phase]) === "review" && t.state === "completed" && parseNext(t.labels[label.next]).length === 0
+    t.labels[label.phase] === "review" && t.state === "completed" && parseNext(t.labels[label.next]).length === 0
   )
 }
 
 /** The project's review task when one was started; none otherwise. */
 export const projectReviewOf = (tasks: ReadonlyArray<BoardTask>): BoardTask | undefined =>
-  tasks.find((t) => t.labels[label.row] === undefined && phaseName(t.labels[label.phase]) === "review" && !closed(t))
+  tasks.find((t) => t.labels[label.row] === undefined && t.labels[label.phase] === "review" && !closed(t))
 
 /**
  * Start the project's review: one task, made idempotently, routed per `close` (an `ab.close` value:

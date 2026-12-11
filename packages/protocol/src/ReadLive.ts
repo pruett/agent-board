@@ -5,7 +5,6 @@ import type { BoardError } from "./errors.ts"
 import { Caller } from "./Caller.ts"
 import { mainChannel, projectChannel, workChannel } from "./chain.ts"
 import { allProjects, askingIds, label, protocolTasks, readyFor, toTask } from "./internal.ts"
-import { phaseName } from "./Release.ts"
 import { BoardChange, ClosingTask, OwnerQuestion, ProjectReport, Read, RowReport, Task, type TaskTree, Thread, ThreadMessage } from "./Read.ts"
 
 /** How long one poll of the feed waits for an event; VB answers by 25 s at most. */
@@ -101,7 +100,6 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
           root.labels[label[k]] === undefined ? [] : [[k, root.labels[label[k]]!]]
         ),
       )
-      if (fromLabels.phase !== undefined) fromLabels.phase = phaseName(fromLabels.phase)
       // A build task sent back: the findings of the task that sent it. A review: verify's result, its proof.
       const returnedBy = root.labels[label.returned]
       const parent = root.labels[label.parent]
@@ -129,7 +127,7 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
     /** The result of a verify task; none when the task is another phase's. */
     const verifyResult = (id: TaskId) =>
       board.task(id).pipe(
-        Effect.flatMap((t) => (phaseName(t.labels[label.phase]) === "verify" ? fullResult(id) : Effect.succeed(undefined))),
+        Effect.flatMap((t) => (t.labels[label.phase] === "verify" ? fullResult(id) : Effect.succeed(undefined))),
         Effect.orElseSucceed(() => undefined),
       )
 
@@ -153,7 +151,7 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
         return new RowReport({
           row,
           task: latest.id,
-          phase: phaseName(latest.labels[label.phase]!),
+          phase: latest.labels[label.phase]!,
           state: latest.state,
           ...pick("pr", label.pr),
           ...pick("head", label.head),
@@ -165,11 +163,11 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
         })
       })
       const closing = phased.filter((t) => t.labels[label.row] === undefined).map((t) =>
-        new ClosingTask({ task: t.id, phase: phaseName(t.labels[label.phase]!), state: t.state })
+        new ClosingTask({ task: t.id, phase: t.labels[label.phase]!, state: t.state })
       )
       const line = (t: (typeof phased)[number], what: string, text: string) => {
         const row = t.labels[label.row]
-        const phase = phaseName(t.labels[label.phase])
+        const phase = t.labels[label.phase]
         return `#${t.id}${row === undefined ? "" : ` ${row}`}${phase === undefined ? "" : ` ${phase}`} ${what}: ${text.trim().split("\n").join(" ")}`
       }
       const result = (t: (typeof phased)[number]) => Option.getOrElse(t.result, () => "")

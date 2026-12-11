@@ -28,7 +28,6 @@ import {
   TakeIn,
   type Orphan,
   phaseDocs,
-  phaseName,
   Read,
   RecordedSession,
   type Role,
@@ -155,7 +154,7 @@ const buildPhase = "build"
  * runs as before (the role's prompt, no worktree, no time box).
  */
 const phaseOf = (task: Claim["task"], agents: AgentsConfig, labelled?: string): string | undefined =>
-  phaseName(labelled ?? taskExtra(task, "phase") ?? (task.for === "owner" ? undefined : agents.file.roles?.[task.for]?.phase))
+  labelled ?? taskExtra(task, "phase") ?? (task.for === "owner" ? undefined : agents.file.roles?.[task.for]?.phase)
 
 /**
  * The agents a runner here starts: those `[agents]` gives `reach = "local"`. A task routed to any

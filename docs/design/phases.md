@@ -10,8 +10,6 @@ Five phases, in this default order (`pipeline.toml`):
     plan → build → verify → review → learn
 
 - Names carry no numbers. The order is a default; an agent may enter at any phase.
-- Plan was called intake until 2026-12-11; a task still labelled `ab.phase = intake` reads as plan
-  (protocol `phaseName`, at the thread, Talk and runner read points).
 - Review is per PR, then the project (the owner's decision: "per PR + project close"): each row's
   review gets its PR merge-ready, and one review of the whole project merges every PR on the
   owner's yes. There is no separate merge phase.
@@ -165,7 +163,7 @@ Labels on every phase task, for the runner and gateway to read:
 
 | label | value |
 |---|---|
-| `ab.phase` | `build`, `verify`, `review` (no `ab.row`: the project's review), `learn` (`plan` on the change task; `intake`, the old name, reads as `plan`) |
+| `ab.phase` | `build`, `verify`, `review` (no `ab.row`: the project's review), `learn` (`plan` on the change task) |
 | `ab.agent` | the resolved agent (an `[agents]` name); absent: open for any bot |
 | `ab.row` | the PRD Tasks row id (`T2`) |
 | `ab.next` | the phases still to come, `verify:claude review:codex` (`-`: open) |

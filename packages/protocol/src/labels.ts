@@ -87,8 +87,7 @@ export const label = {
   /**
    * Phase task root: the phase it is a task of (`build`, `verify`, `review`; `review` without
    * `ab.row` for the project's review, `learn` after it; `plan` for the short plan run a builder's
-   * question or a failing task starts). `intake`, its old name, reads as `plan` (Release.ts
-   * `phaseName`). docs/design/phases.md, "The one human gate".
+   * question or a failing task starts). docs/design/phases.md, "The one human gate".
    */
   phase: "ab.phase",
   /** Phase task root: the agent it is routed to (a name in `[agents]`); absent when open for any bot. */

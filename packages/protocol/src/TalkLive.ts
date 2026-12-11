@@ -9,7 +9,7 @@ import { Board, type BoardTask, type Labels, type Message, MessageId, TaskId } f
 import { Caller } from "./Caller.ts"
 import { channelAbove, channelBelow, childrenOf, mainChannel, parentOf, projectChannel, refusal, type Verb } from "./chain.ts"
 import { startProjectReview } from "./Closing.ts"
-import { nextValue, parseNext, phaseName, phaseRole, prOf } from "./Release.ts"
+import { nextValue, parseNext, phaseRole, prOf } from "./Release.ts"
 import { type BoardError, NoCurrentTask, NotAllowed } from "./errors.ts"
 import {
   aboutOf,
@@ -192,7 +192,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
           channel: projectChannel(project.value),
           text: question,
           labels: {
-            ...taskLabels({ for: "orchestrator", from: phaseRole(phaseName(mine.labels[label.phase]!)), kind, project, parent: Option.some(id), about: id }),
+            ...taskLabels({ for: "orchestrator", from: phaseRole(mine.labels[label.phase]!), kind, project, parent: Option.some(id), about: id }),
             [label.phase]: "plan",
             [label.intent]: "change",
             ...(mine.labels[label.row] === undefined ? {} : { [label.row]: mine.labels[label.row]! }),
@@ -237,7 +237,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       const parent = Option.getOrThrow(parentOf(role))
       const approval = options.approval === true
       const ownerCall: Labels = options.ownerCall === true || approval ? { [label.ownerCall]: "true" } : {}
-      const phase = phaseName(mine.labels[label.phase])
+      const phase = mine.labels[label.phase]
       if (phase !== undefined && phase !== "plan" && mine.labels[label.row] === undefined && options.ownerCall === true && !approval) {
         // A project-level phase task (the project's review, learn) came from no thread of the owner's:
         // its owner call starts one in main, which the take-in watch wakes it from.
@@ -418,7 +418,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         ...(found.pr === undefined ? {} : { [label.pr]: found.pr }),
         ...(found.head === undefined ? {} : { [label.head]: found.head }),
       }
-      const phase = phaseName((yield* board.task(task)).labels[label.phase])
+      const phase = (yield* board.task(task)).labels[label.phase]
       if (phase !== undefined && Object.keys(named).length > 0) yield* board.addLabels(task, named)
       yield* nextPhase(task, result)
       yield* closeWhenReviewed(task)
@@ -432,7 +432,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       Effect.gen(function*() {
         const root = yield* board.task(id)
         const project = root.labels[label.project]
-        if (phaseName(root.labels[label.phase]) !== "review" || root.labels[label.row] === undefined || project === undefined) return
+        if (root.labels[label.phase] !== "review" || root.labels[label.row] === undefined || project === undefined) return
         if (parseNext(root.labels[label.next]).length > 0) return
         const started = yield* startProjectReview(board, project, role, { whenReviewed: true })
         if (Option.isSome(started)) yield* board.reply(id, `every task's review is done: the project's review is #${started.value}`)
@@ -465,7 +465,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
     const nextPhase = (id: TaskId, result: string) =>
       Effect.gen(function*() {
         const root = yield* board.task(id)
-        const phase = phaseName(root.labels[label.phase])
+        const phase = root.labels[label.phase]
         const [next, ...rest] = parseNext(root.labels[label.next])
         if (phase === undefined || next === undefined) return
         const row = root.text.split("\n")[0]!.trim()
@@ -499,7 +499,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       yield* allowed("fail")
       const task = yield* current("fail")
       const root = yield* board.task(task)
-      const phase = phaseName(root.labels[label.phase])
+      const phase = root.labels[label.phase]
       if (phase === undefined || phase === "plan") return yield* failAndRaise(board, task, reason)
       yield* fits("fail", reason, "failed: ")
       const row = root.labels[label.row]
@@ -541,7 +541,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         let at: string | undefined = root.labels[label.parent]
         for (let depth = 0; at !== undefined && depth < 8 && build === undefined; depth++) {
           const t: BoardTask = yield* board.task(TaskId.make(at))
-          if (phaseName(t.labels[label.phase]) === "build") build = t
+          if (t.labels[label.phase] === "build") build = t
           at = t.labels[label.parent]
         }
         const row = root.text.split("\n")[0]!.trim()
