@@ -2,7 +2,7 @@
  * A build session's workspace (docs/design/phases.md, "Code, not prompts"): before a build-phase
  * session starts, the runner makes sure the project's checkout exists (cloning it from the `repo`
  * setting when missing), then gives the task its own git worktree on a new branch, and the session
- * starts there. Ship (or `agent-board`) removes the worktree after merge with `removeWorktree`.
+ * starts there. The project's review (`agent-board worktree remove`) removes the worktree after merge with `removeWorktree`.
  *
  * Layout: the worktree of task 412 for the checkout `/srv/suppco` is
  * `/srv/.worktrees/suppco/ab-412`, beside the checkout and never inside it.
@@ -26,6 +26,8 @@ export interface Workspace {
   readonly path: string
   readonly branch: string
   readonly checkout: string
+  /** What a new branch was cut from; absent when the worktree or branch already existed. */
+  readonly base?: string
 }
 
 /**
@@ -163,7 +165,7 @@ const baseOf = (checkout: string) =>
  * session of it) gets the same worktree back; a branch that already exists is checked out, not
  * made again.
  */
-export const ensureWorktree = (checkout: string, task: Task, ticket?: string) =>
+export const ensureWorktree = (checkout: string, task: Task, ticket?: string, base?: string) =>
   locked(resolve(checkout), Effect.gen(function*() {
     const path = worktreePath(checkout, task.id)
     const branch = branchName(task, ticket)
@@ -174,18 +176,30 @@ export const ensureWorktree = (checkout: string, task: Task, ticket?: string) =>
     // A worktree whose folder was deleted by hand leaves a record that blocks the path.
     yield* git(["worktree", "prune"], checkout).pipe(Effect.ignore)
     const exists = (yield* git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], checkout)).code === 0
-    const args = exists
+    // A row's own base (its PRD Tasks `base` cell, `ab.base`), else the remote's default branch.
+    const from = exists ? undefined : base ?? (yield* baseOf(checkout))
+    if (from !== undefined && base !== undefined) yield* git(["fetch", "--quiet", "origin"], checkout).pipe(Effect.ignore)
+    const args = from === undefined
       ? ["worktree", "add", "--quiet", path, branch]
-      : ["worktree", "add", "--quiet", "-b", branch, path, yield* baseOf(checkout)]
+      : ["worktree", "add", "--quiet", "-b", branch, path, from]
     yield* gitOk(`making the worktree ${path}`, args, checkout)
     yield* Effect.logInfo("worktree added").pipe(Effect.annotateLogs({ path, branch }))
-    return { path, branch, checkout } satisfies Workspace
+    return { path, branch, checkout, ...(from === undefined ? {} : { base: from }) } satisfies Workspace
   }))
 
 /** Before a build session: the checkout (cloned if missing), then the task's worktree. */
 export const prepareWorkspace = (
-  options: { readonly checkout: string; readonly repo: string | undefined; readonly task: Task; readonly ticket?: string | undefined },
-) => ensureCheckout(options.checkout, options.repo).pipe(Effect.andThen(ensureWorktree(options.checkout, options.task, options.ticket)))
+  options: {
+    readonly checkout: string
+    readonly repo: string | undefined
+    readonly task: Task
+    readonly ticket?: string | undefined
+    readonly base?: string | undefined
+  },
+) =>
+  ensureCheckout(options.checkout, options.repo).pipe(
+    Effect.andThen(ensureWorktree(options.checkout, options.task, options.ticket, options.base)),
+  )
 
 const same = (a: string, b: string): boolean => {
   try {
@@ -196,7 +210,7 @@ const same = (a: string, b: string): boolean => {
 }
 
 /**
- * Remove a task's worktree after its PR merged (Ship). Never touches the main checkout: it removes
+ * Remove a task's worktree after its PR merged (the project's review). Never touches the main checkout: it removes
  * only `worktreePath(checkout, taskId)`, refuses a path that is the checkout, and leaves the branch.
  * True when a worktree was removed, false when there was none.
  */

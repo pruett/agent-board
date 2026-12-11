@@ -111,8 +111,11 @@ export const TakeInLive: Layer.Layer<TakeIn, never, Board> = Layer.effect(
       const root = found.root
       if (root.channel !== mainChannel || Option.isSome(root.re)) return
       const from = root.labels[label.from]
-      if (from !== undefined && from !== "owner") return
-      if (root.labels[label.for] === undefined) {
+      const owners = from === undefined || from === "owner"
+      // A thread an agent started is never taken in; one that asks the owner (a project-level
+      // phase task's owner call) is still read for the owner's answer.
+      if (!owners && root.labels[label.asking] === undefined) return
+      if (owners && root.labels[label.for] === undefined) {
         yield* takeIn(root)
         // Replies already there are part of the request the orchestrator reads.
         yield* Effect.forEach(found.replies, (r) => board.addLabels(r.id, { [label.relayed]: root.id }), { discard: true })

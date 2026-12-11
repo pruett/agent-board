@@ -18,10 +18,13 @@ import { DateTime, Option, Result } from "effect"
 import {
   allowedVerbs,
   intentKinds,
+  missesText,
   type IntentsFile,
   type Note,
   type OpenProject,
   parseProposalLine,
+  type ProjectReport,
+  prsText,
   projectLine,
   type Role,
   type Thread,
@@ -249,6 +252,8 @@ export interface PhasePromptInput {
   readonly agent?: string
   /** The skills `{{skills}}` offers; `agentPhasePrompt` gives the phase's and the workspace repo's. */
   readonly skills?: ReadonlyArray<Skill>
+  /** The project read whole (protocol `Read.report`): `{{prs}}` for the project's review, `{{misses}}` for learn. */
+  readonly report?: ProjectReport
 }
 
 /** How a session's agent gets its skills: the `skills` of its `[agents]` entry. */
@@ -273,15 +278,16 @@ export const skillsText = (mode: SkillsMode, skills: ReadonlyArray<Skill>): stri
 }
 
 /**
- * The agent a phase session is for: the one named, else the task row's (its last cell, `agent: X`
- * or `X`), else the route for the phase (by the row's area, the files cell's `web:`, for a phase
+ * The agent a phase session is for: the one named, else the task's `ab.agent`, else the task row's
+ * (its fifth cell, `agent: X` or `X`), else the route for the phase (by the row's area, the files cell's `web:`, for a phase
  * routed by area).
  */
 export const sessionAgentName = (input: Pick<PhasePromptInput, "agent" | "thread" | "phase" | "file">): string | undefined => {
   if (input.agent !== undefined) return input.agent
+  if (input.thread?.agent !== undefined) return input.thread.agent
   const cells = input.thread === undefined ? [] : input.thread.task.brief.trim().split("\n")[0]!.split("|").map((c) => c.trim())
   if (cells.length >= 5) {
-    const named = cells.at(-1)!.replace(/^agent:\s*/, "")
+    const named = cells[4]!.replace(/^agent:\s*/, "")
     if (named !== "" && named !== "open") return named
   }
   const route = input.file.routes?.[input.phase]
@@ -318,6 +324,15 @@ export const uniqueSkills = (skills: ReadonlyArray<Skill>): ReadonlyArray<Skill>
  * filed), and from the classifier's line in its thread `{{intent}}`, `{{probability}}`,
  * `{{jev_project}}` and `{{intent_meaning}}`, and from its labels `{{branch}}` and `{{workspace}}`
  * (over the workspace given). A placeholder whose data isn't given stays as it is.
+ *
+ * A phase task's own data, always filled (a fallback line when the board has none): `{{base}}`
+ * (`ab.base`), `{{pr}}` and `{{head_sha}}` (`ab.pr`, `ab.head`), `{{returned}}` (a section with the
+ * findings verify or review sent back; nothing for a build that was not sent back), `{{proof}}`
+ * (verify's result, for review), `{{prs}}` (one line per row's PR, `prsText`) and `{{misses}}`
+ * (`missesText`), both from `report`.
+ *
+ * Which prompt: a phase task with no Tasks row (no `ab.row`; the project's review) gets the folder's
+ * `project.md` when it has one; every other task gets `prompt.md`.
  */
 export const buildPhasePrompt = (input: PhasePromptInput): Result.Result<string, AgentsError> => {
   const phase = input.phases.phases[input.phase]
@@ -328,6 +343,8 @@ export const buildPhasePrompt = (input: PhasePromptInput): Result.Result<string,
     return Result.fail(new AgentsError({ reason: `no phase ${input.phase} (there are: ${known.join(", ") || "none"})` }))
   }
   const notes = (input.notes ?? []).filter((note) => note.role === undefined || note.role === input.role)
+  const thread = input.thread
+  const projectLevel = thread?.phase !== undefined && thread.row === undefined && phase.files.project !== undefined
   const values: Record<string, string> = {
     phase: input.phase,
     routes: routesText(input.file, input.phases.order),
@@ -344,13 +361,25 @@ export const buildPhasePrompt = (input: PhasePromptInput): Result.Result<string,
         : section("Open projects", input.openProjects.map((p) => `- ${projectLine(p)}`).join("\n")),
     }),
     skills: skillsText(sessionSkillsMode(input), uniqueSkills(input.skills ?? phase.skills ?? [])),
-    ...Object.fromEntries(Object.entries(phase.files).map(([stem, text]) => [`${stem}_template`, text.trim()])),
+    ...Object.fromEntries(
+      Object.entries(phase.files).filter(([stem]) => stem !== "project").map(([stem, text]) => [`${stem}_template`, text.trim()]),
+    ),
+    base: thread?.base ?? "origin/HEAD",
+    pr: thread?.pr ?? "The PR build opened (its link is in build's result)",
+    head_sha: thread?.head ?? "its current head",
+    returned: thread?.returned === undefined
+      ? ""
+      : section("Sent back", `Verify or review sent this task back. Its findings:\n\n<findings>\n${thread.returned.trim()}\n</findings>`),
+    proof: thread?.proof?.trim() ?? "Verify recorded no proof on the board: every acceptance item is missing its evidence.",
+    prs: input.report === undefined ? "The board has no report of this project's PRs." : prsText(input.report),
+    misses: input.report === undefined ? "The board has no report of this project's misses." : missesText(input.report),
     ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
     ...(input.thread === undefined ? {} : taskValues(input.thread, input.phases.intents)),
     ...(input.thread?.branch === undefined ? {} : { branch: input.thread.branch }),
     ...(input.thread?.workspace === undefined ? {} : { workspace: input.thread.workspace }),
   }
-  return Result.succeed(fill(phase.prompt, values).replace(/\n{3,}/g, "\n\n").trim() + "\n")
+  const prompt = projectLevel ? phase.files.project! : phase.prompt
+  return Result.succeed(fill(prompt, values).replace(/\n{3,}/g, "\n\n").trim() + "\n")
 }
 
 /**

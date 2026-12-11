@@ -4,6 +4,7 @@ import { Board, type Labels, TaskId } from "./Board.ts"
 import { Caller } from "./Caller.ts"
 import { mainChannel, ownerOnlyRefusal, projectContextChannel, workChannel } from "./chain.ts"
 import { Approval, type AgentOverride, type PendingApproval } from "./Approval.ts"
+import { startProjectReview } from "./Closing.ts"
 import { prdTicket } from "./Doc.ts"
 import { Entries, projectOfNote } from "./Entries.ts"
 import { NotAllowed } from "./errors.ts"
@@ -14,8 +15,10 @@ import {
   nextValue,
   parseTasks,
   phaseRole,
+  projectPhases,
   type ReleasePlan,
   releaseRequest,
+  routeFor,
   rowLine,
   setRowAgent,
 } from "./Release.ts"
@@ -177,6 +180,8 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
         // The PRD's ticket, when its Source names one (LIN-42, #123), names each build task's branch.
         const ticket = prdTicket(prd.text)
         const ticketLabel: Labels = ticket !== undefined && /^([A-Z][A-Z0-9]*-\d+|#\d+)$/.test(ticket) ? { [label.ticket]: ticket } : {}
+        // The phases that close the project once every row's review is done, carried on every phase task.
+        const closing = projectPhases(plan.order).map((p) => ({ phase: p, agent: routeFor(plan.routes, p) }))
         const made = new Map<string, TaskId>()
         const tasks: Array<{ row: string; id: TaskId; agent: string | undefined }> = []
         for (const row of order) {
@@ -188,6 +193,8 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
             [label.row]: row.id,
             [label.prdVersion]: String(version),
             ...ticketLabel,
+            ...(row.base === undefined ? {} : { [label.base]: row.base }),
+            ...(closing.length === 0 ? {} : { [label.close]: nextValue(closing) }),
             ...(agent === undefined ? {} : { [label.agent]: agent }),
             ...(rest.length === 0 ? {} : { [label.next]: nextValue(rest.map((p) => ({ phase: p, agent: agentFor(row, p, plan.routes) }))) }),
           }
@@ -221,6 +228,21 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
       return { project, version, tasks, answered }
     })
 
-    return Approval.of({ release, approve, pending })
+    const reviewProject = Effect.fn("Approval.reviewProject")(function*(project: string) {
+      if (role !== "owner" && role !== "orchestrator") {
+        return yield* refuse("project review", "only the owner and the orchestrator hand a project to its review")
+      }
+      const work = yield* board.listTasks(workChannel(project), { state: "all", labels: { [label.project]: project } })
+      if (!work.some((t) => t.labels[label.row] !== undefined)) {
+        return yield* refuse("project review", `${project} has no approved tasks: there is nothing to review and merge`)
+      }
+      const started = yield* startProjectReview(board, project, role, { whenReviewed: false })
+      return yield* Option.match(started, {
+        onNone: () => refuse("project review", `the review of ${project} is being started by another call; run it again to see it`),
+        onSome: Effect.succeed,
+      })
+    })
+
+    return Approval.of({ release, approve, pending, reviewProject })
   }),
 )

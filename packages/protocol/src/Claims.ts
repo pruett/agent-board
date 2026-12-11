@@ -67,6 +67,8 @@ export interface NextOptions {
 export interface StartedWorkspace {
   readonly path: string
   readonly branch: string
+  /** What the branch was cut from (`origin/HEAD`), when the worktree was made now; written as `ab.base`. */
+  readonly base?: string
 }
 
 /** How a task failed, beyond its reason. */

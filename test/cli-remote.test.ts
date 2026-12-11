@@ -100,7 +100,7 @@ beforeAll(async () => {
       // The shipped [routes] and pipeline, as this test machine's config has them.
       releasePlan: {
         routes: { build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" },
-        order: ["plan", "build", "verify", "review", "ship", "learn"],
+        order: ["plan", "build", "verify", "review", "learn"],
       },
       log: (line) => lines.push(line),
     },

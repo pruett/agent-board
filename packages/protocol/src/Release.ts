@@ -5,7 +5,8 @@
  * files and its build, verify and review agent. Pure functions; ApprovalLive reads and writes the board.
  *
  * Tasks rows: a Markdown table whose header row names its columns, in any order: `id`, `what` and
- * `files` are required, `after` and `agent` optional. A table may add a `repo` (or `area`) column, which picks
+ * `files` are required, `after`, `agent`, `base` (the branch a row's branch is cut from) and `verify`
+ * (the command that verifies its slice) optional. A table may add a `repo` (or `area`) column, which picks
  * the `build.<repo>` route. Without one, a row's area is the `<area>:` prefix of a file
  * (`web:src/app.ts`), else the first folder of a file when a `build.<folder>` route exists.
  *
@@ -35,6 +36,10 @@ export interface TaskRow {
   readonly agent?: string
   /** The repo or area that picks a `build.<area>` route. */
   readonly area?: string
+  /** The branch or commit the row's branch is cut from (`origin/main`); none: the repo's default branch. */
+  readonly base?: string
+  /** The command that verifies the row's slice (`pnpm test drawers`). */
+  readonly verify?: string
 }
 
 /** A decision from the PRD's Decisions section. */
@@ -72,17 +77,31 @@ export const phaseName = <P extends string | undefined>(recorded: P): P => (reco
 
 /** The role whose runner takes a phase's task. */
 export const phaseRole = (phase: string): Exclude<Role, "owner"> =>
-  phase === "plan" ? "orchestrator" : phase === "verify" || phase === "review" ? "reviewer" : "implementer"
+  phase === "plan" || phase === "learn" ? "orchestrator" : phase === "verify" || phase === "review" ? "reviewer" : "implementer"
+
+/** Phases that take the project whole, never one row: plan before the rows, learn after them. */
+const projectOnly = ["plan", "learn"]
 
 /**
- * The phases each Tasks row goes through, in the pipeline's order: from build up to (not including)
- * ship, which takes the project whole; learn and plan are never per row.
+ * The phases each Tasks row goes through, in the pipeline's order: from build through review; plan
+ * and learn are never per row.
  */
 export const rowPhases = (order: ReadonlyArray<string>): ReadonlyArray<string> => {
   const start = order.indexOf("build")
   if (start === -1) return ["build"]
-  const ship = order.indexOf("ship")
-  return order.slice(start, ship > start ? ship : undefined).filter((p) => p !== "learn" && p !== "plan")
+  const review = order.indexOf("review")
+  return order.slice(start, review >= start ? review + 1 : undefined).filter((p) => !projectOnly.includes(p))
+}
+
+/**
+ * The phases that close the project once every row's review is done, in the pipeline's order: the
+ * project's own review (one task, no row: it merges every row's PR on the owner's yes), then the
+ * phases after review (learn). None without a review phase.
+ */
+export const projectPhases = (order: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const review = order.indexOf("review")
+  if (review === -1) return []
+  return ["review", ...order.slice(review + 1).filter((p) => p !== "plan" && !rowPhases(order).includes(p))]
 }
 
 /** The columns a Tasks table must name in its header row; `after`, `agent` and `repo` are optional. */
@@ -161,6 +180,8 @@ export const parseTasks = (
       const folder = rawFiles.map((f) => f.split("/")[0]!).find((first) => buildAreas.includes(first))
       const area = named !== undefined && !none(named) ? named : prefixed ?? folder
       const agent = get("agent")
+      const base = get("base")
+      const verify = get("verify")
       return {
         id: get("id")!,
         what: get("what") ?? "",
@@ -168,6 +189,8 @@ export const parseTasks = (
         after: list(get("after"), /[,\s]+/),
         ...(agent === undefined || none(agent) ? {} : { agent }),
         ...(area === undefined ? {} : { area }),
+        ...(base === undefined || none(base) ? {} : { base }),
+        ...(verify === undefined || none(verify) ? {} : { verify }),
       }
     }),
   }
@@ -316,9 +339,19 @@ export const releaseText = (r: ReleaseRequest): string => {
   ].join("\n")
 }
 
-/** A row as a build task's brief: `T1 | what | files | after | agent`, the line the build prompt reads. */
+/**
+ * A row as a build task's brief: `T1 | what | files | after | agent`, the line the build prompt reads;
+ * then `base` and `verify` cells (`-` when empty) when the row has either.
+ */
 export const rowLine = (row: TaskRow, agent: string | undefined): string =>
-  [row.id, row.what, row.files.join(", ") || "-", row.after.join(", ") || "-", agent ?? "open"].join(" | ")
+  [
+    row.id,
+    row.what,
+    row.files.join(", ") || "-",
+    row.after.join(", ") || "-",
+    agent ?? "open",
+    ...(row.base === undefined && row.verify === undefined ? [] : [row.base ?? "-", row.verify ?? "-"]),
+  ].join(" | ")
 
 /** The `ab.next` value: the phases after `phase` and each one's agent (`-`: open). */
 export const nextValue = (phases: ReadonlyArray<{ readonly phase: string; readonly agent: string | undefined }>): string =>
@@ -330,3 +363,15 @@ export const parseNext = (value: string | undefined): ReadonlyArray<{ readonly p
     const [phase, agent] = s.split(":") as [string, string | undefined]
     return { phase, agent: agent === undefined || agent === "-" || agent === "" ? undefined : agent }
   })
+
+/**
+ * The PR link and head commit a phase task's result names (build's `done` gives both): the first
+ * `…/pull/<n>` link, and the first full SHA, else the first short one (7 to 39 hex digits, with a
+ * letter and a digit). Each absent when the result names none.
+ */
+export const prOf = (result: string): { readonly pr?: string; readonly head?: string } => {
+  const pr = /https?:\/\/[^\s)<>\]"'`]+\/pull\/\d+/.exec(result)?.[0]
+  const head = /\b[0-9a-f]{40}\b/.exec(result)?.[0] ??
+    [...result.matchAll(/\b[0-9a-f]{7,39}\b/g)].map((m) => m[0]).find((s) => /[a-f]/.test(s) && /[0-9]/.test(s))
+  return { ...(pr === undefined ? {} : { pr }), ...(head === undefined ? {} : { head }) }
+}

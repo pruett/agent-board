@@ -32,8 +32,8 @@ add it to the org rules doc's Log with `agent-board remember <rule>` and tell th
 
 [close]
 meaning = "The owner says a project is finished or should be shut down."
-goes_to = "ship: wrap up and close the project"
-do = "hand the project to ship with `agent-board assign ship`."
+goes_to = "review, for the whole project: merge every PR on the owner's yes, then close the project"
+do = "hand the project to its review with `agent-board project review <name>`; that review asks the owner once to merge every PR."
 
 [unclear]
 meaning = "The message does not say what the owner wants, even to a careful reader."

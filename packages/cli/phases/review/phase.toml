@@ -1,5 +1,5 @@
 # The review phase (docs/design/phases.md, "Phases"). A phase never names its agent.
 name = "review"
-takes = "a verified PR"
-output = "a verdict: approve, or the problems, each with where and why"
+takes = "a verified PR; or, with no Tasks row, the project once every PR is reviewed"
+output = "a verdict: approve with the PR merge-ready, or the problems, each with where and why; for the project, every PR merged and the project closed"
 time_box = "30m"

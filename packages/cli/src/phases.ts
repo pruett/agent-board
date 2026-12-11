@@ -11,6 +11,10 @@
  *     pipeline.toml              merged key by key (so `order` is replaced whole)
  *     intents.toml               merged key by key, per intent
  *
+ * Two prompts in one phase: a phase whose folder has a `project.md` uses it, in place of `prompt.md`,
+ * for a task with no PRD Tasks row (no `ab.row`): review's `project.md` is the project's review,
+ * which merges every row's PR; `prompt.md` is the review of one row's PR (runner `buildPhasePrompt`).
+ *
  * A folder under `phases/` that ships with nothing is a new phase when it has a phase.toml (it needs a
  * prompt.md too); one without is skipped with a warning. A phase whose files do not load is kept in
  * `broken` with the reason: only a session or command that uses it fails. A phase.toml never names
@@ -29,8 +33,7 @@ import verifyToml from "../phases/verify/phase.toml" with { type: "toml" }
 import verifyPrompt from "../phases/verify/prompt.md" with { type: "text" }
 import reviewToml from "../phases/review/phase.toml" with { type: "toml" }
 import reviewPrompt from "../phases/review/prompt.md" with { type: "text" }
-import shipToml from "../phases/ship/phase.toml" with { type: "toml" }
-import shipPrompt from "../phases/ship/prompt.md" with { type: "text" }
+import reviewProject from "../phases/review/project.md" with { type: "text" }
 import learnToml from "../phases/learn/phase.toml" with { type: "toml" }
 import learnPrompt from "../phases/learn/prompt.md" with { type: "text" }
 import { phaseSkills } from "./skills.ts"
@@ -47,8 +50,7 @@ export const shippedPhases: Readonly<Record<string, Shipped>> = {
   plan: { toml: planToml, md: { "prompt.md": planPrompt, "prd.md": planPrd } },
   build: { toml: buildToml, md: { "prompt.md": buildPrompt } },
   verify: { toml: verifyToml, md: { "prompt.md": verifyPrompt } },
-  review: { toml: reviewToml, md: { "prompt.md": reviewPrompt } },
-  ship: { toml: shipToml, md: { "prompt.md": shipPrompt } },
+  review: { toml: reviewToml, md: { "prompt.md": reviewPrompt, "project.md": reviewProject } },
   learn: { toml: learnToml, md: { "prompt.md": learnPrompt } },
 }
 

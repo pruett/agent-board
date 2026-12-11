@@ -48,6 +48,13 @@ export class Approval extends Context.Service<Approval, {
   approve(project: string, plan: ReleasePlan, overrides?: ReadonlyArray<AgentOverride>): Effect.Effect<Approved, ProtocolError | StaleVersion>
   /** Owner only: the projects waiting on the owner's approval, oldest thread first; none for anyone else. */
   pending(): Effect.Effect<ReadonlyArray<PendingApproval>, ProtocolError>
+  /**
+   * The owner or the orchestrator (the close intent): hand the project to its review now, the
+   * project-level review task that asks the owner once to merge every PR and closes the project
+   * (Closing.ts), `project review`. Started once: a second call, or one after every row's review started it, gives
+   * the same task. Refused for a project with no approved tasks.
+   */
+  reviewProject(project: string): Effect.Effect<TaskId, ProtocolError>
 }>()("@agent-board/protocol/Approval") {}
 
 /** What a phase prompt fills from the board: the project's PRD and its version, the org rules doc, the open projects. */

@@ -17,7 +17,7 @@ import { callGateway, remoteOr } from "../remote.ts"
 import { asCaller } from "../who.ts"
 
 /** The shipped order, when the phases could not be read. */
-const defaultOrder = ["plan", "build", "verify", "review", "ship", "learn"]
+const defaultOrder = ["plan", "build", "verify", "review", "learn"]
 
 /** The routes and the pipeline's order, from this machine's config. */
 export const releasePlan = loadMachineAgents().pipe(

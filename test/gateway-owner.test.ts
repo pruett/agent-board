@@ -40,7 +40,7 @@ const token = async (role: string, project?: string) => {
 
 const plan: ReleasePlan = {
   routes: { build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" },
-  order: ["plan", "build", "verify", "review", "ship", "learn"],
+  order: ["plan", "build", "verify", "review", "learn"],
 }
 
 const gateway = (opts: { owner?: boolean; plan?: boolean } = {}): Gateway =>

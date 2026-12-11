@@ -8,7 +8,8 @@ import { Effect, Layer, Option } from "effect"
 import { Board, type BoardTask, type Labels, type Message, MessageId, TaskId } from "./Board.ts"
 import { Caller } from "./Caller.ts"
 import { channelAbove, channelBelow, childrenOf, mainChannel, parentOf, projectChannel, refusal, type Verb } from "./chain.ts"
-import { nextValue, parseNext, phaseName, phaseRole } from "./Release.ts"
+import { startProjectReview } from "./Closing.ts"
+import { nextValue, parseNext, phaseName, phaseRole, prOf } from "./Release.ts"
 import { type BoardError, NoCurrentTask, NotAllowed } from "./errors.ts"
 import {
   aboutOf,
@@ -201,6 +202,32 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         return made
       })
 
+    /**
+     * An owner call from a project-level phase task: a new thread in main, `❓ <project>: <question>`,
+     * labelled `ab.asking` with this task, which waits, blocked. The owner answers in that thread; the
+     * take-in watch passes the answer on and lets the task go, as for any question in main.
+     */
+    const askInMain = (id: TaskId, mine: BoardTask, question: string) =>
+      Effect.gen(function*() {
+        const project = mine.labels[label.project]
+        const text = `${project === undefined ? "" : `${project}: `}${question}`
+        yield* fits("ask", text, "❓ ")
+        yield* board.block(id, summary(question))
+        const posted = yield* orUndo(
+          board.post(mainChannel, `❓ ${text}`, {
+            [label.from]: role,
+            [label.kind]: "ask",
+            [label.about]: id,
+            [label.ownerCall]: "true",
+            [label.asking]: askingValue([id]),
+            ...(project === undefined ? {} : { [label.project]: project }),
+          }),
+          board.unblock(id),
+        )
+        yield* board.reply(id, `ask #${posted.id} → owner: ${summary(question)}`)
+        return new TaskRef({ id: TaskId.make(posted.id), channel: mainChannel })
+      })
+
     const ask = Effect.fn("Talk.ask")(function*(question: string, options: { readonly ownerCall?: boolean; readonly approval?: boolean } = {}) {
       yield* allowed("ask")
       const id = yield* current("ask")
@@ -211,6 +238,11 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       const approval = options.approval === true
       const ownerCall: Labels = options.ownerCall === true || approval ? { [label.ownerCall]: "true" } : {}
       const phase = phaseName(mine.labels[label.phase])
+      if (phase !== undefined && phase !== "plan" && mine.labels[label.row] === undefined && options.ownerCall === true && !approval) {
+        // A project-level phase task (the project's review, learn) came from no thread of the owner's:
+        // its owner call starts one in main, which the take-in watch wakes it from.
+        return yield* askInMain(id, mine, question)
+      }
       if (phase !== undefined && phase !== "plan" && !approval) {
         // A builder's question changes the plan: it starts a plan `change` run, not a lead's answer.
         const made = yield* askPlan(id, mine, question, "ask", ownerCall)
@@ -380,14 +412,55 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       yield* board.complete(task, summary(result))
       // The orchestrator's task is the owner's thread, so the owner reads the result there.
       yield* resultReply(board, task, "done", result)
+      // A phase task's PR and head commit, as its result names them, go on the task for the phases after it.
+      const found = prOf(result)
+      const named: Labels = {
+        ...(found.pr === undefined ? {} : { [label.pr]: found.pr }),
+        ...(found.head === undefined ? {} : { [label.head]: found.head }),
+      }
+      const phase = phaseName((yield* board.task(task)).labels[label.phase])
+      if (phase !== undefined && Object.keys(named).length > 0) yield* board.addLabels(task, named)
       yield* nextPhase(task, result)
+      yield* closeWhenReviewed(task)
     })
 
     /**
-     * A phase task done: the board makes the next phase's task for its row, per `ab.next` (written
-     * at approval from pipeline.toml and [routes]): build → verify → review. It is assigned from the
-     * one done, carries the row and the PRD version (and the branch and workspace, when set), and
-     * opens with the row, then the result it takes.
+     * A row's review done with no phase after it: when it was the last row to get through review, the
+     * board starts the project's review (Closing.ts), once however many reviews finish at once.
+     */
+    const closeWhenReviewed = (id: TaskId) =>
+      Effect.gen(function*() {
+        const root = yield* board.task(id)
+        const project = root.labels[label.project]
+        if (phaseName(root.labels[label.phase]) !== "review" || root.labels[label.row] === undefined || project === undefined) return
+        if (parseNext(root.labels[label.next]).length > 0) return
+        const started = yield* startProjectReview(board, project, role, { whenReviewed: true })
+        if (Option.isSome(started)) yield* board.reply(id, `every task's review is done: the project's review is #${started.value}`)
+      })
+
+    /** The labels a phase task carries to the next one: its row, PRD version, PR, workspace and the like. */
+    const carriedLabels = [
+      label.row,
+      label.prdVersion,
+      label.branch,
+      label.workspace,
+      label.project,
+      label.ticket,
+      label.base,
+      label.pr,
+      label.head,
+      label.close,
+      label.returns,
+    ]
+    const carry = (root: BoardTask) =>
+      Object.fromEntries(carriedLabels.flatMap((k) => (root.labels[k] === undefined ? [] : [[k, root.labels[k]!] as const])))
+
+    /**
+     * A phase task done: the board makes the next phase's task, per `ab.next` (written at approval
+     * from pipeline.toml and [routes]): build → verify → review for a row; the project's review →
+     * learn for the project. It is assigned from the one done, carries the row and the PRD version
+     * (and the branch, workspace, PR and head, when set), and opens with the first line of the one
+     * done (the row), then the result it takes. An orchestrator's phase (learn) goes in `p/<project>`.
      */
     const nextPhase = (id: TaskId, result: string) =>
       Effect.gen(function*() {
@@ -395,23 +468,22 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         const phase = phaseName(root.labels[label.phase])
         const [next, ...rest] = parseNext(root.labels[label.next])
         if (phase === undefined || next === undefined) return
-        const carried = [label.row, label.prdVersion, label.branch, label.workspace, label.project].flatMap((k) =>
-          root.labels[k] === undefined ? [] : [[k, root.labels[k]!] as const]
-        )
         const row = root.text.split("\n")[0]!.trim()
         const brief = `${row}\n\n${phase} #${id} done: ${result}`
+        const forRole = phaseRole(next.phase)
+        const project = root.labels[label.project]
         const made = yield* board.createTask({
-          channel: root.channel,
+          channel: forRole === "orchestrator" && project !== undefined ? projectChannel(project) : root.channel,
           text: brief.length <= MESSAGE_MAX ? brief : `${brief.slice(0, MESSAGE_MAX - 1)}…`,
           labels: {
             ...taskLabels({
-              for: phaseRole(next.phase),
+              for: forRole,
               from: role,
               kind: "assign",
-              project: Option.fromNullishOr(root.labels[label.project]),
+              project: Option.fromNullishOr(project),
               parent: Option.some(id),
             }),
-            ...Object.fromEntries(carried),
+            ...carry(root),
             [label.phase]: next.phase,
             ...(next.agent === undefined ? {} : { [label.agent]: next.agent }),
             ...(rest.length === 0 ? {} : { [label.next]: nextValue(rest) }),
@@ -429,22 +501,74 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       const root = yield* board.task(task)
       const phase = phaseName(root.labels[label.phase])
       if (phase === undefined || phase === "plan") return yield* failAndRaise(board, task, reason)
-      // A phase task fails, then runs again; failing a second time starts a plan `change` with
-      // the reason, which reopens it once the PRD is updated.
       yield* fits("fail", reason, "failed: ")
+      const row = root.labels[label.row]
+      const returns = (Number(root.labels[label.returns]) || 0) + 1
+      if ((phase === "verify" || phase === "review") && row !== undefined && returns < RETURNS_TO_PLAN) {
+        return yield* sendBack(task, root, phase, reason, returns)
+      }
+      // A phase task fails, then runs again; failing a second time (or a row sent back to build a
+      // second time) starts a plan `change` with the reason, which reopens it once the PRD is updated.
       const failures = (Number(root.labels[label.failures]) || 0) + 1
       yield* board.addLabels(task, { [label.failures]: String(failures) })
       yield* board.fail(task, summary(reason))
       yield* resultReply(board, task, "failed", reason)
-      if (failures < FAILURES_TO_PLAN) {
+      if (failures < FAILURES_TO_PLAN && returns < RETURNS_TO_PLAN) {
         yield* board.reopen(task)
         yield* board.reply(task, `failed ${failures} time; it runs again (a second failure goes to plan as a change)`)
         return
       }
-      const row = root.labels[label.row]
-      const made = yield* askPlan(task, root, `#${task}${row === undefined ? "" : ` (${row}, ${phase})`} failed ${failures} times: ${reason}`, "failed", {})
-      yield* board.reply(task, `failed ${failures} times: plan #${made.id} (change) updates the PRD, then reopens it`)
+      const why = failures >= FAILURES_TO_PLAN ? `failed ${failures} times` : `sent its row back to build ${returns} times`
+      const made = yield* askPlan(task, root, `#${task}${row === undefined ? "" : ` (${row}, ${phase})`} ${why}: ${reason}`, "failed", {})
+      yield* board.reply(task, `${why}: plan #${made.id} (change) updates the PRD, then reopens it`)
     })
+
+    /** How many times verify or review may send a row back to build; the next goes to a plan `change` run. */
+    const RETURNS_TO_PLAN = 2
+
+    /**
+     * Verify or review failed a row: the work goes back to build. The board fails this task with the
+     * findings and makes a new build task for the row, assigned from it (`ab.returned`), with the
+     * first build's agent and the phases after it, in the same branch and worktree. Its prompt shows
+     * the findings; verify and review run again after it.
+     */
+    const sendBack = (id: TaskId, root: BoardTask, phase: string, reason: string, returns: number) =>
+      Effect.gen(function*() {
+        yield* board.fail(id, summary(reason))
+        yield* resultReply(board, id, "failed", reason)
+        // The row's first build task: its agent and the phases after it.
+        let build: BoardTask | undefined
+        let at: string | undefined = root.labels[label.parent]
+        for (let depth = 0; at !== undefined && depth < 8 && build === undefined; depth++) {
+          const t: BoardTask = yield* board.task(TaskId.make(at))
+          if (phaseName(t.labels[label.phase]) === "build") build = t
+          at = t.labels[label.parent]
+        }
+        const row = root.text.split("\n")[0]!.trim()
+        const brief = `${row}\n\n${phase} #${id} sent it back: ${reason}`
+        const agent = build?.labels[label.agent]
+        const next = build?.labels[label.next] ?? nextValue([{ phase, agent: root.labels[label.agent] }])
+        const made = yield* board.createTask({
+          channel: root.channel,
+          text: brief.length <= MESSAGE_MAX ? brief : `${brief.slice(0, MESSAGE_MAX - 1)}…`,
+          labels: {
+            ...taskLabels({
+              for: phaseRole("build"),
+              from: role,
+              kind: "assign",
+              project: Option.fromNullishOr(root.labels[label.project]),
+              parent: Option.some(id),
+            }),
+            ...carry(root),
+            [label.phase]: "build",
+            ...(agent === undefined ? {} : { [label.agent]: agent }),
+            [label.next]: next,
+            [label.returned]: id,
+            [label.returns]: String(returns),
+          },
+        })
+        yield* board.reply(id, `sent back to build: #${made.id} → ${agent ?? "open"}`)
+      })
 
     const wait = Effect.fn("Talk.wait")(function*() {
       yield* allowed("wait")

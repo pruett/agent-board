@@ -23,6 +23,9 @@ import {
   parseTasks,
   phaseName,
   phaseRole,
+  prOf,
+  projectPhases,
+  prsText,
   Read,
   type ReleasePlan,
   releaseRequest,
@@ -66,7 +69,7 @@ Add a CSV export to the reports page.
 
 const plan: ReleasePlan = {
   routes: { build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" },
-  order: ["plan", "build", "verify", "review", "ship", "learn"],
+  order: ["plan", "build", "verify", "review", "learn"],
 }
 
 describe("release request: from the PRD", () => {
@@ -94,9 +97,25 @@ describe("release request: from the PRD", () => {
     expect(agentFor(t1!, "verify", {})).toBeUndefined()
   })
 
-  test("per-row phases follow pipeline.toml, from build up to ship", () => {
+  test("per-row phases follow pipeline.toml, from build through review; the project's review and learn close the project", () => {
     expect(rowPhases(plan.order)).toEqual(["build", "verify", "review"])
-    expect(rowPhases(["plan", "build", "review", "ship"])).toEqual(["build", "review"])
+    expect(rowPhases(["plan", "build", "review", "learn"])).toEqual(["build", "review"])
+    expect(projectPhases(plan.order)).toEqual(["review", "learn"])
+    expect(projectPhases(["plan", "build", "verify", "review"])).toEqual(["review"])
+    expect(projectPhases(["plan", "build"])).toEqual([])
+  })
+
+  test("a phase result's PR link and head commit", () => {
+    const sha = "4f1c2a9e0b7d3c6a5e8f9b0a1c2d3e4f5a6b7c8d"
+    expect(prOf(`PR https://github.com/acme/web/pull/42 at ${sha}; bun test: 12 pass`)).toEqual({ pr: "https://github.com/acme/web/pull/42", head: sha })
+    expect(prOf("opened https://github.com/acme/web/pull/7 (head 4f1c2a9)")).toEqual({ pr: "https://github.com/acme/web/pull/7", head: "4f1c2a9" })
+    expect(prOf("approve: 1234567 tests, no PR")).toEqual({})
+  })
+
+  test("a Tasks row's base column", () => {
+    const rows = parseTasks("## Tasks\n\n| id | what | files | after | agent | base |\n|-|-|-|-|-|-|\n| T1 | x | a.ts | | | origin/release |\n| T2 | y | b.ts | | | |\n").rows
+    expect(rows[0]!.base).toBe("origin/release")
+    expect(rows[1]!.base).toBeUndefined()
   })
 
   test("an old task's ab.phase = intake reads as plan", () => {
@@ -345,6 +364,128 @@ describe("the gate on the board", () => {
       expect(reason(refused)).toContain("only the owner rewrites the org rules doc")
     }
     expect(Exit.isSuccess(await exit("owner", Entries.use((e) => e.docUpdate("org", "## Rules\n\n- one\n", rules.version, "x"))))).toBe(true)
+  })
+})
+
+describe("review per PR, then the project: send-backs, the project's review, learn", () => {
+  const P = "closing"
+  const PRD = `## Source *\n\nLIN-9\n\n## Goal *\n\nTwo slices.\n\n## Decisions *\n\n- none\n\n## Tasks *\n\n| id | what | files | after | agent | base |
+|----|------|-------|-------|-------|------|
+| T1 | one | backend/a.ts | - | | origin/release |
+| T2 | two | backend/b.ts | - | | |\n\n## Log\n`
+  const closingPlan: ReleasePlan = { routes: { build: "claude", verify: "claude", review: "codex" }, order: ["plan", "build", "verify", "review", "learn"] }
+  const SHA = "4f1c2a9e0b7d3c6a5e8f9b0a1c2d3e4f5a6b7c8d"
+  let tb: TestBoard
+  beforeAll(async () => { tb = await startBoard([P]) })
+  afterAll(() => tb.close())
+
+  const layer = (role: Role, opts: { task?: TaskId; project?: string } = {}) => ApprovalLive.pipe(Layer.provideMerge(tb.as(role, opts)))
+  const as = <A, E>(role: Role, effect: Effect.Effect<A, E, any>, opts: { task?: TaskId; project?: string } = {}) =>
+    Effect.runPromise(effect.pipe(Effect.provide(layer(role, opts))) as Effect.Effect<A, E>)
+  const exit = <A, E>(role: Role, effect: Effect.Effect<A, E, any>, opts: { task?: TaskId; project?: string } = {}) =>
+    Effect.runPromise(Effect.exit(effect.pipe(Effect.provide(layer(role, opts)))) as Effect.Effect<Exit.Exit<A, E>>)
+  const task = (id: TaskId) => as("owner", Board.use((b) => b.task(id)))
+  const work = () => as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all" })))
+  /** The open phase task of a row in a phase, claimed by its role, then finished with `verb`. */
+  const finish = async (row: string | undefined, phase: string, verb: "done" | "fail", text: string) => {
+    const t = (await work()).find((x) =>
+      x.labels["ab.row"] === row && x.labels["ab.phase"] === phase && (x.state === "ready" || x.state === "claimed")
+    )!
+    const role = phase === "build" ? "implementer" : phase === "learn" ? "orchestrator" : "reviewer"
+    if (t.state === "ready") await as(role, Board.use((b) => b.claim(t.id)), { project: P })
+    await as(role, Talk.use((talk) => (verb === "done" ? talk.done(text) : talk.fail(text))), { project: P, task: t.id })
+    return t.id
+  }
+
+  test("approve labels each build task with its base and the phases that close the project", async () => {
+    await as("owner", Entries.use((e) => e.makeProject(P)))
+    await as("owner", Entries.use((e) => e.docUpdate({ project: P }, PRD, 0, "draft")))
+    const done = await as("owner", Approval.use((a) => a.approve(P, closingPlan)))
+    const [t1, t2] = await Promise.all(done.tasks.map((t) => task(t.id)))
+    expect(t1!.labels).toMatchObject({ "ab.base": "origin/release", "ab.close": "review:codex learn:-", "ab.next": "verify:claude review:codex" })
+    expect(t2!.labels["ab.base"]).toBeUndefined()
+  })
+
+  test("build's done records the PR and head commit, carried to verify", async () => {
+    const id = await finish("T1", "build", "done", `PR https://github.com/acme/api/pull/41 at ${SHA}; bun test 40 pass`)
+    expect((await task(id)).labels).toMatchObject({ "ab.pr": "https://github.com/acme/api/pull/41", "ab.head": SHA })
+    const verify = (await work()).find((t) => t.labels["ab.row"] === "T1" && t.labels["ab.phase"] === "verify")!
+    expect(verify.labels).toMatchObject({ "ab.pr": "https://github.com/acme/api/pull/41", "ab.head": SHA, "ab.base": "origin/release" })
+    const thread = await as("owner", Read.use((r) => r.thread(verify.id)))
+    expect(thread).toMatchObject({ row: "T1", pr: "https://github.com/acme/api/pull/41", head: SHA, base: "origin/release" })
+  })
+
+  test("verify failing sends the row back to build, in the same branch, with its findings; review then gets verify's proof", async () => {
+    const verifyId = await finish("T1", "verify", "fail", "item 2: the export is empty for a signed-out user")
+    expect((await task(verifyId)).state).toBe("failed")
+    const back = (await work()).find((t) => t.labels["ab.returned"] === verifyId)!
+    expect(back.labels).toMatchObject({
+      "ab.phase": "build",
+      "ab.row": "T1",
+      "ab.agent": "claude",
+      "ab.next": "verify:claude review:codex",
+      "ab.returns": "1",
+      "ab.parent": verifyId,
+      "ab.pr": "https://github.com/acme/api/pull/41",
+    })
+    expect(back.state).toBe("ready")
+    expect((await as("owner", Read.use((r) => r.thread(back.id)))).returned).toBe("item 2: the export is empty for a signed-out user")
+
+    await finish("T1", "build", "done", `fixed; PR https://github.com/acme/api/pull/41 at 9e9e9e9`)
+    await finish("T1", "verify", "done", "proven: item 1 (shot-1.png), item 2 (shot-2.png)")
+    const review = (await work()).find((t) => t.labels["ab.row"] === "T1" && t.labels["ab.phase"] === "review")!
+    const thread = await as("owner", Read.use((r) => r.thread(review.id)))
+    expect(thread.proof).toBe("proven: item 1 (shot-1.png), item 2 (shot-2.png)")
+    expect(thread.head).toBe("9e9e9e9")
+  })
+
+  test("the project's review starts once, when the last row's review is done, even with two reviews done at once", async () => {
+    await finish("T2", "build", "done", `PR https://github.com/acme/api/pull/42 at ${SHA}`)
+    await finish("T2", "verify", "done", "proven")
+    const reviews = (await work()).filter((t) => t.labels["ab.phase"] === "review" && t.labels["ab.row"] !== undefined)
+    expect(reviews).toHaveLength(2)
+    for (const r of reviews) await as("reviewer", Board.use((b) => b.claim(r.id)), { project: P })
+    // Nothing is started while any row is still in review.
+    expect((await work()).filter((t) => t.labels["ab.row"] === undefined)).toHaveLength(0)
+    await Promise.all(reviews.map((r) => as("reviewer", Talk.use((t) => t.done("approve; merge-ready")), { project: P, task: r.id })))
+    const project = (await work()).filter((t) => t.labels["ab.row"] === undefined)
+    expect(project).toHaveLength(1)
+    expect(project[0]!.labels).toMatchObject({ "ab.phase": "review", "ab.for": "reviewer", "ab.agent": "codex", "ab.next": "learn:-", "ab.project": P })
+    // project review (the close intent) gives the same task; only the owner and the orchestrator run it.
+    expect(await as("orchestrator", Approval.use((a) => a.reviewProject(P)))).toBe(project[0]!.id)
+    expect(JSON.stringify(await exit("lead", Approval.use((a) => a.reviewProject(P)), { project: P }))).toContain("only the owner and the orchestrator hand a project to its review")
+  })
+
+  test("its owner call is a new thread in main; the owner's answer wakes it; its done starts learn", async () => {
+    const id = (await work()).find((t) => t.labels["ab.row"] === undefined)!.id
+    await as("reviewer", Board.use((b) => b.claim(id)), { project: P })
+    const ref = await as("reviewer", Talk.use((t) => t.ask("Merge PRs 41 and 42, in order T1, T2?", { ownerCall: true })), { project: P, task: id })
+    expect(ref.channel).toBe("main")
+    expect((await task(id)).state).toBe("blocked")
+    const questions = await as("owner", Read.use((r) => r.questions()))
+    expect(questions.find((q) => q.task.id === id)?.question).toBe(`${P}: Merge PRs 41 and 42, in order T1, T2?`)
+    await as("owner", Talk.use((t) => t.answer(ref.id, "yes, merge them")))
+    await tb.takeIn(ref.id as never)
+    expect((await task(id)).state).toBe("ready")
+    // The take-in watch never takes an agent's thread in as a request.
+    expect((await as("owner", Board.use((b) => b.thread(ref.id as never)))).root.labels["ab.for"]).toBeUndefined()
+
+    await finish(undefined, "review", "done", "merged 41, 42; report posted")
+    const learn = (await as("owner", Board.use((b) => b.listTasks(`p/${P}`, { state: "all", labels: { "ab.phase": "learn" } }))))
+    expect(learn).toHaveLength(1)
+    expect(learn[0]!.labels).toMatchObject({ "ab.for": "orchestrator", "ab.parent": id, "ab.project": P })
+  })
+
+  test("report: per row its latest task, PR and send-backs; the project-level tasks; the misses", async () => {
+    const report = await as("owner", Read.use((r) => r.report(P)))
+    expect(report.rows.map((r) => [r.row, r.phase, r.state, r.pr, r.returns])).toEqual([
+      ["T1", "review", "completed", "https://github.com/acme/api/pull/41", 1],
+      ["T2", "review", "completed", "https://github.com/acme/api/pull/42", 0],
+    ])
+    expect(report.closing.map((c) => [c.phase, c.state])).toEqual([["review", "completed"]])
+    expect(report.misses.some((m) => m.includes("T1 verify failed") && m.includes("signed-out user"))).toBe(true)
+    expect(report.misses.some((m) => m.includes("sent back by"))).toBe(true)
+    expect(prsText(report)).toContain("T1: https://github.com/acme/api/pull/41 at 9e9e9e9")
   })
 })
 
