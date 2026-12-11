@@ -15,7 +15,7 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { Result } from "effect"
-import { cachedOpValue, inSession, isOpReference, rememberOpValue } from "./opRef.ts"
+import { cachedOpValue, inSession, isOpReference, readOpRef, readOpRefAsync, rememberOpValue } from "./opRef.ts"
 
 type Env = Readonly<Record<string, string | undefined>>
 
@@ -108,6 +108,42 @@ export const serveOpShare = (options: {
       rmSync(options.path, { force: true })
     },
   }
+}
+
+/**
+ * What the runner does at start: read every `op://` value the config file at `configPath` holds, at
+ * any depth and under any key (so a new key cannot be left out), in the one unlock, then share them
+ * on this environment's socket. `failed` holds the reason for each reference that could not be read
+ * (a process that needs it runs `op` itself); `share` is undefined when the environment names no
+ * state folder. A reference added to the file later is read on its first ask.
+ */
+export const startOpShare = (options: {
+  readonly configPath: string
+  readonly env: Env
+  readonly account?: string | undefined
+}): { readonly share: OpShare | undefined; readonly failed: ReadonlyArray<string> } => {
+  const { configPath, env, account } = options
+  const values = new Map<string, string>()
+  const failed: Array<string> = []
+  for (const ref of configOpRefs(configPath)) {
+    const read = readOpRef(ref, env, account)
+    if (Result.isSuccess(read)) values.set(ref, read.success)
+    else failed.push(read.failure)
+  }
+  const path = opSocketPath(env)
+  if (path === undefined) return { share: undefined, failed }
+  const share = serveOpShare({
+    path,
+    allowed: () => configOpRefs(configPath),
+    read: async (ref) => {
+      const known = values.get(ref)
+      if (known !== undefined) return Result.succeed(known)
+      const read = await readOpRefAsync(ref, env, account)
+      if (Result.isSuccess(read)) values.set(ref, read.success)
+      return read
+    },
+  })
+  return { share, failed }
 }
 
 /** How long a process waits for the runner: as long as the runner's own `op read` may take, and a little. */

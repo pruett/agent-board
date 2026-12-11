@@ -10,7 +10,7 @@ import { Effect, type FileSystem, Option, type Path, Redacted, Result, Schema, E
 import { type AgentsConfig, buildPrompt, mergeLayers, promptTexts, resolveAgent, preflight, run, SessionSpec, sessionPath } from "@agent-board/runner"
 import { loadAgents, rolePrompt, configJsonSchema, opReferences, sessionSecretEnv } from "../packages/cli/src/agentsConfig.ts"
 import { droppedArgsWarning } from "../packages/cli/src/commands/config.ts"
-import { defaultMachine, detectHost, hostSlug, MachineName, platformLayer, readSettings, writeSettings, decodeBoardAuth, decodeBoardConfig, defaultDatabaseUrl, decodeSettings, schemaLine, settingsPath, writeRawConfig } from "../packages/cli/src/settings.ts"
+import { defaultMachine, detectHost, hostSlug, MachineName, platformLayer, readSettings, writeSettings, decodeBoardAuth, decodeBoardConfig, decodeGatewayConfig, defaultDatabaseUrl, decodeSettings, schemaLine, settingsPath, writeRawConfig } from "../packages/cli/src/settings.ts"
 import { type MachineIdDeps, readMachineId } from "../packages/cli/src/machineId.ts"
 import { encodeToml, parseToml } from "../packages/cli/src/toml.ts"
 import { backupName, pgDumpTarget, toPrune } from "../packages/cli/src/backup.ts"
@@ -18,7 +18,7 @@ import { databaseFailure, defaultHostname, describeDatabase, listenHostname, mes
 import { sha256Hex } from "@board/auth-token"
 import { TestClock } from "effect/testing"
 import { clearOpCache, readOpRef } from "../packages/cli/src/opRef.ts"
-import { askRunner, configOpRefs, opRefsIn, opSocketPath, serveOpShare } from "../packages/cli/src/opShare.ts"
+import { askRunner, configOpRefs, opRefsIn, opSocketPath, serveOpShare, startOpShare } from "../packages/cli/src/opShare.ts"
 import { captureLogs, defaultAgents, FakeBoard, FakeHost, layers, makeTask } from "./support/runner/fakes.ts"
 import { MAIN, tempDir } from "./support/cli-board.ts"
 import { completed, templateConfig, templateConfigText, templateFiles } from "./support/config-folder.ts"
@@ -720,6 +720,8 @@ describe("op-references", () => {
   const TOKEN_REF = "op://Personal/Agent Board/token"
   const KEY_REF = "op://Personal/Agent Board/TYPESAFE_API_KEY"
   const KEY = "typesafe-key-value"
+  const GATEWAY_REF = "op://Personal/Agent Board/gateway_token"
+  const GATEWAY_TOKEN = "g".repeat(40)
 
   /** A directory holding a fake `op`: answers the two references above, else "no field"; FAKE_OP=signedout signs it out. */
   const fakeOp = (() => {
@@ -739,6 +741,7 @@ fi
 case "$ref" in
   '${TOKEN_REF}') printf '%s' '${TOKEN}' ;;
   '${KEY_REF}') printf '%s' '${KEY}' ;;
+  '${GATEWAY_REF}') printf '%s' '${GATEWAY_TOKEN}' ;;
   *) echo "[ERROR] 2026/12/08 10:00:00 could not read secret '$ref': item 'Agent Board' does not have a field 'missing'" >&2; exit 1 ;;
 esac
 `,
@@ -1090,6 +1093,27 @@ esac
         expect(calls()).toEqual([])
       } finally {
         s.stop()
+      }
+    })
+
+    test("the runner's start reads every op:// value in the file, so [gateway] boardToken needs no op", async () => {
+      const home = mkdtempSync("/tmp/ab-opstart-")
+      const configPath = join(home, "config.toml")
+      const raw = { ...good, token: TOKEN_REF, gateway: { boardToken: GATEWAY_REF }, env: { TYPESAFE_API_KEY: KEY_REF } }
+      writeFileSync(configPath, encodeToml(raw), { mode: 0o600 })
+      const runner = { PATH: fakeOp.PATH, XDG_STATE_HOME: join(home, "state") }
+      const started = startOpShare({ configPath, env: runner })
+      try {
+        expect(started.failed).toEqual([])
+        expect(calls().sort()).toEqual([GATEWAY_REF, KEY_REF, TOKEN_REF].map((ref) => `read --no-newline ${ref}`).sort())
+        // Another process (gateway serve in up's pane): nothing read yet, and nobody there to unlock.
+        clearOpCache()
+        writeFileSync(fakeOp.log, "")
+        const r = await Effect.runPromise(decodeGatewayConfig(raw, configPath, runner))
+        expect(Option.isSome(r) && Redacted.value(r.value.boardToken)).toBe(GATEWAY_TOKEN)
+        expect(calls()).toEqual([])
+      } finally {
+        started.share?.stop()
       }
     })
 

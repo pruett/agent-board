@@ -608,6 +608,16 @@ export const decodeGatewayConfig = (
   path: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): Effect.Effect<Option.Option<GatewayConfig>, Refused> => {
+  const written = typeof raw.gateway === "object" && raw.gateway !== null ? (raw.gateway as Record<string, unknown>) : {}
+  // gateway serve has no terminal to unlock 1Password in: take the runner's values first.
+  return afterPriming([written.boardToken, written.ownerBoardToken], env, () => decodeGatewayConfigNow(raw, path, env))
+}
+
+const decodeGatewayConfigNow = (
+  raw: Record<string, unknown>,
+  path: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Effect.Effect<Option.Option<GatewayConfig>, Refused> => {
   if (raw.gateway === undefined) return Effect.succeed(Option.none())
   const table = Schema.decodeUnknownResult(GatewayTable)(raw.gateway)
   if (Result.isFailure(table)) {

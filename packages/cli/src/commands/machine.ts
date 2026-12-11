@@ -11,8 +11,8 @@ import * as Rex from "@agent-board/host-rex"
 import { manual } from "../assets.ts"
 import { jevClassifier, openProjects } from "../jev.ts"
 import { loadAgents, opReferences, sessionAgent, sessionSecretEnv } from "../agentsConfig.ts"
-import { readOpRef, readOpRefAsync } from "../opRef.ts"
-import { configOpRefs, opSocketPath, serveOpShare } from "../opShare.ts"
+import { readOpRef } from "../opRef.ts"
+import { startOpShare } from "../opShare.ts"
 import { Refused, Usage } from "../errors.ts"
 import { json, printJson } from "../io.ts"
 import { machineId } from "../machineId.ts"
@@ -237,21 +237,17 @@ export const runner = Command.make(
     // Share the config file's op:// values with this machine's other agent-board processes (the Rex
     // palette, the map, board serve, the owner's commands), so 1Password asks once per runner (opShare.ts).
     const configPath = yield* settingsPath()
-    const sharePath = opSocketPath(process.env)
-    // The rest of the file's references ([board] databaseUrl, tokens) now too, in this one unlock.
-    for (const ref of configOpRefs(configPath)) {
-      const read = readOpRef(ref, process.env, settings.opAccount)
-      if (read._tag === "Failure") yield* Effect.logWarning("a config file op:// value could not be read; processes that need it will run op", { reason: read.failure })
-    }
-    const share = sharePath === undefined ? undefined : yield* Effect.try({
-      try: () =>
-        serveOpShare({
-          path: sharePath,
-          allowed: () => configOpRefs(configPath),
-          read: (ref) => readOpRefAsync(ref, process.env, settings.opAccount),
-        }),
+    // Every op:// value in the file, whatever its key ([board] databaseUrl, [gateway] boardToken,
+    // tokens), is read now too, in this one unlock.
+    const share = yield* Effect.try({
+      try: () => startOpShare({ configPath, env: process.env, account: settings.opAccount }),
       catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
     }).pipe(
+      Effect.tap((started) =>
+        Effect.forEach(started.failed, (reason) =>
+          Effect.logWarning("a config file op:// value could not be read; processes that need it will run op", { reason }), { discard: true })
+      ),
+      Effect.map((started) => started.share),
       Effect.tapError((reason) => Effect.logWarning("could not share 1Password values; other agent-board processes will run op", { reason })),
       Effect.orElseSucceed(() => undefined),
     )
