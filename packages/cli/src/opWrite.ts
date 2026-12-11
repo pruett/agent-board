@@ -15,7 +15,10 @@ export const systemOp: OpRun = (argv, stdin) =>
     const op = Bun.which("op")
     if (op === null) return { exitCode: 127, stdout: "", stderr: "op (the 1Password CLI) is not installed or not on the PATH" }
     try {
-      const child = Bun.spawn([op, ...argv], { stdin: stdin === undefined ? "ignore" : new Blob([stdin]), stdout: "pipe", stderr: "pipe" })
+      // op reads a template from stdin only when stdin is a pipe (a FIFO); Bun hands a child a socket,
+      // which op ignores while exiting 0 (seen 2026-12-11, op 2.43.0). `cat |` puts a real pipe between.
+      const command = stdin === undefined ? [op, ...argv] : ["/bin/sh", "-c", "cat | \"$0\" \"$@\"", op, ...argv]
+      const child = Bun.spawn(command, { stdin: stdin === undefined ? "ignore" : new Blob([stdin]), stdout: "pipe", stderr: "pipe" })
       const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
       return { exitCode, stdout, stderr }
     } catch (e) {
