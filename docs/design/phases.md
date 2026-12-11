@@ -158,6 +158,10 @@ notes) and `{{open_projects}}`: protocol `phaseDocs(project)` reads them from th
 - A task labelled `ab.phase` gets that phase's prompt; one without gets `roles.<role>.phase`'s,
   else its role's prompt as before. Take-in labels each new thread of the owner's in main
   `ab.phase = intake`, so the orchestrator's session gets the intake prompt.
+- Standing sessions (orchestrator, lead): the phase prompt ends with the standing text and the
+  task's id, and it is also the follow-up a running standing session is sent; no time box (one
+  session holds many tasks). A one-task session's time box runs per claim, so waiting on an
+  answer after `ask` does not count.
 - `approve` labels each build task `ab.ticket` with the PRD's ticket (its Source's `LIN-42` or
   `#123`); the branch is then `<ticket>-<slug>-<task id>`.
 - A runner claims only tasks whose `ab.agent` has `reach = "local"` in `[agents]`, or that have no

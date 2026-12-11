@@ -169,6 +169,16 @@ export const buildPrompt = (input: PromptInput): string => {
   return fill(input.template ?? texts.template, values).replace(/\n{3,}/g, "\n\n").trim() + "\n"
 }
 
+/** Whether a role's sessions stand: it waits, so one session (Herdr's) takes its tasks one after another. */
+export const isStanding = (role: Role): boolean => role !== "owner" && allowedVerbs(role).includes("wait")
+
+/**
+ * A phase prompt for a role that stands: the phase's prompt, then how a standing session takes its
+ * tasks and which task this is, since a standing session has no AGENT_BOARD_TASK. Other roles' as it is.
+ */
+export const standingPhasePrompt = (prompt: string, role: Role, taskId: string, texts: PromptTexts): string =>
+  isStanding(role) ? `${prompt.trimEnd()}\n\n${texts.standing.trim()}\n\n${fill(texts.task.tag, { task_id: taskId })}\n` : prompt
+
 /**
  * The task alone, for a standing session that already has its prompt: the task section, then which
  * task to name in the verbs, since a standing session has no AGENT_BOARD_TASK.

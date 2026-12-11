@@ -36,7 +36,7 @@ import {
 import { statSync } from "node:fs"
 import { type AgentsConfig, type AgentsError, resolveAgent, type ResolveRef } from "./agents.ts"
 import { Host, HostError, SessionHandle, SessionSpec } from "./Host.ts"
-import { agentPhasePrompt, buildPrompt, promptTexts, taskMessage } from "./prompt.ts"
+import { agentPhasePrompt, buildPrompt, isStanding, promptTexts, standingPhasePrompt, taskMessage } from "./prompt.ts"
 import { sessionEnv, sessionName, sessionPath, workingDirectory } from "./session.ts"
 import { prepareWorkspace, taskExtra, type Workspace } from "./worktree.ts"
 
@@ -180,9 +180,13 @@ interface TimeBox {
 
 const unitMs = { s: 1_000, m: 60_000, h: 3_600_000 } as const
 
-/** The phase's `time_box` from its `phase.toml`; none for a phase that is not loaded. */
-const timeBoxOf = (agents: AgentsConfig, phase: string | undefined): TimeBox | undefined => {
-  if (phase === undefined) return undefined
+/**
+ * The phase's `time_box` from its `phase.toml`; none for a phase that is not loaded, and none for a
+ * role that stands (orchestrator, lead): one session takes its tasks one after another, so a clock
+ * from its start would fail tasks it has not reached yet, and stopping it stops them all.
+ */
+const timeBoxOf = (agents: AgentsConfig, phase: string | undefined, role: Role): TimeBox | undefined => {
+  if (phase === undefined || isStanding(role)) return undefined
   const text = agents.phases?.phases[phase]?.config.time_box
   const m = text === undefined ? null : /^([0-9]+)(s|m|h)$/.exec(text)
   return m === null ? undefined : { phase, text: text!, ms: Number(m[1]) * unitMs[m[2] as keyof typeof unitMs] }
@@ -434,17 +438,24 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     // A task with a phase (its ab.phase, else its role's setting) gets the phase's prompt as its whole
     // head (docs/design/phases.md, "Prompts"), with the board's documents: the project's PRD and its
     // version, the org rules doc and the open projects. {{workspace}} and {{branch}} are filled here:
-    // the worktree and its branch.
-    const prompt = phase !== undefined
-      ? (yield* Effect.fromResult(agentPhasePrompt(agents, {
+    // the worktree and its branch. A role that stands is also told how a standing session takes its
+    // tasks and this task's id. That text is also the follow-up a running standing session (Herdr's)
+    // is sent, so it gets the phase's prompt too, not the bare task.
+    const phasePrompt = phase === undefined ? undefined : standingPhasePrompt(
+      (yield* Effect.fromResult(agentPhasePrompt(agents, {
         ...(yield* phaseDocs(task.project)),
         phase,
         role: task.for,
         notes: resolved.notes,
         thread,
         workspace: cwd,
-      }))).replace(/\{\{\s*branch\s*\}\}/g, (whole) => workspace?.branch ?? whole)
-      : buildPrompt({
+      }))).replace(/\{\{\s*branch\s*\}\}/g, (whole) => workspace?.branch ?? whole),
+      task.for,
+      task.id,
+      texts,
+    )
+    const prompt = phasePrompt ??
+      buildPrompt({
         texts,
         ...(agent.template === undefined ? {} : { template: agent.template }),
         manual: config.manual,
@@ -464,7 +475,7 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       ...(agent.printArgs === undefined ? {} : { printArgs: agent.printArgs }),
       ...(agent.promptArgs === undefined ? {} : { promptArgs: agent.promptArgs }),
       prompt,
-      followUp: taskMessage(thread, texts),
+      followUp: phasePrompt ?? taskMessage(thread, texts),
       env,
     })
     // An op:// value the runner could not read fails the task with why, like a host that cannot start.
@@ -496,7 +507,7 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       Effect.catchTag("BoardError", (e) => Effect.logWarning("start line not posted", { reason: redactAll(e.reason) })),
     )
     yield* Effect.logInfo("started").pipe(Effect.annotateLogs({ where }))
-    return supervise(supervising, claim, handle, startedAt, config, redactAll, timeBoxOf(agents, phase))
+    return supervise(supervising, claim, handle, startedAt, config, redactAll, timeBoxOf(agents, phase, task.for))
   })
 
 /**
@@ -578,7 +589,7 @@ const adoptOrphans = (config: RunnerConfig, supervising: Supervising, slots: Sem
         Effect.map((t) => t.phase),
         Effect.orElseSucceed(() => undefined),
       )
-      const timeBox = Option.isSome(agents) ? timeBoxOf(agents.value, phaseOf(orphan.task, agents.value, labelled)) : undefined
+      const timeBox = Option.isSome(agents) ? timeBoxOf(agents.value, phaseOf(orphan.task, agents.value, labelled), orphan.task.for) : undefined
       yield* slots.take(1)
       yield* Effect.logInfo("adopted").pipe(log)
       yield* FiberSet.run(

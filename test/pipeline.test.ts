@@ -24,6 +24,7 @@ import {
   type ReleasePlan,
   type Role,
   Talk,
+  Task,
   type TaskId,
 } from "@agent-board/protocol"
 import { type AgentsConfig, localAgents, type PhaseSet, run, Runner, type RunnerConfig, worktreePath } from "@agent-board/runner"
@@ -160,6 +161,76 @@ describe("pipeline: what the runner gives each phase session", () => {
 
   test("ship's prompt says to remove the build task's worktree after merge", async () => {
     expect((await phases()).phases.ship!.prompt).toContain("`agent-board worktree remove <task>`")
+  })
+})
+
+describe("pipeline: standing sessions (orchestrator, lead) and phase prompts", () => {
+  const orchestratorTask = (id: string, intake: boolean) => {
+    // The owner's request, as take-in makes it: a request in main from the owner.
+    const t = new Task({ ...makeTask(id, "orchestrator", undefined, `Owner request ${id}: add a dark mode`), kind: "request" })
+    return intake ? withLabels(t, { "ab.phase": "intake" }) : t
+  }
+
+  test("a standing orchestrator's intake tasks have no time box: held past 30 minutes, none is failed", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    for (const id of ["1", "2", "3"]) board.add(orchestratorTask(id, true))
+    await withRunner(board, host, TestClock.adjust("31 minutes"), { roles: ["orchestrator"], maxSessions: 5, agents: agentsWith(await phases()) })
+    expect(host.starts).toHaveLength(3)
+    expect(board.calls.fail).toEqual([])
+    expect(host.stops).toEqual([])
+    expect(["1", "2", "3"].map((id) => board.state(id))).toEqual(["claimed", "claimed", "claimed"])
+  })
+
+  test("an intake task's follow-up (what a running standing session is sent) is its filled intake prompt, with the standing text and its id", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(orchestratorTask("7", true))
+    board.add(orchestratorTask("8", false))
+    await withRunner(board, host, TestClock.adjust("1 second"), { roles: ["orchestrator"], maxSessions: 5, agents: agentsWith(await phases()) })
+    const by = (id: string) => host.starts.find((s) => s.env.AGENT_BOARD_TASK === id)!
+    const intake = by("7")
+    expect(intake.prompt.startsWith("You are at the intake phase of agent-board.")).toBe(true)
+    expect(intake.prompt).toContain("<owner_request>\nOwner request 7: add a dark mode\n</owner_request>")
+    expect(intake.followUp).toBe(intake.prompt)
+    expect(intake.prompt).toContain("Standing session (no AGENT_BOARD_TASK)")
+    expect(intake.prompt.trimEnd().endsWith("This is task #7: pass `--task 7` to assign, ask, wait, done and fail for it.")).toBe(true)
+    // A task without ab.phase keeps the role's prompt and its plain task message, standing text included.
+    const plain = by("8")
+    expect(plain.prompt).toContain("Standing session (no AGENT_BOARD_TASK)")
+    expect(plain.followUp).not.toContain("intake phase")
+    expect(plain.followUp).toContain("pass `--task 8`")
+  })
+
+  test("a one-task session's phase prompt has no standing text, and its follow-up is the same prompt", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(withLabels(makeTask("9", "reviewer", "suppco"), { "ab.phase": "review" }))
+    await withRunner(board, host, TestClock.adjust("1 second"), { agents: agentsWith(await phases()) })
+    expect(host.starts[0]!.prompt).not.toContain("Standing session")
+    expect(host.starts[0]!.followUp).toBe(host.starts[0]!.prompt)
+  })
+
+  test("a one-task session's time box counts only while the task is claimed: waiting on an answer after ask does not count", async () => {
+    const board = new FakeBoard()
+    const host = new FakeHost()
+    board.add(withLabels(makeTask("9", "reviewer", "suppco"), { "ab.phase": "verify" }))
+    const set = await phases()
+    const boxed: PhaseSet = { ...set, phases: { ...set.phases, verify: { ...set.phases.verify!, config: { ...set.phases.verify!.config, time_box: "2m" } } } }
+    const agents = () => Effect.succeed({ file: { ...defaultAgents.file, roles: {} }, prompts: {}, phases: boxed } as AgentsConfig)
+    await withRunner(board, host, Effect.gen(function*() {
+      yield* TestClock.adjust("90 seconds")
+      board.set("9", "blocked") // ask: the task waits on the answer; its session is stopped
+      yield* TestClock.adjust("30 minutes")
+      expect(board.calls.fail).toEqual([])
+      board.set("9", "ready") // answered: the next session takes it
+      yield* TestClock.adjust("90 seconds")
+      expect(host.starts).toHaveLength(2)
+      expect(board.calls.fail).toEqual([])
+      yield* TestClock.adjust("40 seconds")
+    }), { agents })
+    expect(board.calls.fail).toHaveLength(1)
+    expect(board.calls.fail[0]!.timedOut).toBe("2m")
   })
 })
 

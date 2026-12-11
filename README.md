@@ -300,7 +300,12 @@ build, verify and review tasks.
   keeps what it had left). At the limit the runner stops the session through the host and fails the
   task with the reason `time box: the <phase> phase's time box of <time_box> ran out…` and the label
   `ab.timed-out` = the time box. A session that closes its task in time is unaffected; `--session-limit`
-  still applies to every session.
+  still applies to every session. The clock runs per claim: a task that asks and waits on the answer
+  is not timed meanwhile, and its next session gets a new clock. A role that stands (orchestrator,
+  lead: one session takes its tasks one after another) has no time box.
+- *Standing sessions.* For a role that stands, a phase prompt ends with the standing text
+  (`[prompt] standing`) and the task's id for `--task`, and a running standing session (Herdr's) is
+  sent that whole prompt for each new phase task, not the bare task message.
 
 **3. Talk to it as the owner** (outside a session the caller is the owner). You talk in threads in
 `main`; the orchestrator's runner reacts 👀 and makes the thread itself the orchestrator's task,
