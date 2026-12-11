@@ -102,6 +102,11 @@ export const label = {
   prdVersion: "ab.prd",
   /** Phase task root: how many times it has failed; the second failure starts an intake `change`. */
   failures: "ab.failures",
+  /**
+   * Build task root: the project's ticket (`LIN-42`, `#123`), from its PRD's Source at approval; the
+   * runner names the task's branch `<ticket>-<slug>-<task id>` from it.
+   */
+  ticket: "ab.ticket",
   /** Phase task root: the git branch made for it (set by whoever makes its worktree or clone). */
   branch: "ab.branch",
   /** Phase task root: where its session works (a worktree path), set with its branch. */

@@ -59,6 +59,8 @@ export class Thread extends Schema.Class<Thread>("@agent-board/protocol/Thread")
   branch: Schema.optionalKey(Schema.String),
   /** Where the task's session works (`ab.workspace`), when set. */
   workspace: Schema.optionalKey(Schema.String),
+  /** The project's ticket a build task's branch is named for (`ab.ticket`), when set. */
+  ticket: Schema.optionalKey(Schema.String),
 }) {}
 
 /** A question waiting on the owner: the task it holds up, the thread in main to answer in, and the question. */

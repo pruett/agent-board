@@ -264,9 +264,10 @@ prompt with what the runner can fill filled; placeholders it cannot fill yet sta
 
 **What the runner does per phase, in code** (docs/design/phases.md, "Code, not prompts";
 `packages/runner/src/worktree.ts`). A session's phase is the one the board records on its task (the
-label `ab.phase`, which `approve` and phase chaining write), else its role's `roles.<role>.phase`; a
-task with neither runs as before, with its role's prompt. Set `roles.orchestrator.phase = "intake"`
-in config.toml for the owner's requests to get the intake prompt (their tasks carry no `ab.phase`).
+label `ab.phase`), else its role's `roles.<role>.phase`; a task with neither runs as before, with
+its role's prompt. Each new thread the owner starts in `main` is labelled `ab.phase = intake` when
+it is taken in, so the orchestrator gets the intake prompt; `approve` and phase chaining label the
+build, verify and review tasks.
 
 - *Phase prompts.* A phase session's prompt is its phase's `prompt.md`, filled with the board's
   documents (protocol `phaseDocs`): the project's PRD and its version, the org rules doc, and the
@@ -281,7 +282,8 @@ in config.toml for the owner's requests to get the intake prompt (their tasks ca
   runs `git worktree add -b <branch> <worktree> origin/HEAD` (HEAD with no remote) and starts the
   session there. The worktree is `<checkout's parent>/.worktrees/<checkout's name>/ab-<task id>`;
   a later session of the task gets the same one back. Branch rule (no org rule is read yet): a
-  ticket in the brief (`LIN-123`, `#123`, or the task's `ticket`/`ab.ticket`) gives
+  ticket (the task's `ab.ticket`, which `approve` takes from the PRD's Source, else `LIN-123` or
+  `#123` in the brief) gives
   `<ticket>-<slug>-<task id>`, the slug from the PRD Tasks row's "what" cell (else the brief's first
   line), at most 48 characters; otherwise `ab-<task id>`. The task id keeps every task on its own
   branch, even two of one ticket. The worktree and branch reach the session in its

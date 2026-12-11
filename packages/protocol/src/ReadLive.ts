@@ -96,7 +96,7 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
         Effect.orElseSucceed(() => []),
       )
       const fromLabels = Object.fromEntries(
-        (["phase", "branch", "workspace"] as const).flatMap((k) => (root.labels[label[k]] === undefined ? [] : [[k, root.labels[label[k]]!]])),
+        (["phase", "branch", "workspace", "ticket"] as const).flatMap((k) => (root.labels[label[k]] === undefined ? [] : [[k, root.labels[label[k]]!]])),
       )
       return new Thread({ task: new Task({ ...task, result }), messages, assigned, ...fromLabels })
     })

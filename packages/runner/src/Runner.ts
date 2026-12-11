@@ -416,7 +416,7 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     // other session runs in the checkout as before.
     let workspace: Pick<Workspace, "path" | "branch"> | undefined
     if (phase === buildPhase) {
-      const made = yield* Effect.result(prepareWorkspace({ checkout: dir.path, repo: resolved.settings.repo, task }))
+      const made = yield* Effect.result(prepareWorkspace({ checkout: dir.path, repo: resolved.settings.repo, task, ticket: thread.ticket }))
       if (Result.isFailure(made)) return yield* cannotStart(made.failure.reason)
       workspace = made.success
     } else if (phase !== undefined && thread.workspace !== undefined && thread.branch !== undefined && isDirectory(thread.workspace)) {

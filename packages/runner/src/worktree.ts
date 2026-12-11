@@ -52,10 +52,13 @@ const slugify = (text: string, max: number): string =>
 const ticketIn = (text: string): string | undefined =>
   /\b([A-Z][A-Z0-9]{1,9}-[0-9]+)\b/.exec(text)?.[1] ?? /(?:^|\s|\()#([0-9]+)\b/.exec(text)?.[1]
 
-/** The branch a task's worktree is made on; see the module's comment for the rule. */
-export const branchName = (task: Task): string => {
+/**
+ * The branch a task's worktree is made on; see the module's comment for the rule. `recorded`: the
+ * ticket the board records on the task (`ab.ticket`, from the PRD's Source at approval).
+ */
+export const branchName = (task: Task, recorded?: string): string => {
   const brief = task.brief.trim()
-  const ticket = taskExtra(task, "ticket") ?? ticketIn(brief)
+  const ticket = recorded ?? taskExtra(task, "ticket") ?? ticketIn(brief)
   if (ticket === undefined) return `ab-${task.id}`
   const cells = brief.split("|").map((c) => c.trim())
   // A PRD Tasks row: `T2 | what | files | after | agent`; the slug is its "what".
@@ -160,10 +163,10 @@ const baseOf = (checkout: string) =>
  * session of it) gets the same worktree back; a branch that already exists is checked out, not
  * made again.
  */
-export const ensureWorktree = (checkout: string, task: Task) =>
+export const ensureWorktree = (checkout: string, task: Task, ticket?: string) =>
   locked(resolve(checkout), Effect.gen(function*() {
     const path = worktreePath(checkout, task.id)
-    const branch = branchName(task)
+    const branch = branchName(task, ticket)
     if (isDir(path) && existsSync(join(path, ".git"))) {
       const current = yield* git(["rev-parse", "--abbrev-ref", "HEAD"], path)
       return { path, branch: current.code === 0 && current.stdout !== "HEAD" ? current.stdout : branch, checkout } satisfies Workspace
@@ -180,8 +183,9 @@ export const ensureWorktree = (checkout: string, task: Task) =>
   }))
 
 /** Before a build session: the checkout (cloned if missing), then the task's worktree. */
-export const prepareWorkspace = (options: { readonly checkout: string; readonly repo: string | undefined; readonly task: Task }) =>
-  ensureCheckout(options.checkout, options.repo).pipe(Effect.andThen(ensureWorktree(options.checkout, options.task)))
+export const prepareWorkspace = (
+  options: { readonly checkout: string; readonly repo: string | undefined; readonly task: Task; readonly ticket?: string | undefined },
+) => ensureCheckout(options.checkout, options.repo).pipe(Effect.andThen(ensureWorktree(options.checkout, options.task, options.ticket)))
 
 const same = (a: string, b: string): boolean => {
   try {

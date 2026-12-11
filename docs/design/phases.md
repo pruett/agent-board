@@ -146,6 +146,7 @@ Labels on every phase task, for the runner and gateway to read:
 | `ab.next` | the phases still to come, `verify:claude review:codex` (`-`: open) |
 | `ab.prd` | the PRD version approved |
 | `ab.failures` | how many times it failed |
+| `ab.ticket` | the PRD's ticket (Source), on build tasks; names the branch |
 | `ab.branch`, `ab.workspace` | written by whoever makes the worktree or clone; copied to the next phase's task; fill `{{branch}}` and `{{workspace}}` |
 
 The phase prompt fills `{{prd}}`, `{{prd_version}}`, `{{org_rules}}` (the rules doc, else the
@@ -155,8 +156,10 @@ notes) and `{{open_projects}}`: protocol `phaseDocs(project)` reads them from th
 ### As built: the runner (packages/runner Runner.ts)
 
 - A task labelled `ab.phase` gets that phase's prompt; one without gets `roles.<role>.phase`'s,
-  else its role's prompt as before. The owner's request carries no `ab.phase`: the orchestrator
-  gets the intake prompt with `roles.orchestrator.phase = "intake"`.
+  else its role's prompt as before. Take-in labels each new thread of the owner's in main
+  `ab.phase = intake`, so the orchestrator's session gets the intake prompt.
+- `approve` labels each build task `ab.ticket` with the PRD's ticket (its Source's `LIN-42` or
+  `#123`); the branch is then `<ticket>-<slug>-<task id>`.
 - A runner claims only tasks whose `ab.agent` has `reach = "local"` in `[agents]`, or that have no
   `ab.agent`; a cloud agent's task stays for its cloud host or a pull bot.
 - Before a build session it makes the worktree and labels the task `ab.branch` and `ab.workspace`

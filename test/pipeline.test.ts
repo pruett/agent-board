@@ -235,7 +235,8 @@ describe("pipeline: one owner request, end to end on the board", () => {
     await as("owner", Entries.use((e) => e.makeProject(P)))
     await as("owner", Entries.use((e) => e.set({ project: P }, "repo", remote)))
     const set = await phases()
-    const agents = agentsWith(set, { orchestrator: { phase: "intake" } })
+    // No role has a phase: each task's ab.phase picks its prompt, the owner's request's included.
+    const agents = agentsWith(set)
     // One runner per role, as `agent-board up` starts them, all on one (fake) host.
     for (const role of ["orchestrator", "implementer", "reviewer"] as const) {
       const config: RunnerConfig = { ...baseConfig, roles: [role], defaultRoot: root, agents, checkEvery: Duration.millis(50) }
@@ -254,7 +255,9 @@ describe("pipeline: one owner request, end to end on the board", () => {
     await Effect.runPromise(Intake.use((i) => i.thread(MessageId.make(posted.id))).pipe(Effect.provide(IntakeLive.pipe(Layer.provide(Layer.merge(tb.boardAs("orchestrator"), jev))))))
     const intakeTask = posted.id as TaskId
 
-    // Intake: the orchestrator's session gets the intake prompt with the owner's words and Jev's line.
+    // Take-in labels the request ab.phase = intake, so the orchestrator's session gets the intake
+    // prompt with the owner's words and Jev's line.
+    expect((await task(intakeTask)).labels).toMatchObject({ "ab.phase": "intake", "ab.intent.proposed": `work 0.93 ${P}` })
     const intake = await waitFor("the intake session", () => sessions(intakeTask)[0])
     expect(intake.prompt.startsWith("You are at the intake phase of agent-board.")).toBe(true)
     expect(intake.prompt).toContain(`<owner_request>\n${REQUEST}\n</owner_request>`)
@@ -272,14 +275,21 @@ describe("pipeline: one owner request, end to end on the board", () => {
     const approved = await as("owner", Approval.use((a) => a.approve(P, plan)))
     expect(approved.tasks.map((t) => [t.row, t.agent])).toEqual([["T1", "claude"], ["T2", "claude"]])
     const [t1, t2] = approved.tasks.map((t) => t.id) as [TaskId, TaskId]
+    // Each build task carries the PRD's ticket, from its Source.
+    for (const id of [t1, t2]) expect((await task(id)).labels["ab.ticket"]).toBe("LIN-42")
 
     // Two build sessions, each in its own worktree, with the PRD and its row in the prompt.
     const checkout = join(root, P)
-    for (const [id, row] of [[t1, "T1 | CSV export | backend/csv.ts | - | claude"], [t2, "T2 | PDF export | backend/pdf.ts | - | claude"]] as const) {
+    for (
+      const [id, row, slug] of [
+        [t1, "T1 | CSV export | backend/csv.ts | - | claude", "csv-export"],
+        [t2, "T2 | PDF export | backend/pdf.ts | - | claude", "pdf-export"],
+      ] as const
+    ) {
       const build = await waitFor(`build session ${id}`, () => sessions(id)[0])
       const worktree = worktreePath(checkout, id)
       expect(build.cwd).toBe(worktree)
-      expect(build.env.AGENT_BOARD_BRANCH).toBe(`ab-${id}`)
+      expect(build.env.AGENT_BOARD_BRANCH).toBe(`lin-42-${slug}-${id}`)
       expect(build.prompt.startsWith("You are at the build phase of agent-board.")).toBe(true)
       expect(build.prompt).toContain(`<task>\n${row}\n</task>`)
       expect(build.prompt).toContain(`<prd>\n${PRD.trim()}\n</prd>`)
