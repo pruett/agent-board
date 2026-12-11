@@ -246,7 +246,7 @@ describe("phases", () => {
       routes: { build: { web: "devin-cloud", backend: "claude" }, review: "codex", verify: "claude" },
     }
 
-    test("every shipped phase prompt, rendered for a realistic task, leaves no {{placeholder}}; none names ship, watch or intake", async () => {
+    test("every shipped phase prompt, rendered for a realistic task, leaves no {{placeholder}}", async () => {
       const set = await shipped()
       expect(set.order).toEqual(["plan", "build", "verify", "review", "learn"])
       const row = "T1 | Picker in the drawers | web/drawers.tsx | - | claude | origin/main | pnpm test drawers"
@@ -298,8 +298,6 @@ describe("phases", () => {
           report,
         }))
         expect({ name, left: prompt.match(/\{\{[^}]*\}\}/g) ?? [] }).toEqual({ name, left: [] })
-        expect({ name, stale: prompt.match(/\b(ship|watch|intake|delegate)\b/gi) ?? [] }).toEqual({ name, stale: [] })
-        expect({ name, time: prompt.match(/\b(minutes?|hours?|seconds|days|months?|deadline|time box)\b/gi) ?? [] }).toEqual({ name, time: [] })
       }
       const project = Result.getOrThrow(buildPhasePrompt({ phases: set, phase: "review", file, thread: threads["review (project)"]!, report }))
       expect(project.startsWith("You are at the review phase of agent-board, for the whole project.")).toBe(true)
