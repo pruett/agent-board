@@ -153,7 +153,9 @@ export const resultReply = (board: Board["Service"], thread: TaskId, kind: "done
 
 /**
  * The owner's thread in main that a task serves: the task itself when it is one of main's threads,
- * else its parent's (or the task it asks about), up the chain. None for a task from no such thread.
+ * else its parent's (or the task it asks about), up the chain. A chain that reaches no thread in main
+ * (a build task `plan approve` made has no parent) is served by the thread an owner call from this
+ * task started there (`ab.about` this task, askInMain). None for a task with neither.
  */
 export const sourceOf = (board: Board["Service"], id: TaskId): Effect.Effect<Option.Option<MessageId>, BoardError> =>
   Effect.gen(function*() {
@@ -164,7 +166,9 @@ export const sourceOf = (board: Board["Service"], id: TaskId): Effect.Effect<Opt
       const up: string | undefined = t.labels[label.about] ?? t.labels[label.parent]
       at = up === undefined ? undefined : TaskId.make(up)
     }
-    return Option.none<MessageId>()
+    const started = yield* board.threads(mainChannel, { [label.about]: id })
+    const own = started.findLast((t) => t.root.labels[label.about] === id)
+    return own === undefined ? Option.none<MessageId>() : Option.some(own.root.id)
   })
 
 /**
