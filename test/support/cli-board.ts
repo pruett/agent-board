@@ -53,11 +53,22 @@ export const serveBoard = (env: Record<string, string> = {}): ServedBoard => {
 /** A fresh, empty directory under the system temp dir. */
 export const tempDir = (prefix: string) => mkdtempSync(join(tmpdir(), `${prefix}-`))
 
-/** The environment every CLI process gets: only what it needs, never the test's own. */
+/** The tests' state home: the temp folder isolate.ts made, so nothing reaches the live runner's `~/.local/state`. */
+export const testStateHome = (): string => {
+  const dir = process.env.XDG_STATE_HOME
+  if (dir === undefined || dir === "") throw new Error("test/support/isolate.ts did not run: XDG_STATE_HOME is unset")
+  return dir
+}
+
+/**
+ * The environment every CLI process gets: only what it needs, never the test's own. The state home
+ * is the tests' temp folder, unless `extra` names its own HOME (state then lives under that).
+ */
 export const cleanEnv = (extra: Record<string, string> = {}): Record<string, string> => ({
   PATH: process.env.PATH ?? "/usr/bin:/bin",
   HOME: process.env.HOME ?? tmpdir(),
   TMPDIR: tmpdir(),
+  ...(extra.HOME === undefined ? { XDG_STATE_HOME: testStateHome() } : {}),
   ...extra,
 })
 

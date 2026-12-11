@@ -837,7 +837,8 @@ esac
     test("the token is written back as the op:// reference; the file never holds the value", async () => {
       const path = join(dir, "rewrite.toml")
       writeFileSync(path, encodeToml({ ...good, token: TOKEN_REF }))
-      // readSettings reads this process's environment: no session, no token there, the fake op on PATH.
+      // readSettings reads this process's environment: no session, no token there, the fake op on PATH,
+      // and the tests' temp XDG_STATE_HOME (test/support/isolate.ts), so no live runner answers for op.
       const names = ["PATH", "AGENT_BOARD_TOKEN", "AGENT_BOARD_ROLE", "AGENT_BOARD_TASK", "AGENT_BOARD_PROJECT"] as const
       const saved = Object.fromEntries(names.map((n) => [n, process.env[n]]))
       for (const n of names) delete process.env[n]
@@ -1203,7 +1204,7 @@ describe("cli-config-compat", () => {
     const token = "fixture-token-".repeat(4)
     const cli = async (args: string[]) => {
       const child = Bun.spawn([process.execPath, "--no-env-file", resolve(import.meta.dir, "../packages/cli/src/main.ts"), ...args], {
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_CONFIG_HOME: dir }, stdout: "pipe", stderr: "pipe",
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_CONFIG_HOME: dir, XDG_STATE_HOME: process.env.XDG_STATE_HOME }, stdout: "pipe", stderr: "pipe",
       })
       const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
       expect(stdout + stderr).not.toContain(token)
@@ -1268,7 +1269,7 @@ describe("cli-config-compat", () => {
     const path = join(cfg, "config.toml")
     const cli = async (args: string[]) => {
       const child = Bun.spawn([process.execPath, "--no-env-file", MAIN, ...args], {
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_CONFIG_HOME: dir }, stdout: "pipe", stderr: "pipe",
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_CONFIG_HOME: dir, XDG_STATE_HOME: process.env.XDG_STATE_HOME }, stdout: "pipe", stderr: "pipe",
       })
       const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
       return { code, stdout, stderr }

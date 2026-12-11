@@ -1,2 +1,4 @@
 [test]
 root = "test"
+# Before every test file: a temp XDG_STATE_HOME, so no test reaches the live runner's socket.
+preload = ["./test/support/isolate.ts"]

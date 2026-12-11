@@ -4,7 +4,10 @@
  */
 import { describe, expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { homedir } from "node:os"
 import { join, relative } from "node:path"
+import { opSocketPath } from "../packages/cli/src/opShare.ts"
+import { cleanEnv } from "./support/cli-board.ts"
 
 const root = join(import.meta.dir, "..")
 const read = (p: string) => readFileSync(join(root, p), "utf8")
@@ -67,5 +70,16 @@ describe("running from source", () => {
     const scripts = JSON.parse(read("package.json")).scripts
     expect(scripts["agent-board"]).toContain("--no-env-file")
     expect(scripts["build:cli"]).toContain("--no-compile-autoload-dotenv")
+  })
+})
+
+describe("tests never reach the live runner", () => {
+  test("the op socket of the test process, and of the CLI processes it starts, is outside the real home", () => {
+    const live = opSocketPath({ HOME: homedir() })!
+    for (const env of [process.env, cleanEnv()]) {
+      const path = opSocketPath(env)!
+      expect(path).not.toBe(live)
+      expect(path.startsWith(homedir() + "/.local/")).toBe(false)
+    }
   })
 })
