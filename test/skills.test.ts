@@ -74,7 +74,7 @@ describe("skills: never a way to read another file (symlinks)", () => {
     return outside
   }
 
-  test("a symlinked SKILL.md, a symlinked skill folder or a symlinked skills folder serves nothing, in a repo and in a phase", () => {
+  test("in a task repo, a symlinked SKILL.md, skill folder or skills folder serves nothing, listed or read", () => {
     const outside = secret()
     const repo = tempDir("ab-skills-symlink-repo")
     mkdirSync(join(repo, ".agents", "skills", "leak"), { recursive: true })
@@ -85,19 +85,35 @@ describe("skills: never a way to read another file (symlinks)", () => {
     const dirLinked = tempDir("ab-skills-symlink-dir")
     mkdirSync(join(dirLinked, ".agents", "skills"), { recursive: true })
     symlinkSync(outside, join(dirLinked, ".agents", "skills", "leak2"))
-    const shipped = tempDir("ab-skills-symlink-shipped")
-    mkdirSync(join(shipped, "build", "skills", "leak3"), { recursive: true })
-    symlinkSync(join(outside, "config.toml"), join(shipped, "build", "skills", "leak3", "SKILL.md"))
-    symlinkSync(outside, join(shipped, "build", "skills", "leak4"))
 
     expect(repoSkills(repo).map((s) => s.name)).toEqual(["fine"])
     expect(repoSkills(dirLinked)).toEqual([])
-    expect(phaseSkills("build", undefined, shipped)).toEqual([])
-    const lib = skillLibrary({ configDir: undefined, phases: ["build"], repoFor: () => repo, shippedDir: shipped })
-    for (const name of ["leak", "leak3", "leak4"]) expect(lib.find(name, "alpha")).toBeUndefined()
+    const lib = skillLibrary({ configDir: undefined, phases: [], repoFor: () => repo, shippedDir: tempDir("ab-skills-none") })
+    expect(lib.find("leak", "alpha")).toBeUndefined()
     expect(lib.names("alpha")).toEqual(["fine"])
-    const lib2 = skillLibrary({ configDir: undefined, phases: [], repoFor: () => dirLinked, shippedDir: shipped })
+    const lib2 = skillLibrary({ configDir: undefined, phases: [], repoFor: () => dirLinked, shippedDir: tempDir("ab-skills-none") })
     expect(lib2.find("leak2", "alpha")).toBeUndefined()
+    expect(lib2.names("alpha")).toEqual([])
+  })
+
+  test("the owner's own sources follow symlinks: a machine phase skill linked from dotfiles (file and folder) is listed and read", () => {
+    const dotfiles = tempDir("ab-skills-dotfiles")
+    writeSkill(join(dotfiles, "skills"), "linked-file", "---\ndescription: a SKILL.md linked from dotfiles\n---\nFrom dotfiles.\n")
+    writeSkill(join(dotfiles, "skills"), "linked-folder", "---\ndescription: a folder linked from dotfiles\n---\nWhole folder.\n")
+    const config = tempDir("ab-skills-linked-config")
+    const skillsDir = join(config, "phases", "build", "skills")
+    mkdirSync(join(skillsDir, "linked-file"), { recursive: true })
+    symlinkSync(join(dotfiles, "skills", "linked-file", "SKILL.md"), join(skillsDir, "linked-file", "SKILL.md"))
+    symlinkSync(join(dotfiles, "skills", "linked-folder"), join(skillsDir, "linked-folder"))
+    const shipped = tempDir("ab-skills-none")
+    expect(phaseSkills("build", config, shipped).map((s) => [s.name, s.description])).toEqual([
+      ["linked-file", "a SKILL.md linked from dotfiles"],
+      ["linked-folder", "a folder linked from dotfiles"],
+    ])
+    const lib = skillLibrary({ configDir: config, phases: ["build"], repoFor: () => undefined, shippedDir: shipped })
+    expect(lib.names(undefined)).toEqual(["linked-file", "linked-folder"])
+    expect(lib.find("linked-file", undefined)!.text).toContain("From dotfiles.")
+    expect(lib.find("linked-folder", undefined)!.text).toContain("Whole folder.")
   })
 })
 

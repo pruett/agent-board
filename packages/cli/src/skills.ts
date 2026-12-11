@@ -63,17 +63,22 @@ const real = (path: string): string | undefined => {
 }
 
 /**
- * The skills in a folder of skill folders, by name; none when there is no folder. A skill is served
- * from a file only: a skill folder or SKILL.md that is a symlink is skipped, and every path must
- * resolve inside `base` (the repo or the phases folder the skills belong to), so a skills folder
- * (or a folder above it) that links elsewhere serves nothing. Text from a repo is never a way to
- * read another file on this machine.
+ * The skills in a folder of skill folders, by name; none when there is no folder.
+ *
+ * With `confineTo` (a task repo's skills, which are untrusted) a skill is served from a plain file
+ * only: a skill folder or SKILL.md that is a symlink is skipped, and every path must resolve inside
+ * `confineTo` (the repo), so a skills folder (or a folder above it) that links elsewhere serves
+ * nothing. Text from a repo is never a way to read another file on this machine. Without it (the
+ * owner's own sources: the machine's phases, often symlinks into a dotfiles repo, and the shipped
+ * ones) symlinks are followed.
  */
-export const readSkillsDir = (dir: string, source: string, base: string = dir): ReadonlyArray<Skill> => {
+export const readSkillsDir = (dir: string, source: string, confineTo?: string): ReadonlyArray<Skill> => {
   if (!isDir(dir)) return []
-  const realBase = real(base)
   const realDir = real(dir)
-  if (realBase === undefined || realDir === undefined || !within(realBase, realDir)) return []
+  if (confineTo !== undefined) {
+    const realBase = real(confineTo)
+    if (realBase === undefined || realDir === undefined || !within(realBase, realDir)) return []
+  }
   let names: Array<string>
   try {
     names = readdirSync(dir).sort()
@@ -86,11 +91,14 @@ export const readSkillsDir = (dir: string, source: string, base: string = dir): 
     const folder = join(dir, name)
     const file = join(folder, "SKILL.md")
     try {
-      if (!lstatSync(folder).isDirectory()) continue
-      const info = lstatSync(file)
-      if (!info.isFile()) continue
+      if (confineTo === undefined) {
+        if (!statSync(folder).isDirectory() || !statSync(file).isFile()) continue
+        out.push(parseSkill(name, readFileSync(file, "utf8"), source))
+        continue
+      }
+      if (!lstatSync(folder).isDirectory() || !lstatSync(file).isFile()) continue
       const realFile = real(file)
-      if (realFile === undefined || !within(realDir, realFile)) continue
+      if (realFile === undefined || realDir === undefined || !within(realDir, realFile)) continue
       out.push(parseSkill(name, readFileSync(realFile, "utf8"), source))
     } catch {
       // A missing or unreadable skill is skipped, never a reason to fail a session.
@@ -102,8 +110,8 @@ export const readSkillsDir = (dir: string, source: string, base: string = dir): 
 /** One phase's skills: the machine's (`<configDir>/phases/<phase>/skills`) over the shipped ones. */
 export const phaseSkills = (phase: string, configDir: string | undefined, shippedDir: string = shippedPhasesDir): ReadonlyArray<Skill> =>
   [...uniqueSkills([
-    ...(configDir === undefined ? [] : readSkillsDir(join(configDir, "phases", phase, "skills"), `phase ${phase} (${configDir})`, configDir)),
-    ...readSkillsDir(join(shippedDir, phase, "skills"), `phase ${phase}`, shippedDir),
+    ...(configDir === undefined ? [] : readSkillsDir(join(configDir, "phases", phase, "skills"), `phase ${phase} (${configDir})`)),
+    ...readSkillsDir(join(shippedDir, phase, "skills"), `phase ${phase}`),
   ])].sort((a, b) => a.name.localeCompare(b.name))
 
 /** The task repo's skills: its `.agents/skills`, then its `.claude/skills`. */
