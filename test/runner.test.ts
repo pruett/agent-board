@@ -11,8 +11,13 @@ import { chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 
 import { join } from "node:path"
 import { MAIN, runCliHere, tempDir } from "./support/cli-board.ts"
 import { sessionBinDir } from "../packages/cli/src/sessionBin.ts"
-import { builtInTexts as texts } from "../packages/cli/src/assets.ts"
+import { Schema } from "effect"
+import { AgentsFile, promptTexts } from "@agent-board/runner"
+import { templateConfig } from "./support/config-folder.ts"
 import before from "./fixtures/prompt-defaults.json" with { type: "json" }
+
+/** The template config.toml's prompt texts. */
+const texts = Result.getOrThrow(promptTexts(Schema.decodeUnknownSync(AgentsFile)(templateConfig)))
 
 /**
  * The runner against fakes: an in-memory board, a recording host, and a TestClock. No real board,
@@ -906,9 +911,9 @@ describe("runner-prompt", () => {
     })
   })
 
-  describe("the built-in texts", () => {
+  describe("the template's texts", () => {
     // test/fixtures/prompt-defaults.json holds what the code rendered before the texts moved into
-    // config.defaults.json (now config.defaults.toml): every role, with a task (with and without a project), a preview, no task,
+    // config.defaults.json (now packages/cli/template/config.toml): every role, with a task (with and without a project), a preview, no task,
     // the idle orchestrator's text, and the standing follow-up message.
     test("render byte-identical to the prompts the code built before they were data", () => {
       const roles = ["orchestrator", "lead", "implementer", "reviewer", "researcher"] as const

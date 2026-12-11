@@ -9,7 +9,7 @@ import { join } from "node:path"
 import { Option, Result } from "effect"
 import { Task, TaskId, Thread } from "@agent-board/protocol"
 import { agentPhasePrompt, type AgentsConfig, type AgentsFile, buildPhasePrompt, type PhaseSet, type Skill, skillsText } from "@agent-board/runner"
-import { builtInIntents } from "@agent-board/protocol"
+import { seedConfig, templateConfig } from "./support/config-folder.ts"
 import { findSkill, findSkills, parseSkill, phaseSkills, repoSkills, skillLibrary } from "../packages/cli/src/skills.ts"
 import { cleanEnv, runCli, tempDir } from "./support/cli-board.ts"
 
@@ -18,14 +18,12 @@ const writeSkill = (dir: string, name: string, text: string) => {
   writeFileSync(join(dir, name, "SKILL.md"), text)
 }
 
-/** A shipped phases dir, a machine config dir and a repo, each with skills. */
+/** A machine config dir and a repo, each with skills. */
 const places = () => {
-  const shipped = tempDir("ab-skills-shipped")
-  writeSkill(join(shipped, "build", "skills"), "pr-body", "---\nname: pr-body\ndescription: \"how a PR body reads\"\n---\n# PR body\n\nShipped.\n")
-  writeSkill(join(shipped, "build", "skills"), "tests-first", "# tests first\n\nFor a bug fix, a failing test first.\n")
-  writeSkill(join(shipped, "review", "skills"), "pr-body", "---\ndescription: review's pr-body\n---\nReview.\n")
   const config = tempDir("ab-skills-config")
   writeSkill(join(config, "phases", "build", "skills"), "pr-body", "---\ndescription: the machine's own\n---\nMachine.\n")
+  writeSkill(join(config, "phases", "build", "skills"), "tests-first", "# tests first\n\nFor a bug fix, a failing test first.\n")
+  writeSkill(join(config, "phases", "review", "skills"), "pr-body", "---\ndescription: review's pr-body\n---\nReview.\n")
   const repo = tempDir("ab-skills-repo")
   writeSkill(join(repo, ".agents", "skills"), "web-e2e", "---\ndescription: run the Playwright tests\n---\nRun them.\n")
   writeSkill(join(repo, ".claude", "skills"), "web-e2e", "---\ndescription: the claude copy\n---\nIgnored.\n")
@@ -33,7 +31,7 @@ const places = () => {
   writeSkill(join(repo, ".claude", "skills"), "pr-body", "---\ndescription: the repo's pr-body\n---\nRepo.\n")
   mkdirSync(join(repo, ".agents", "skills", "no-skill-md"), { recursive: true })
   mkdirSync(join(repo, ".git"))
-  return { shipped, config, repo }
+  return { config, repo }
 }
 
 describe("skills: lookup", () => {
@@ -42,11 +40,11 @@ describe("skills: lookup", () => {
     expect(parseSkill("b", "# B\n\nDoes b, well.\n", "x").description).toBe("Does b, well.")
   })
 
-  test("a phase's skills are the machine's over the shipped ones; a repo's are .agents/skills, then .claude/skills", () => {
-    const { shipped, config, repo } = places()
-    const build = phaseSkills("build", config, shipped)
+  test("a phase's skills are the config folder's phases/<phase>/skills; a repo's are .agents/skills, then .claude/skills", () => {
+    const { config, repo } = places()
+    const build = phaseSkills("build", config)
     expect(build.map((s) => [s.name, s.description])).toEqual([["pr-body", "the machine's own"], ["tests-first", "For a bug fix, a failing test first."]])
-    expect(phaseSkills("build", undefined, shipped).find((s) => s.name === "pr-body")!.description).toBe("how a PR body reads")
+    expect(phaseSkills("build", undefined)).toEqual([])
     expect(repoSkills(repo).map((s) => [s.name, s.description])).toEqual([
       ["web-e2e", "run the Playwright tests"],
       ["flags", "Reading experiment flags."],
@@ -55,11 +53,12 @@ describe("skills: lookup", () => {
   })
 
   test("findSkills: the session's phase first, then the other phases, then the repo; the first of a name wins", () => {
-    const { shipped, config, repo } = places()
-    const at = { configDir: config, phases: ["build", "review"], repo, shippedDir: shipped }
+    const { config, repo } = places()
+    const at = { configDir: config, phases: ["build", "review"], repo }
     expect(findSkills(at).map((s) => s.name)).toEqual(["pr-body", "tests-first", "web-e2e", "flags"])
     expect(findSkill("pr-body", at)!.text).toContain("Machine.")
-    expect(findSkill("pr-body", { ...at, configDir: undefined, phase: "review" })!.text).toContain("Review.")
+    expect(findSkill("pr-body", { ...at, phase: "review" })!.text).toContain("Review.")
+    expect(findSkill("pr-body", { ...at, configDir: undefined })!.text).toContain("Repo.")
     expect(findSkill("flags", at)!.source).toBe(`repo ${repo}`)
     expect(findSkill("nope", at)).toBeUndefined()
   })
@@ -88,10 +87,10 @@ describe("skills: never a way to read another file (symlinks)", () => {
 
     expect(repoSkills(repo).map((s) => s.name)).toEqual(["fine"])
     expect(repoSkills(dirLinked)).toEqual([])
-    const lib = skillLibrary({ configDir: undefined, phases: [], repoFor: () => repo, shippedDir: tempDir("ab-skills-none") })
+    const lib = skillLibrary({ configDir: undefined, phases: [], repoFor: () => repo })
     expect(lib.find("leak", "alpha")).toBeUndefined()
     expect(lib.names("alpha")).toEqual(["fine"])
-    const lib2 = skillLibrary({ configDir: undefined, phases: [], repoFor: () => dirLinked, shippedDir: tempDir("ab-skills-none") })
+    const lib2 = skillLibrary({ configDir: undefined, phases: [], repoFor: () => dirLinked })
     expect(lib2.find("leak2", "alpha")).toBeUndefined()
     expect(lib2.names("alpha")).toEqual([])
   })
@@ -105,12 +104,11 @@ describe("skills: never a way to read another file (symlinks)", () => {
     mkdirSync(join(skillsDir, "linked-file"), { recursive: true })
     symlinkSync(join(dotfiles, "skills", "linked-file", "SKILL.md"), join(skillsDir, "linked-file", "SKILL.md"))
     symlinkSync(join(dotfiles, "skills", "linked-folder"), join(skillsDir, "linked-folder"))
-    const shipped = tempDir("ab-skills-none")
-    expect(phaseSkills("build", config, shipped).map((s) => [s.name, s.description])).toEqual([
+    expect(phaseSkills("build", config).map((s) => [s.name, s.description])).toEqual([
       ["linked-file", "a SKILL.md linked from dotfiles"],
       ["linked-folder", "a folder linked from dotfiles"],
     ])
-    const lib = skillLibrary({ configDir: config, phases: ["build"], repoFor: () => undefined, shippedDir: shipped })
+    const lib = skillLibrary({ configDir: config, phases: ["build"], repoFor: () => undefined })
     expect(lib.names(undefined)).toEqual(["linked-file", "linked-folder"])
     expect(lib.find("linked-file", undefined)!.text).toContain("From dotfiles.")
     expect(lib.find("linked-folder", undefined)!.text).toContain("Whole folder.")
@@ -121,7 +119,7 @@ describe("skills: {{skills}} in a phase prompt, per the session agent's skills s
   const phases: PhaseSet = {
     order: ["build"],
     phases: { build: { config: { name: "build", takes: "a row", output: "a PR", time_box: "45m" }, prompt: "Build.\n\n## Skills\n\n{{skills}}\n\n## End\n", files: {} } },
-    intents: builtInIntents,
+    intents: templateConfig.intents as PhaseSet["intents"],
   }
   const file: AgentsFile = {
     agents: {
@@ -217,6 +215,7 @@ describe("agent-board skill show", () => {
     const home = tempDir("ab-skills-home")
     mkdirSync(join(home, "agent-board"), { recursive: true })
     // The machine's phases dir is <XDG_CONFIG_HOME>/agent-board/phases.
+    seedConfig(home)
     writeSkill(join(home, "agent-board", "phases", "build", "skills"), "pr-body", readFileSync(join(config, "phases", "build", "skills", "pr-body", "SKILL.md"), "utf8"))
     const state = tempDir("ab-skills-state")
     const env = cleanEnv({ XDG_CONFIG_HOME: home, XDG_STATE_HOME: state })

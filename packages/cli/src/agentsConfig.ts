@@ -1,37 +1,48 @@
 /**
  * The agent settings in this machine's config file, `~/.config/agent-board/config.toml`:
- * `harnesses`, `models`, `roles`, `env`, `templateFile`, `prompt`, `defaultHarness`, beside the board
- * settings. Every text a session's prompt is made of is in `prompt`; the built-in ones are there.
- * They layer over the built-in defaults (`packages/cli/config.defaults.toml`, compiled into the
- * binary): tables merge key by key, arrays and values are replaced. TOML has no null, so a machine
- * cannot remove a built-in key, only replace it. See `@agent-board/runner`'s agents.ts for what
- * each key means.
+ * `harnesses`, `models`, `roles`, `env`, `templateFile`, `prompt`, `defaultHarness`, `agents` and
+ * `routes`, beside the board settings. Every text a session's prompt is made of is in `prompt`. The
+ * file is the whole config: nothing is built in. `agent-board config init` writes it from the
+ * template (packages/cli/template/), and a key it lacks is an error naming it, with the fix
+ * (`agent-board config init --update`). See `@agent-board/runner`'s agents.ts for what each key means.
  *
- * `agents` and `routes` layer the same way. The phases beside it (`phases/`, `pipeline.toml`,
- * `intents.toml`; see phases.ts) are read with them.
+ * The phases beside them (`[pipeline]`, `[phases.<name>]`, `[intents.<intent>]` and the `phases/`
+ * folder; see phases.ts) are read with them.
  *
  * The older `commands` (a command per role) still apply, under the file's own agent settings.
  * Read for every session, so an edit applies to the next one without restarting the runner.
  */
 import { Effect, FileSystem, Option, Path, Redacted, Result, Schema } from "effect"
-import { type Role, roles } from "@agent-board/protocol"
+import { IntentsFile, type Role, roles } from "@agent-board/protocol"
 import {
   type AgentsConfig,
   AgentsError,
   AgentsFile,
   mergeLayers,
   promptTexts,
+  PipelineFile,
   type PromptTexts,
   resolveAgent,
   type SessionAgent,
 } from "@agent-board/runner"
-import builtInFile from "../config.defaults.toml" with { type: "toml" }
 import { Refused } from "./errors.ts"
-import { loadPhases } from "./phases.ts"
+import { loadPhases, PhasesTable } from "./phases.ts"
 import { repoSkills } from "./skills.ts"
 import { isOpReference, readOpRef, tokenEnvName } from "./opRef.ts"
 import { primeOpRef } from "./opShare.ts"
-import { BoardTable, expandHome, GatewayTable, RemoteTable, readRawConfig, readSettingsIfAny, Settings, settingsPath, tokenOpReference } from "./settings.ts"
+import {
+  BoardTable,
+  expandHome,
+  GatewayTable,
+  readConfigText,
+  readRawConfig,
+  readSettingsIfAny,
+  RemoteTable,
+  Settings,
+  settingsPath,
+  tokenOpReference,
+} from "./settings.ts"
+import { updateHint } from "./template.ts"
 
 type Env = Record<string, string | undefined>
 
@@ -52,9 +63,6 @@ export const configSchemaPath = (env: Env = process.env): Effect.Effect<string, 
     return path.join(yield* configDir(env), "config.schema.json")
   })
 
-/** The built-in agent settings. */
-export const builtInAgents: unknown = builtInFile
-
 /** The config file's keys that are agent settings. */
 export const agentKeys: ReadonlyArray<string> = Object.keys(AgentsFile.fields).filter((k) => k !== "$schema")
 
@@ -64,7 +72,16 @@ export const agentPart = (raw: Record<string, unknown>): Record<string, unknown>
 
 /** The whole config file's JSON Schema (draft 2020-12), for editors. */
 export const configJsonSchema = (): unknown => {
-  const doc = Schema.toJsonSchemaDocument(Schema.Struct({ ...Settings.fields, board: Schema.optionalKey(BoardTable), gateway: Schema.optionalKey(GatewayTable), remote: Schema.optionalKey(RemoteTable), ...AgentsFile.fields }))
+  const doc = Schema.toJsonSchemaDocument(Schema.Struct({
+    ...Settings.fields,
+    board: Schema.optionalKey(BoardTable),
+    gateway: Schema.optionalKey(GatewayTable),
+    remote: Schema.optionalKey(RemoteTable),
+    ...AgentsFile.fields,
+    pipeline: Schema.optionalKey(PipelineFile.annotate({ description: "The phases' default order." })),
+    phases: Schema.optionalKey(PhasesTable.annotate({ description: "One table per phase; its prompt is phases/<name>/prompt.md beside this file." })),
+    intents: Schema.optionalKey(IntentsFile.annotate({ description: "The six intents: meaning, goes_to, do." })),
+  }))
   return {
     $schema: "https://json-schema.org/draft/2020-12/schema",
     title: "agent-board config.toml",
@@ -84,7 +101,10 @@ const readText = (path: string) =>
     Effect.mapError((cause) => new AgentsError({ reason: `could not read ${path}: ${cause.message}` })),
   )
 
-/** The built-in, legacy and machine layers, merged and decoded, with prompt and template files read. */
+/** The agent keys a session needs; a file without one is refused, naming it. */
+const requiredKeys: ReadonlyArray<string> = ["harnesses", "prompt"]
+
+/** The config file's agent settings (over the legacy `commands`), decoded, with prompt and template files read. */
 export const loadAgents = (
   options: { readonly env?: Env; readonly settings?: Settings | undefined } = {},
 ): Effect.Effect<AgentsConfig, AgentsError, FileSystem.FileSystem | Path.Path> =>
@@ -92,15 +112,23 @@ export const loadAgents = (
     const env = options.env ?? process.env
     const paths = yield* Path.Path
     const path = yield* settingsPath(env)
-    const own = agentPart(yield* readRawConfig(path).pipe(Effect.mapError((e) => new AgentsError({ reason: e.message }))))
-    const merged = mergeLayers(builtInAgents, legacyLayer(options.settings), own)
+    const asAgentsError = (e: Refused) => new AgentsError({ reason: e.message })
+    if ((yield* readConfigText(path).pipe(Effect.mapError(asAgentsError))) === undefined) {
+      return yield* new AgentsError({ reason: `no config file at ${path}; ${updateHint}` })
+    }
+    const raw = yield* readRawConfig(path).pipe(Effect.mapError(asAgentsError))
+    const lacking = requiredKeys.filter((key) => raw[key] === undefined)
+    if (lacking.length > 0) {
+      return yield* new AgentsError({ reason: `${path} has no ${lacking.map((k) => `[${k}]`).join(", ")}; ${updateHint}` })
+    }
+    const merged = mergeLayers(legacyLayer(options.settings), agentPart(raw))
     const decoded = Schema.decodeUnknownResult(AgentsFile)(merged)
     if (Result.isFailure(decoded)) {
-      return yield* new AgentsError({ reason: `${path}: ${decoded.failure.message.replace(/\n\s*/g, " ")}` })
+      return yield* new AgentsError({ reason: `${path}: ${decoded.failure.message.replace(/\n\s*/g, " ")}; ${updateHint}` })
     }
     const file = decoded.success
     const texts = promptTexts(file)
-    if (Result.isFailure(texts)) return yield* new AgentsError({ reason: `${path}: ${texts.failure.reason}` })
+    if (Result.isFailure(texts)) return yield* new AgentsError({ reason: `${path}: ${texts.failure.reason}; ${updateHint}` })
     const where = (ref: string) => {
       const p = expandHome(ref)
       return paths.isAbsolute(p) ? p : paths.join(paths.dirname(path), p)
@@ -112,7 +140,7 @@ export const loadAgents = (
     }
     const template = file.templateFile === undefined ? undefined : yield* readText(where(file.templateFile))
     // The phases fail only what uses them: a role with a phase, or prompt show <phase>.
-    const phases = yield* Effect.result(loadPhases(paths.dirname(path)))
+    const phases = yield* Effect.result(loadPhases(raw, path))
     return {
       file,
       prompts,

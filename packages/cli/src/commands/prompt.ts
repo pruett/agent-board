@@ -29,7 +29,7 @@ export const show = Command.make(
   "show",
   {
     name: Argument.String("name").pipe(
-      Argument.withDescription(`A role (${agentRoles.join(", ")}) or a phase (plan, build, ... as in pipeline.toml)`),
+      Argument.withDescription(`A role (${agentRoles.join(", ")}) or a phase (plan, build, ... as in config.toml [pipeline])`),
     ),
     task: Flag.String("task").pipe(
       Flag.withDescription("Render it for this task, from the board; default a placeholder task"),

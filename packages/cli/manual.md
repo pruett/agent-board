@@ -122,7 +122,8 @@ Context is what every session starts with, kept on the board.
 
 ## Skills
 
-A skill is a folder with a `SKILL.md`: shipped with your phase, or in the task repo
+A skill is a folder with a `SKILL.md`: your phase's (in the machine's config folder,
+`~/.config/agent-board/phases/<phase>/skills/`), or in the task repo
 (`.agents/skills`, `.claude/skills`). Your prompt lists the ones you have.
 
 - `agent-board skill show <name> [--task <id>]`: a skill's full text. Read it when its case comes

@@ -1,5 +1,0 @@
-# The plan phase (docs/design/phases.md, "Phases"). A phase never names its agent.
-name = "plan"
-takes = "the owner's request"
-output = "a PRD with its Tasks, approved by the owner"
-time_box = "30m"

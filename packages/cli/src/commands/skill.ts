@@ -77,6 +77,6 @@ export const skillList = Command.make(
 ).pipe(Command.withDescription("Every skill here, name: description: the phases' (yours first), then the repo's"))
 
 export const skill = Command.make("skill").pipe(
-  Command.withDescription("Skills the board serves: a folder with a SKILL.md, shipped with a phase or in the task repo"),
+  Command.withDescription("Skills the board serves: a folder with a SKILL.md, a phase's (~/.config/agent-board/phases/<phase>/skills/) or in the task repo"),
   Command.withSubcommands([skillShow, skillList]),
 )

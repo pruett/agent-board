@@ -10,7 +10,6 @@ import { Refused } from "../errors.ts"
 import { releasePlan } from "./approve.ts"
 import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { shippedPhases } from "../phases.ts"
 import { expandHome, readBoardConfig, readGatewayConfig, readSettingsIfAny, settingsPath } from "../settings.ts"
 import { phaseNames, skillLibrary } from "../skills.ts"
 
@@ -47,20 +46,20 @@ export const serve = Command.make(
     // Loaded here: pg and the server are big, and only this command needs them.
     const { layerPostgresUrl } = yield* Effect.promise(() => import("@agent-board/bot-tokens/postgres"))
     const { makeGateway, serveGateway } = yield* Effect.promise(() => import("@agent-board/gateway"))
+    // release_show and approve: this machine's [routes] and pipeline order, as `approve` reads them here.
+    const plan = yield* releasePlan
     // get_skill: the phases' skills, then a project's checkout here (<defaultRoot>/<project>), if any.
     const settings = yield* readSettingsIfAny(path)
     const configDir = dirname(path)
     const skills = skillLibrary({
       configDir,
-      phases: phaseNames(configDir, Object.keys(shippedPhases)),
+      phases: phaseNames(configDir, plan.order),
       repoFor: (project) => {
         if (settings === undefined) return undefined
         const repo = join(expandHome(settings.defaultRoot), project)
         return existsSync(repo) ? repo : undefined
       },
     })
-    // release_show and approve: this machine's [routes] and pipeline order, as `approve` reads them here.
-    const plan = yield* releasePlan
     yield* Effect.scoped(Effect.gen(function*() {
       const gw = makeGateway(
         {

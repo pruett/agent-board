@@ -2,8 +2,8 @@
  * Skills, served by the board (docs/design/phases.md, "Access, push and pull"). A skill is a folder
  * with a `SKILL.md`, named by its folder. Two sources, in this order (the first of a name wins):
  *
- *     phases/<phase>/skills/<skill>/SKILL.md     shipped with a phase (packages/cli/phases/), the
- *                                                machine's (~/.config/agent-board/phases/) over them
+ *     phases/<phase>/skills/<skill>/SKILL.md     a phase's, in the machine's config folder
+ *                                                (~/.config/agent-board/phases/)
  *     <repo>/.agents/skills/<skill>/SKILL.md     the task repo's; then its .claude/skills
  *
  * `{{skills}}` in a phase prompt lists them (runner prompt.ts); `agent-board skill show <name>` and
@@ -18,9 +18,6 @@ import { type Skill, uniqueSkills } from "@agent-board/runner"
 
 /** A skill's name: its folder's, letters, digits, `.`, `_` and `-`. */
 export const skillNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
-
-/** Where the shipped phases are on disk, when the CLI runs from its source. */
-export const shippedPhasesDir = join(import.meta.dir, "..", "phases")
 
 const isDir = (path: string): boolean => {
   try {
@@ -69,8 +66,8 @@ const real = (path: string): string | undefined => {
  * only: a skill folder or SKILL.md that is a symlink is skipped, and every path must resolve inside
  * `confineTo` (the repo), so a skills folder (or a folder above it) that links elsewhere serves
  * nothing. Text from a repo is never a way to read another file on this machine. Without it (the
- * owner's own sources: the machine's phases, often symlinks into a dotfiles repo, and the shipped
- * ones) symlinks are followed.
+ * owner's own source: the machine's phases, often a symlink into a dotfiles repo) symlinks are
+ * followed.
  */
 export const readSkillsDir = (dir: string, source: string, confineTo?: string): ReadonlyArray<Skill> => {
   if (!isDir(dir)) return []
@@ -107,12 +104,10 @@ export const readSkillsDir = (dir: string, source: string, confineTo?: string): 
   return out
 }
 
-/** One phase's skills: the machine's (`<configDir>/phases/<phase>/skills`) over the shipped ones. */
-export const phaseSkills = (phase: string, configDir: string | undefined, shippedDir: string = shippedPhasesDir): ReadonlyArray<Skill> =>
-  [...uniqueSkills([
-    ...(configDir === undefined ? [] : readSkillsDir(join(configDir, "phases", phase, "skills"), `phase ${phase} (${configDir})`)),
-    ...readSkillsDir(join(shippedDir, phase, "skills"), `phase ${phase}`),
-  ])].sort((a, b) => a.name.localeCompare(b.name))
+/** One phase's skills: `<configDir>/phases/<phase>/skills`. */
+export const phaseSkills = (phase: string, configDir: string | undefined): ReadonlyArray<Skill> =>
+  [...uniqueSkills(configDir === undefined ? [] : readSkillsDir(join(configDir, "phases", phase, "skills"), `phase ${phase} (${configDir})`))]
+    .sort((a, b) => a.name.localeCompare(b.name))
 
 /** The task repo's skills: its `.agents/skills`, then its `.claude/skills`. */
 export const repoSkills = (repo: string): ReadonlyArray<Skill> =>
@@ -135,14 +130,13 @@ export interface SkillPlaces {
   readonly phases: ReadonlyArray<string>
   readonly phase?: string | undefined
   readonly repo?: string | undefined
-  readonly shippedDir?: string
 }
 
 /** Every skill in these places, the first of each name kept: the phases' (the session's phase first), then the repo's. */
 export const findSkills = (places: SkillPlaces): ReadonlyArray<Skill> => {
   const order = places.phase === undefined ? places.phases : [places.phase, ...places.phases.filter((p) => p !== places.phase)]
   return uniqueSkills([
-    ...order.flatMap((p) => phaseSkills(p, places.configDir, places.shippedDir)),
+    ...order.flatMap((p) => phaseSkills(p, places.configDir)),
     ...(places.repo === undefined ? [] : repoSkills(places.repo)),
   ])
 }
@@ -150,12 +144,12 @@ export const findSkills = (places: SkillPlaces): ReadonlyArray<Skill> => {
 /** One skill by name, from these places. */
 export const findSkill = (name: string, places: SkillPlaces): Skill | undefined => findSkills(places).find((s) => s.name === name)
 
-/** The phase folders under a config dir and the shipped ones, shipped first. */
-export const phaseNames = (configDir: string | undefined, shipped: ReadonlyArray<string>): ReadonlyArray<string> => {
+/** The phase folders under a config dir, after the given phases (the pipeline's order). */
+export const phaseNames = (configDir: string | undefined, first: ReadonlyArray<string> = []): ReadonlyArray<string> => {
   const own = configDir === undefined || !isDir(join(configDir, "phases"))
     ? []
     : readdirSync(join(configDir, "phases")).filter((n) => isDir(join(configDir, "phases", n))).sort()
-  return [...shipped, ...own.filter((n) => !shipped.includes(n))]
+  return [...first, ...own.filter((n) => !first.includes(n))]
 }
 
 /**
@@ -167,13 +161,11 @@ export const skillLibrary = (o: {
   readonly configDir: string | undefined
   readonly phases: ReadonlyArray<string>
   readonly repoFor: (project: string) => string | undefined
-  readonly shippedDir?: string
 }) => {
   const places = (project: string | undefined): SkillPlaces => ({
     configDir: o.configDir,
     phases: o.phases,
     repo: project === undefined ? undefined : o.repoFor(project),
-    ...(o.shippedDir === undefined ? {} : { shippedDir: o.shippedDir }),
   })
   return {
     find: (name: string, project: string | undefined) => findSkill(name, places(project)),

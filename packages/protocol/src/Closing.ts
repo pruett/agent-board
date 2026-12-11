@@ -5,7 +5,7 @@
  * loop; its `done` starts the phases after it (learn) like any phase task, from `ab.next`.
  *
  * The phases and agents come from `ab.close` on the row's phase tasks (written at approval from
- * pipeline.toml and `[routes] review`). The task is posted under one id per project, so two reviews
+ * config.toml's `[pipeline]` and `[routes] review`). The task is posted under one id per project, so two reviews
  * finishing at once, or `project review` run twice, start one project review.
  */
 import { Effect, Option } from "effect"

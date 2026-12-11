@@ -458,7 +458,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
 
     /**
      * A phase task done: the board makes the next phase's task, per `ab.next` (written at approval
-     * from pipeline.toml and [routes]): build → verify → review for a row; the project's review →
+     * from config.toml's [pipeline] and [routes]): build → verify → review for a row; the project's review →
      * learn for the project. It is assigned from the one done, carries the row and the PRD version
      * (and the branch, workspace, PR and head, when set), and opens with the first line of the one
      * done (the row), then the result it takes. An orchestrator's phase (learn) goes in `p/<project>`.

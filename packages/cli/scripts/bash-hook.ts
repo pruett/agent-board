@@ -1,18 +1,20 @@
 /**
- * The claude harness's hooks, as config.defaults.toml carries them in `--settings`: the Bash hook
- * is `packages/cli/hooks/bash-board.awk` (its comment lines dropped) run by plain sh and awk, so it
- * needs no agent-board on the session's PATH. Run this after editing the awk file:
+ * The claude harness's hooks, as the template config.toml (packages/cli/template/config.toml)
+ * carries them in `--settings`: the Bash hook is `packages/cli/hooks/bash-board.awk` (its comment
+ * lines dropped) run by plain sh and awk, so it needs no agent-board on the session's PATH. Run this
+ * after editing the awk file:
  *
  *   bun --no-env-file packages/cli/scripts/bash-hook.ts
  *
- * It rewrites the settings line in config.defaults.toml; test/config.test.ts (cli-hook) checks they agree.
+ * It rewrites the settings line in the template; test/config.test.ts (cli-hook) checks they agree.
+ * `config init --update` never changes a machine's own `args`: replace them there by hand.
  */
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 const cliDir = join(import.meta.dir, "..")
 export const awkPath = join(cliDir, "hooks", "bash-board.awk")
-export const defaultsPath = join(cliDir, "config.defaults.toml")
+export const defaultsPath = join(cliDir, "template", "config.toml")
 
 export const askHook = "echo \"escalate with agent-board ask\" >&2; exit 2"
 export const bashDenyReason = "talk to the board only with agent-board (ask, done, thread, ...), not vb or HTTP to the board"

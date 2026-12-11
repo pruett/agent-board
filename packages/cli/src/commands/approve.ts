@@ -11,17 +11,18 @@ import { type AgentOverride, Approval, type ReleasePlan } from "@agent-board/pro
 import { releaseShown } from "@agent-board/gateway/verbs"
 import { loadMachineAgents } from "../agentsConfig.ts"
 import { docRefused } from "./prd.ts"
-import { refused, Usage } from "../errors.ts"
+import { Refused, refused, Usage } from "../errors.ts"
 import { json, printJson } from "../io.ts"
 import { callGateway, remoteOr } from "../remote.ts"
 import { asCaller } from "../who.ts"
 
-/** The shipped order, when the phases could not be read. */
-const defaultOrder = ["plan", "build", "verify", "review", "learn"]
-
-/** The routes and the pipeline's order, from this machine's config. */
+/** The routes and the pipeline's order, from this machine's config; a refusal naming what is missing. */
 export const releasePlan = loadMachineAgents().pipe(
-  Effect.map((agents): ReleasePlan => ({ routes: agents.file.routes ?? {}, order: agents.phases?.order ?? defaultOrder })),
+  Effect.flatMap((agents) =>
+    agents.phases === undefined
+      ? Effect.fail(new Refused({ message: agents.phasesError ?? "no phases loaded" }))
+      : Effect.succeed<ReleasePlan>({ routes: agents.file.routes ?? {}, order: agents.phases.order })
+  ),
 )
 
 const project = Argument.String("project").pipe(Argument.withDescription("The project"))

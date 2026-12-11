@@ -1,5 +1,0 @@
-# The verify phase (docs/design/phases.md, "Phases"). A phase never names its agent.
-name = "verify"
-takes = "a build task's open PR"
-output = "evidence that the PR meets the PRD's acceptance and verify plan"
-time_box = "30m"

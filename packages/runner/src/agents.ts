@@ -126,16 +126,16 @@ export const PromptConfig = Schema.Struct({
       tag: text("For a role that waits: which task to name with --task; {{task_id}}."),
     }).annotate({ description: "The task section's pieces." }),
   ),
-  /** The built-in role prompts; the board's role description and the role's own prompt win over them. */
+  /** The role prompts; the board's role description and the role's own prompt win over them. */
   roles: Schema.optionalKey(
     Schema.Struct({
-      orchestrator: text("The orchestrator's built-in role prompt."),
-      lead: text("The lead's built-in role prompt."),
-      implementer: text("The implementer's built-in role prompt."),
-      reviewer: text("The reviewer's built-in role prompt."),
-      researcher: text("The researcher's built-in role prompt."),
+      orchestrator: text("The orchestrator's role prompt."),
+      lead: text("The lead's role prompt."),
+      implementer: text("The implementer's role prompt."),
+      reviewer: text("The reviewer's role prompt."),
+      researcher: text("The researcher's role prompt."),
     }).annotate({
-      description: "The built-in role prompts; the board's role description and roles.<role>.prompt or promptFile win over them.",
+      description: "The role prompts; the board's role description and roles.<role>.prompt or promptFile win over them.",
     }),
   ),
 })
@@ -203,7 +203,7 @@ export const AgentsFile = Schema.Struct({
 export type AgentsFile = typeof AgentsFile.Type
 
 /**
- * A phase's `phase.toml` (docs/design/phases.md, "Phases"): its name, the record it takes, what it
+ * A phase (docs/design/phases.md, "Phases"), from its `[phases.<name>]` table: its name (the key), the record it takes, what it
  * puts out, and how long a session of it may run. No agent: a phase never names its agent.
  */
 export const PhaseFile = Schema.Struct({
@@ -217,7 +217,7 @@ export const PhaseFile = Schema.Struct({
 })
 export type PhaseFile = typeof PhaseFile.Type
 
-/** `pipeline.toml`: the default order of the phases; an agent may enter at any of them. */
+/** `[pipeline]`: the default order of the phases; an agent may enter at any of them. */
 export const PipelineFile = Schema.Struct({ order: Schema.Array(Schema.String) })
 export type PipelineFile = typeof PipelineFile.Type
 
@@ -232,16 +232,16 @@ export interface Skill {
   readonly source: string
 }
 
-/** One phase as loaded: its `phase.toml`, its `prompt.md`, its other Markdown files by stem (`prd`), and its skills. */
+/** One phase as loaded: its `[phases.<name>]` table, its `prompt.md`, its other Markdown files by stem (`prd`), and its skills. */
 export interface Phase {
   readonly config: PhaseFile
   readonly prompt: string
   readonly files: Readonly<Record<string, string>>
-  /** The skills shipped with the phase (`phases/<name>/skills/<skill>/SKILL.md`), the machine's over them. */
+  /** The phase's skills (`phases/<name>/skills/<skill>/SKILL.md` in the config folder). */
   readonly skills?: ReadonlyArray<Skill>
 }
 
-/** Every phase, the pipeline's order and the intents: shipped defaults with the machine's files over them. */
+/** Every phase, the pipeline's order and the intents, from the machine's config folder. */
 export interface PhaseSet {
   readonly order: ReadonlyArray<string>
   readonly phases: Readonly<Record<string, Phase>>
@@ -257,7 +257,7 @@ export interface AgentsConfig {
   readonly prompts: Partial<Record<Role, string>>
   /** The template, from `templateFile`. */
   readonly template?: string
-  /** The phases (shipped, with the machine's files over them); a role with a `phase` gets its prompt. */
+  /** The phases, from the machine's config folder; a role with a `phase` gets its prompt. */
   readonly phases?: PhaseSet
   /** Why the phases could not be read at all; only a session of a role with a `phase` fails with it. */
   readonly phasesError?: string

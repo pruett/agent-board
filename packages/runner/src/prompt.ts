@@ -1,7 +1,7 @@
 /**
  * The prompt a session starts with, rendered from a template. Every sentence in it is data: the
  * template, the role prompts, one line per verb and the other fixed texts are the agents file's
- * `prompt` (built in from `packages/cli/config.defaults.toml`; a machine may override any of them),
+ * `prompt` (in the machine's config.toml, which `config init` writes from packages/cli/template/config.toml),
  * passed in here as `PromptTexts`. A pure function of what the CLI read.
  *
  * Placeholders: `{{role}}`, `{{env}}` (the session's variables, one `KEY=value` a line), `{{commands}}`
@@ -68,7 +68,7 @@ export interface PromptTexts {
     readonly assigned: string
     readonly tag: string
   }
-  /** The built-in role prompts; the board's role description, when set, wins over them. */
+  /** The role prompts; the board's role description, when set, wins over them. */
   readonly roles: Readonly<Record<Exclude<Role, "owner">, string>>
 }
 
@@ -313,7 +313,7 @@ export const uniqueSkills = (skills: ReadonlyArray<Skill>): ReadonlyArray<Skill>
  * "Prompts"), with the placeholders the runner can fill today filled and any other left as it is.
  *
  * Filled: `{{phase}}`; `{{routes}}` (from `[routes]` and `[agents]`); `{{other_intents}}` (each
- * intent's `do` from intents.toml, those with one); `{{<stem>_template}}` for each other Markdown file
+ * intent's `do` from config.toml's [intents], those with one); `{{<stem>_template}}` for each other Markdown file
  * in the phase's folder (`{{prd_template}}` from prd.md); `{{org_rules}}` (the org rules doc under
  * `## Org rules`; without one, the board's notes for the role; nothing when there are neither);
  * `{{prd}}` and `{{prd_version}}` (the project's current PRD); `{{open_projects}}` (an `## Open

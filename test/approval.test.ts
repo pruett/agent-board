@@ -95,7 +95,7 @@ describe("release request: from the PRD", () => {
     expect(agentFor(t1!, "verify", {})).toBeUndefined()
   })
 
-  test("per-row phases follow pipeline.toml, from build through review; the project's review and learn close the project", () => {
+  test("per-row phases follow [pipeline], from build through review; the project's review and learn close the project", () => {
     expect(rowPhases(plan.order)).toEqual(["build", "verify", "review"])
     expect(rowPhases(["plan", "build", "review", "learn"])).toEqual(["build", "review"])
     expect(projectPhases(plan.order)).toEqual(["review", "learn"])

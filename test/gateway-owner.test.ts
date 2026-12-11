@@ -110,14 +110,14 @@ beforeAll(async () => {
     },
   })
   store = await Effect.runPromise(Layer.build(BotTokenStore.layerMemory).pipe(Effect.scoped))
-  // Skills: one shipped with the build phase, one in the project's repo.
-  const shipped = tempDir("ab-gw-skills-shipped")
-  mkdirSync(join(shipped, "build", "skills", "pr-body"), { recursive: true })
-  writeFileSync(join(shipped, "build", "skills", "pr-body", "SKILL.md"), "---\nname: pr-body\ndescription: how a PR body reads\n---\n# PR body\n\nWhy, what, how checked.\n")
+  // Skills: one of the build phase's in the config folder, one in the project's repo.
+  const config = tempDir("ab-gw-skills-config")
+  mkdirSync(join(config, "phases", "build", "skills", "pr-body"), { recursive: true })
+  writeFileSync(join(config, "phases", "build", "skills", "pr-body", "SKILL.md"), "---\nname: pr-body\ndescription: how a PR body reads\n---\n# PR body\n\nWhy, what, how checked.\n")
   const root = tempDir("ab-gw-skills-root")
   mkdirSync(join(root, P, ".agents", "skills", "web-e2e"), { recursive: true })
   writeFileSync(join(root, P, ".agents", "skills", "web-e2e", "SKILL.md"), "# web-e2e\n\nRun the Playwright tests.\n")
-  skills = skillLibrary({ configDir: undefined, phases: ["build"], repoFor: (project) => join(root, project), shippedDir: shipped })
+  skills = skillLibrary({ configDir: config, phases: ["build"], repoFor: (project) => join(root, project) })
 })
 afterAll(() => tb.close())
 
@@ -228,7 +228,7 @@ describe("gateway: get_skill", () => {
     const gw = makeGateway(
       {
         board: { url: tb.url, token: Redacted.make(GATEWAY_TOKEN) },
-        skills: skillLibrary({ configDir: undefined, phases: [], repoFor: (project) => join(root, project), shippedDir: tempDir("ab-gw-none") }),
+        skills: skillLibrary({ configDir: undefined, phases: [], repoFor: (project) => join(root, project) }),
         log: (line) => lines.push(line),
       },
       Layer.succeedContext(store),

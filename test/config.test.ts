@@ -21,24 +21,23 @@ import { clearOpCache, readOpRef } from "../packages/cli/src/opRef.ts"
 import { askRunner, configOpRefs, opRefsIn, opSocketPath, serveOpShare } from "../packages/cli/src/opShare.ts"
 import { captureLogs, defaultAgents, FakeBoard, FakeHost, layers, makeTask } from "./support/runner/fakes.ts"
 import { MAIN, tempDir } from "./support/cli-board.ts"
+import { completed, templateConfig, templateConfigText, templateFiles } from "./support/config-folder.ts"
 import { BUN } from "./support/cli-world.ts"
 import { orchestratorEnv } from "../packages/cli/src/commands/up.ts"
 import { awkPath, hookSettings } from "../packages/cli/scripts/bash-hook.ts"
 import { describeCheck, ensurePostgres, findPgTool, type RunResult, type Tools } from "../packages/cli/src/postgres.ts"
 
-/** The agent settings in config.toml: harnesses, models, roles and env, layered over the built-in defaults. */
+/** The agent settings in config.toml: harnesses, models, roles and env; nothing built in. */
 describe("agents-config", () => {
   /** Run a config effect with the Bun file system. */
   const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) =>
     Effect.runPromise(effect.pipe(Effect.provide(platformLayer)))
 
   /**
-   * What the built-in claude harness adds to every session: the hooks that deny AskUserQuestion and
-   * Bash calls that reach the board around agent-board, read from the defaults file itself.
+   * What the template's claude harness adds to every session: the hooks that deny AskUserQuestion and
+   * Bash calls that reach the board around agent-board, read from the template itself.
    */
-  const hookArgs = (Bun.TOML.parse(readFileSync(join(import.meta.dir, "../packages/cli/config.defaults.toml"), "utf8")) as {
-    harnesses: { claude: { args: Array<string> } }
-  }).harnesses.claude.args
+  const hookArgs = (templateConfig as { harnesses: { claude: { args: Array<string> } } }).harnesses.claude.args
 
   const config = (file: AgentsConfig["file"], prompts: AgentsConfig["prompts"] = {}): AgentsConfig => ({ file, prompts })
 
@@ -121,13 +120,23 @@ describe("agents-config", () => {
       return dir
     }
 
-    test("no file: the built-in harnesses and models", async () => {
-      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: home() } }))
+    test("no file: refused with the fix; nothing is built in", async () => {
+      const dir = home()
+      const failed = await run(Effect.flip(loadAgents({ env: { XDG_CONFIG_HOME: dir } })))
+      expect(failed.reason).toBe(`no config file at ${join(dir, "agent-board", "config.toml")}; run agent-board config init --update`)
+      // Board settings only: the agent keys a session needs are named.
+      writeFileSync(join(dir, "agent-board", "config.toml"), 'url = "http://x/api/board"\n')
+      const lacking = await run(Effect.flip(loadAgents({ env: { XDG_CONFIG_HOME: dir } })))
+      expect(lacking.reason).toContain("has no [harnesses], [prompt]; run agent-board config init --update")
+    })
+
+    test("the template's harnesses and models", async () => {
+      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: completed(home()) } }))
       expect(Object.keys(loaded.file.harnesses ?? {})).toEqual(["claude", "codex"])
       expect(loaded.file.models?.fable).toEqual({ harness: "claude", id: "claude-fable-5-2" })
     })
 
-    test("the machine's config layers over the built-in defaults and reads its prompt and template files", async () => {
+    test("the machine's config, completed from the template, reads its prompt and template files", async () => {
       const dir = home()
       const cfg = join(dir, "agent-board")
       writeFileSync(join(cfg, "prompts", "lead.md"), "Lead well.\n")
@@ -137,7 +146,7 @@ describe("agents-config", () => {
         harnesses: { claude: { command: ["claude", "--verbose"] } },
         roles: { lead: { model: "opus", promptFile: "prompts/lead.md" } },
       }))
-      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: completed(dir) } }))
       expect(loaded.file.harnesses?.claude).toMatchObject({ command: ["claude", "--verbose"], modelFlag: "--model" })
       expect(loaded.file.harnesses?.codex).toBeDefined()
       expect(loaded.prompts).toEqual({ lead: "Lead well.\n" })
@@ -151,7 +160,7 @@ describe("agents-config", () => {
         harnesses: { claude: { command: ["claude", "--permission-mode", "auto"] } },
         roles: { implementer: { args: ["--verbose"] } },
       }))
-      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: completed(dir) } }))
       for (const role of ["orchestrator", "lead", "implementer", "reviewer", "researcher"] as const) {
         const command = Result.getOrThrow(resolveAgent(loaded, role)).command
         const at = command.indexOf("--settings")
@@ -170,7 +179,7 @@ describe("agents-config", () => {
       writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({
         roles: { implementer: { command: ["claude", "--verbose"] }, reviewer: { harness: "codex", command: ["codex", "-x"] } },
       }))
-      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: completed(dir) } }))
       expect(Result.getOrThrow(resolveAgent(loaded, "implementer")).command).not.toContain("--settings")
       expect(droppedArgsWarning(loaded, "implementer", "claude")).toBe(
         "roles.implementer.command replaces the claude harness's command and drops its args (--settings with the hooks that deny AskUserQuestion and vb or HTTP to the board), so this role's sessions run without them; put them in roles.implementer.command or roles.implementer.args",
@@ -184,7 +193,7 @@ describe("agents-config", () => {
       const settings = { commands: { reviewer: ["codex"], lead: ["claude", "-x"] } } as never
       const dir = home()
       writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({ roles: { lead: { command: ["mine"] } } }))
-      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir }, settings }))
+      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: completed(dir) }, settings }))
       // A role's own command drops the harness's args: --settings is claude's, not codex's.
       expect(Result.getOrThrow(resolveAgent(loaded, "reviewer")).command).toEqual(["codex"])
       expect(Result.getOrThrow(resolveAgent(loaded, "lead")).command).toEqual(["mine"])
@@ -195,13 +204,13 @@ describe("agents-config", () => {
       writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({
         url: "http://x/api/board", token: "t".repeat(40), serve: ["lead"], models: { mine: { harness: "claude", id: "m-1" } },
       }))
-      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: completed(dir) } }))
       expect(loaded.file.models?.mine).toEqual({ harness: "claude", id: "m-1" })
       expect(loaded.file.roles).toEqual({})
     })
 
-    test("the prompt's texts are in the built-in defaults: template, idle, every verb, every role", async () => {
-      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: home() } }))
+    test("the prompt's texts are in the template: template, idle, every verb, every role", async () => {
+      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: completed(home()) } }))
       const texts = Result.getOrThrow(promptTexts(loaded.file))
       expect(texts.template).toContain("{{role_prompt}}")
       expect(texts.idle).toContain("## No task yet")
@@ -210,7 +219,7 @@ describe("agents-config", () => {
     })
 
     test("the orchestrator and the lead put every question upward on the board, the owner's in their inbox even in chat", async () => {
-      const texts = Result.getOrThrow(promptTexts((await run(loadAgents({ env: { XDG_CONFIG_HOME: home() } }))).file))
+      const texts = Result.getOrThrow(promptTexts((await run(loadAgents({ env: { XDG_CONFIG_HOME: completed(home()) } }))).file))
       expect(texts.roles.orchestrator).toContain("Every question for the owner goes through the board: `ask`, so it lands in the owner's inbox,\n  even when the owner is typing to you here. Mention it in chat only after it is posted.")
       expect(texts.roles.orchestrator).toContain("`answer <id> --response <their reply's message id>` (the \"owner's reply\" on your answer line)")
       expect(texts.roles.lead).toContain("Every question upward goes through the board with `ask`")
@@ -227,7 +236,7 @@ describe("agents-config", () => {
         },
         roles: { lead: { prompt: ["Lead", "inline."] } },
       }))
-      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: completed(dir) } }))
       const texts = Result.getOrThrow(promptTexts(loaded.file))
       const lead = Result.getOrThrow(resolveAgent(loaded, "lead"))
       const prompt = buildPrompt({ texts, role: "lead", roleDescription: rolePrompt(lead, "lead", texts, Option.some("BOARD")), notes: [] })
@@ -242,7 +251,7 @@ describe("agents-config", () => {
       // templateFile wins over prompt.template.
       writeFileSync(join(dir, "agent-board", "prompts", "t.md"), "FILE {{role}}")
       writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({ templateFile: "prompts/t.md", prompt: { template: "INLINE" } }))
-      const withFile = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+      const withFile = await run(loadAgents({ env: { XDG_CONFIG_HOME: completed(dir) } }))
       const agent = Result.getOrThrow(resolveAgent(withFile, "lead"))
       const texts2 = Result.getOrThrow(promptTexts(withFile.file))
       expect(buildPrompt({ texts: texts2, ...(agent.template === undefined ? {} : { template: agent.template }), role: "lead", roleDescription: "", notes: [] })).toBe("FILE lead\n")
@@ -251,7 +260,7 @@ describe("agents-config", () => {
     test("a text of the wrong type is an error naming it", async () => {
       const dir = home()
       writeFileSync(join(dir, "agent-board", "config.toml"), "[prompt]\nidle = 1\n")
-      const failed = await run(Effect.flip(loadAgents({ env: { XDG_CONFIG_HOME: dir } })))
+      const failed = await run(Effect.flip(loadAgents({ env: { XDG_CONFIG_HOME: completed(dir) } })))
       expect(failed.reason).toContain("config.toml")
       expect(failed.reason).toContain("idle")
     })
@@ -259,7 +268,7 @@ describe("agents-config", () => {
     test("a bad value is an error naming the file", async () => {
       const dir = home()
       writeFileSync(join(dir, "agent-board", "config.toml"), encodeToml({ harnesses: { claude: { command: [] } } }))
-      const failed = await run(Effect.flip(loadAgents({ env: { XDG_CONFIG_HOME: dir } })))
+      const failed = await run(Effect.flip(loadAgents({ env: { XDG_CONFIG_HOME: completed(dir) } })))
       expect(failed.reason).toContain("config.toml")
       expect(failed.reason).toContain("must name a program")
     })
@@ -293,7 +302,7 @@ id = "m-1"
       const settings = await run(readSettings(path))
       expect(Redacted.value(settings.token)).toBe(token)
       expect(`${settings.token} ${JSON.stringify(settings)}`).not.toContain(token)
-      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))
+      const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: completed(dir) } }))
       expect(loaded.file.models?.mine).toEqual({ harness: "claude", id: "m-1" })
     })
 
@@ -332,7 +341,7 @@ harness = "claude"
       const written = Result.getOrThrow(parseToml(text))
       expect(written).toMatchObject({ token, machine: "m1", models: { mine: { harness: "claude" } } })
       expect(statSync(path).mode & 0o777).toBe(0o600)
-      expect((await run(loadAgents({ env: { XDG_CONFIG_HOME: dir } }))).file.models?.mine).toEqual({ harness: "claude" })
+      expect((await run(loadAgents({ env: { XDG_CONFIG_HOME: completed(dir) } }))).file.models?.mine).toEqual({ harness: "claude" })
     })
   })
 
@@ -1188,19 +1197,35 @@ describe("cli-config-compat", () => {
       return { code, stdout, stderr }
     }
     try {
-      expect((await cli(["config", "show", "--json"])).code).toBe(0)
-      expect((await cli(["config", "init"])).code).toBe(0)
-      // A commented file with the schema line first, the template and every role prompt inline.
-      const written = readFileSync(path, "utf8")
-      expect(written.startsWith("#:schema ./config.schema.json\n# ")).toBe(true)
-      expect(written).toContain("\n[roles.lead]\nprompt = '''\nYou are the lead")
-      expect(written).toContain("\n[prompt]\ntemplate = '''\n")
+      // No folder: help works; what needs the config names the fix.
+      expect((await cli(["--help"])).code).toBe(0)
+      for (const args of [["config", "show"], ["prompt", "show", "implementer"]]) {
+        const failed = await cli(args)
+        expect(failed.code).not.toBe(0)
+        expect(failed.stderr).toContain(`no config file at ${path}; run agent-board config init --update`)
+      }
+      // config init writes the whole folder from the template: config.toml, phases/, the schema.
+      const init = await cli(["config", "init"])
+      expect(init.code).toBe(0)
+      expect(readFileSync(path, "utf8")).toBe(templateConfigText)
+      expect(templateConfigText.startsWith("#:schema ./config.schema.json\n# ")).toBe(true)
+      for (const section of ["[prompt]\ntemplate = '''\n", "[pipeline]\norder = ", "[phases.review]\n", "[intents.work]\n", "[prompt.roles]\n"]) {
+        expect(templateConfigText).toContain(section)
+      }
+      for (const [file, text] of Object.entries(templateFiles)) {
+        expect(readFileSync(join(dir, "agent-board", file), "utf8")).toBe(text)
+        expect(init.stdout).toContain(`wrote ${join(dir, "agent-board", file)}`)
+      }
       expect(existsSync(join(dir, "agent-board", "config.schema.json"))).toBe(true)
-      expect(existsSync(join(dir, "agent-board", "prompts"))).toBe(false)
+      expect(statSync(path).mode & 0o777).toBe(0o600)
+      // Again, without --update: refused, naming it.
+      const again = await cli(["config", "init"])
+      expect(again.code).not.toBe(0)
+      expect(again.stderr).toContain("exists; run agent-board config init --update")
       const initArgs = ["init", "--url", "https://example.com/api/board", "--token", token, "--machine", "m1", "--json"]
       expect((await cli(initArgs)).code).toBe(0)
       const customized = readFileSync(path, "utf8")
-        .replace("[roles.lead]\n", "# my lead\n[roles.lead]\nmodel = \"opus\" # bigger\n") + "\n# kept\n[extra]\nretained = true\n"
+        .replace("[roles]\n", "[roles]\n\n# my lead\n[roles.lead]\nmodel = \"opus\" # bigger\n") + "\n# kept\n[extra]\nretained = true\n"
       writeFileSync(path, customized)
       const refused = await cli(initArgs)
       expect(refused.code).not.toBe(0)
@@ -1213,9 +1238,66 @@ describe("cli-config-compat", () => {
       // Everything below the board settings is kept as written.
       expect(text.slice(text.indexOf("\ndefaultHarness"))).toBe(customized.slice(customized.indexOf("\ndefaultHarness")))
       expect((await cli(["prompt", "show", "lead"])).stdout).toContain("You are the lead")
-      expect((await cli(["config", "init"])).stdout).toContain("kept  agent settings")
-      expect((await cli(["config", "show", "--json"])).code).toBe(0)
+      expect((await cli(["config", "init", "--update"])).stdout).toContain("has every key and file; nothing added")
+      expect(readFileSync(path, "utf8")).toBe(text)
+      const shown = await cli(["config", "show", "--json"])
+      expect(shown.code).toBe(0)
+      expect(JSON.parse(shown.stdout)).toMatchObject({ dir: join(dir, "agent-board"), path, missing: [], order: ["plan", "build", "verify", "review", "learn"] })
       expect(statSync(path).mode & 0o777).toBe(0o600)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  test("config init --update adds a missing [phases.review] and phases/review/project.md, never touching what the folder has", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cli-config-update-"))
+    const cfg = join(dir, "agent-board")
+    const path = join(cfg, "config.toml")
+    const cli = async (args: string[]) => {
+      const child = Bun.spawn([process.execPath, "--no-env-file", MAIN, ...args], {
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_CONFIG_HOME: dir }, stdout: "pipe", stderr: "pipe",
+      })
+      const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+      return { code, stdout, stderr }
+    }
+    try {
+      expect((await cli(["config", "init"])).code).toBe(0)
+      // The owner's edits: a value with a comment, a phase prompt; a table and a file gone.
+      const review = templateConfigText.slice(templateConfigText.indexOf("[phases.review]\n"), templateConfigText.indexOf("[phases.learn]\n"))
+      const edited = templateConfigText
+        .replace(review, "")
+        .replace('[phases.build]\ntakes = "one row of the approved PRD\'s Tasks"\noutput = "an open PR that passes the repo\'s checks"\ntime_box = "45m"', '[phases.build]\n# mine\ntakes = "my row"\noutput = "an open PR that passes the repo\'s checks"\ntime_box = "90m"')
+      expect(edited).not.toContain("[phases.review]")
+      expect(edited).toContain('time_box = "90m"')
+      writeFileSync(path, edited)
+      writeFileSync(join(cfg, "phases", "build", "prompt.md"), "MY BUILD\n")
+      rmSync(join(cfg, "phases", "review", "project.md"))
+      // Without them the review phase names what is missing, with the fix.
+      const broken = await cli(["prompt", "show", "review"])
+      expect(broken.code).not.toBe(0)
+      expect(broken.stderr).toContain(`${path} has no [phases.review]; run agent-board config init --update`)
+      expect((await cli(["config", "show"])).stdout).toContain("# missing phases.review: run agent-board config init --update")
+
+      const update = await cli(["config", "init", "--update"])
+      expect(update.code).toBe(0)
+      expect(update.stdout.split("\n").filter((l) => l.startsWith("added ") || l.startsWith("wrote ") && !l.endsWith("config.schema.json"))).toEqual([
+        "added [phases.review]",
+        `wrote ${join(cfg, "phases", "review", "project.md")}`,
+      ])
+      const text = readFileSync(path, "utf8")
+      // Every edit kept, as written; only the table added, as the template writes it, at the end.
+      expect(text.startsWith(edited.trimEnd())).toBe(true)
+      expect(text.slice(edited.trimEnd().length)).toBe(`\n\n${review.trimEnd()}\n`)
+      const saved = Bun.TOML.parse(text) as { phases: Record<string, { takes: string; time_box: string }> }
+      expect(saved.phases.build).toMatchObject({ takes: "my row", time_box: "90m" })
+      expect(saved.phases.review).toEqual((templateConfig.phases as Record<string, never>).review)
+      expect(readFileSync(join(cfg, "phases", "build", "prompt.md"), "utf8")).toBe("MY BUILD\n")
+      expect(readFileSync(join(cfg, "phases", "review", "project.md"), "utf8")).toBe(templateFiles["phases/review/project.md"]!)
+      expect((await cli(["prompt", "show", "review"])).code).toBe(0)
+      expect((await cli(["prompt", "show", "build"])).stdout).toContain("MY BUILD")
+      // Nothing left to add.
+      expect((await cli(["config", "init", "--update"])).stdout).toContain("nothing added")
+      expect(readFileSync(path, "utf8")).toBe(text)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -1242,7 +1324,7 @@ describe("cli-config-compat", () => {
 })
 
 /**
- * The Claude Code PreToolUse hook the claude harness gives every session (config.defaults.toml): it
+ * The Claude Code PreToolUse hook the claude harness gives every session (the template config.toml): it
  * denies AskUserQuestion with "escalate with agent-board ask". The hook is plain sh, run as Claude
  * Code runs it, so it denies with no agent-board on the PATH and with an old one that has no `hook`.
  */
@@ -1251,10 +1333,10 @@ describe("cli-hook", () => {
     JSON.stringify({ session_id: "s", hook_event_name: "PreToolUse", tool_name: tool, tool_input: {} })
 
   describe("the claude harness's hook, as Claude Code runs it", () => {
-    /** The built-in hooks every claude session gets, from config.defaults.toml through the agents file. */
+    /** The template's hooks every claude session gets, from config.toml through the agents file. */
     const builtInHooks = async () => {
       const loaded = await Effect.runPromise(
-        loadAgents({ env: { XDG_CONFIG_HOME: join(tempDir("cli-hook"), "cfg") } }).pipe(Effect.provide(platformLayer)),
+        loadAgents({ env: { XDG_CONFIG_HOME: completed(join(tempDir("cli-hook"), "cfg")) } }).pipe(Effect.provide(platformLayer)),
       )
       const command = Result.getOrThrow(resolveAgent(loaded, "orchestrator")).command
       const settings = JSON.parse(command[command.indexOf("--settings") + 1]!) as {
@@ -1303,7 +1385,7 @@ describe("cli-hook", () => {
   describe("the claude harness's Bash hook: board traffic only through agent-board", () => {
     const bashHook = async () => {
       const loaded = await Effect.runPromise(
-        loadAgents({ env: { XDG_CONFIG_HOME: join(tempDir("cli-hook"), "cfg") } }).pipe(Effect.provide(platformLayer)),
+        loadAgents({ env: { XDG_CONFIG_HOME: completed(join(tempDir("cli-hook"), "cfg")) } }).pipe(Effect.provide(platformLayer)),
       )
       const command = Result.getOrThrow(resolveAgent(loaded, "implementer")).command
       const settings = JSON.parse(command[command.indexOf("--settings") + 1]!) as {
@@ -1397,9 +1479,9 @@ describe("cli-hook", () => {
       await Promise.all(checks)
     }, 30_000)
 
-    test("config.defaults.toml carries packages/cli/hooks/bash-board.awk as it is (bun packages/cli/scripts/bash-hook.ts writes it)", async () => {
+    test("the template config.toml carries packages/cli/hooks/bash-board.awk as it is (bun packages/cli/scripts/bash-hook.ts writes it)", async () => {
       const loaded = await Effect.runPromise(
-        loadAgents({ env: { XDG_CONFIG_HOME: join(tempDir("cli-hook"), "cfg") } }).pipe(Effect.provide(platformLayer)),
+        loadAgents({ env: { XDG_CONFIG_HOME: completed(join(tempDir("cli-hook"), "cfg")) } }).pipe(Effect.provide(platformLayer)),
       )
       const command = Result.getOrThrow(resolveAgent(loaded, "implementer")).command
       expect(command[command.indexOf("--settings") + 1]).toBe(hookSettings(await Bun.file(awkPath).text()))

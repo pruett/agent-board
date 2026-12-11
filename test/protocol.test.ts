@@ -6,6 +6,7 @@ import { Effect, Exit, Option, Layer } from "effect"
 import { Board, BoardError, type Claim, Claims, Entries, NotAllowed, Read, RecordedSession, type Role, Talk, TalkLive, TaskId, type TaskState, Caller, MessageId, Classifier, decodeIntentJson, TakeIn, TakeInLive, type Proposal, mainChannel, allowedVerbs, channelAbove, channelBelow, childrenOf, contributors, isContributor, mayUse, orgContextChannel, parentOf, projectChannel, projectContextChannel, refusal, roles, verbs, workChannel, contextRefusal } from "@agent-board/protocol"
 import { startBoard, type TestBoard } from "./support/protocol-board.ts"
 import { decide, request as jevRequest } from "../packages/cli/src/jev.ts"
+import { templateMeanings } from "./support/config-folder.ts"
 
 /**
  * The protocol against a real VB board: every role shares one token and signs its writes with
@@ -1234,8 +1235,8 @@ describe("protocol-triage", () => {
     })
 
     test("asks about projects only when there are some", () => {
-      expect(Object.keys(jevRequest("x", []).questions)).toEqual(["intent"])
-      expect(Object.keys(jevRequest("x", [P]).questions)).toEqual(["intent", "aboutProject", "project"])
+      expect(Object.keys(jevRequest("x", [], templateMeanings).questions)).toEqual(["intent"])
+      expect(Object.keys(jevRequest("x", [P], templateMeanings).questions)).toEqual(["intent", "aboutProject", "project"])
     })
   })
 })

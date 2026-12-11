@@ -24,7 +24,7 @@ import {
   Thread,
   ThreadMessage,
 } from "@agent-board/protocol"
-import defaults from "../../../packages/cli/config.defaults.toml" with { type: "toml" }
+import { templateConfig as defaults } from "../config-folder.ts"
 import {
   type AgentsConfig,
   AgentsFile,
@@ -365,7 +365,7 @@ export const captureLogs = () => {
   return { lines, layer: Logger.layer([logger]) }
 }
 
-/** The built-in agents config without its model names, with stand-in role prompts for the implementer and the reviewer. */
+/** The template agents config without its model names, with stand-in role prompts for the implementer and the reviewer. */
 export const defaultAgents: AgentsConfig = {
   file: Schema.decodeUnknownSync(AgentsFile)(mergeLayers(defaults, {
     models: null,
