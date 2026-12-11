@@ -233,9 +233,11 @@ describe("agent-board token (CLI bodies, memory store, fake op)", () => {
       Effect.sync(() => {
         calls.push({ argv, ...(stdin === undefined ? {} : { stdin }) })
         if (argv[1] === "get") {
+          // After an edit, get shows the edited item, as op does.
+          const edited = calls.findLast((c) => c.argv[1] === "edit")?.stdin
           return existing === undefined
             ? { exitCode: 1, stdout: "", stderr: `[ERROR] "Bots" isn't an item in the "Agent Board" vault` }
-            : { exitCode: 0, stdout: JSON.stringify(existing), stderr: "" }
+            : { exitCode: 0, stdout: edited ?? JSON.stringify(existing), stderr: "" }
         }
         if (fail === "create" && argv[1] === "create") return { exitCode: 1, stdout: "", stderr: "[ERROR] vault is read-only" }
         return { exitCode: 0, stdout: "{}", stderr: "" }
@@ -319,6 +321,28 @@ describe("agent-board token (CLI bodies, memory store, fake op)", () => {
     first = fields.find((f: any) => f.label === "devin-1").value
     expect(first).toMatch(/^abt_/)
     expect(await Effect.runPromise(hashBotToken(first))).toBe(after)
+  })
+
+  test("an op item edit that exits 0 without the field is a failed write, and rotate keeps the old token", async () => {
+    const existing = { id: "abc123", title: "Bots", fields: [{ id: "f1", label: "devin-1", type: "CONCEALED", value: "old" }] }
+    const calls: Array<ReadonlyArray<string>> = []
+    const run: OpRun = (argv) =>
+      Effect.sync(() => {
+        calls.push(argv)
+        return argv[1] === "get" ? { exitCode: 0, stdout: JSON.stringify(existing), stderr: "" } : { exitCode: 0, stdout: "{}", stderr: "" }
+      })
+    const { exit } = await cli(Effect.gen(function*() {
+      yield* tokenNew(newOpts, {}, owner)
+      const [t] = yield* list
+      const before = (yield* (yield* BotTokenStore).list)[0]!.hash
+      const tried = yield* Effect.exit(tokenRotate({ id: t!.id, op: Option.some("op://Agent Board/Bots/devin-1"), json: false }, { run }, owner))
+      return { tried, before, after: (yield* (yield* BotTokenStore).list)[0]!.hash }
+    }))
+    const { tried, before, after } = (exit as Exit.Success<{ tried: Exit.Exit<unknown, unknown>; before: string; after: string }, never>).value
+    expect(Exit.isFailure(tried)).toBe(true)
+    expect(JSON.stringify(tried)).toContain("does not hold the new value")
+    expect(calls.map((c) => c[1])).toEqual(["get", "edit", "get"])
+    expect(after).toBe(before)
   })
 
   test("a failed 1Password write stores nothing (new) and leaves the old token working (rotate)", async () => {

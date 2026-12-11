@@ -64,6 +64,16 @@ export const writeOpSecret = (
       else fields[at] = { ...fields[at], value: Redacted.value(value) }
       const edited = yield* run(["item", "edit", existing.id ?? item, "--vault", vault, ...account], JSON.stringify({ ...existing, fields }))
       if (edited.exitCode !== 0) return yield* Effect.fail(`could not write ${ref}: op item edit failed: ${said(edited.stderr)}`)
+      // op item edit has exited 0 with the field missing after (seen 2026-12-11), so read it back.
+      const after = yield* run(["item", "get", existing.id ?? item, "--vault", vault, "--format", "json", ...account])
+      let landed = false
+      try {
+        const fieldsAfter: Array<Field> = JSON.parse(after.stdout).fields ?? []
+        landed = fieldsAfter.some((f) => (f.label === field || f.id === field) && f.value === Redacted.value(value))
+      } catch {
+        landed = false
+      }
+      if (!landed) return yield* Effect.fail(`could not write ${ref}: op item edit succeeded but the field does not hold the new value; try again`)
       return
     }
     if (!/isn't an item|no item|not found|could not find/i.test(got.stderr)) {
