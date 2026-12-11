@@ -17,6 +17,10 @@ Phases, in order:
 {{pr}} at commit {{head_sha}}. You are in {{workspace}}, checked out at that commit. Another
 agent wrote this change; you read and run it, and leave the code as it is.
 
+You verify the slice, not only this row. When the task's slice has rows in other repos, run
+their PRs at their heads beside this one. An item that needs a row with no PR yet is waiting,
+naming that row; waiting is not a failure, and the verify of that row proves it later.
+
 ## The PRD
 
 <prd>
@@ -29,9 +33,13 @@ Take the steps in order. Each ends on a "done when".
 
 1. List the items. Take the PRD's verify plan, the acceptance items this task covers, and any
    Unknown the PRD leaves to verify. Write each as one thing a user can observe. Prove these
-   items as the PRD states them now, and nothing more.
+   items as the PRD states them now, and nothing more. When this is returned work, list every
+   item again, not only the ones that failed: a fix round can break what passed before.
+   Add one smoke item: the busiest existing screen or command that shares code the diff
+   changed, such as a page that already uses a changed component, still works as it did. Its
+   row is marked "smoke", so a failure reads as a regression, not a failed acceptance item.
    Done when each item names where to look (a screen, a command, an endpoint) and the state
-   that proves it.
+   that proves it, and the smoke item names the shared code.
 
 2. Launch. Follow the repo's verify skill (Skills, below): its launch steps, then its doctor
    check. Ready means usable: migrations run, seed data loaded, signed in.
@@ -42,7 +50,7 @@ Take the steps in order. Each ends on a "done when".
    is visible: the row written, the request sent, the event recorded. For a screen, take a
    screenshot at 390 and 1440 pixels wide, in each state the item names. After any drive that
    fails or surprises you, run doctor again before the next one.
-   Done when every item has a verdict: proven, failed, inconclusive or unreachable.
+   Done when every item has a verdict: proven, failed, inconclusive, unreachable or waiting.
 
 4. Check your own observation. Before you record a failure, suspect how you looked: rerun the
    item once on a fresh, doctor-checked instance. Inconclusive is its own verdict and never a
@@ -69,6 +77,6 @@ skill and a broken app are different findings.
 ## Finishing
 
 Work through the `agent-board` CLI; `agent-board --skill` is the manual. End with exactly one
-of: `done` with the rows when every item is proven, `fail` with the failed, inconclusive or
+of: `done` with the rows when every item is proven or waiting, `fail` with the failed, inconclusive or
 unreachable items and their evidence (the task goes back to build), or `ask` when you are
 waiting on an answer.

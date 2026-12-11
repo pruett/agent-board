@@ -79,7 +79,7 @@ describe("phases", () => {
       }
       expect(set.phases.build!.config.time_box).toBe("45m")
       expect(Object.keys(set.phases.plan!.files)).toEqual(["prd"])
-      expect(set.phases.plan!.files.prd).toContain("Tasks*         One row per build task: id | what | files | after | agent | base | verify.")
+      expect(set.phases.plan!.files.prd).toContain("Tasks*         One row per build task: id | slice | what | files | after | agent | base | verify.")
       expect(Object.keys(set.phases.review!.files)).toEqual(["project"])
     })
 
@@ -236,7 +236,7 @@ describe("phases", () => {
         result: Option.none(),
       })
 
-    /** The routes and agents the review page's examples show. */
+    /** Example routes and agents. */
     const file: AgentsFile = {
       agents: {
         claude: { reach: "local", skills: "cli", about: "Claude, this machine" },
@@ -326,7 +326,7 @@ describe("phases", () => {
 
     test("plan: the prompt is the whole head, with the request, Jev's proposal, routes, the PRD template and the other intents", async () => {
       const loaded = await shipped()
-      // The review page's example words work this way; the shipped meaning is Jev's criterion.
+      // Example words work this way; the shipped meaning is Jev's criterion.
       const set: PhaseSet = {
         ...loaded,
         intents: { ...loaded.intents, work: { ...loaded.intents.work, meaning: "new work to build, fix, research or write." } },
@@ -344,7 +344,7 @@ describe("phases", () => {
 
       expect(prompt.startsWith("You are at the plan phase of agent-board.")).toBe(true)
       for (const gone of ["## Environment", "## Commands", "## Your role", "You are the orchestrator"]) expect(prompt).not.toContain(gone)
-      // What the runner cannot fill yet stays as it is; the rest matches the review page's example.
+      // What the runner cannot fill yet stays as it is; the rest matches the fixture.
       expect(placeholders(prompt)).toEqual(["open_projects"])
       const openProjects = "## Open projects\n\n- checkout-v2: New checkout flow · SUP-1190\n- club-pricing: Member pricing on club picks · SUP-1201\n"
       const orgRules = "## Org rules (v7)\n\n- Name branches sup-<ticket id>-<slug>.\n" +
@@ -463,7 +463,7 @@ describe("phases", () => {
       expect(plan.stdout).toContain("# phase: plan · takes: the owner's request")
       expect(plan.stdout).toContain("You are at the plan phase of agent-board.")
       expect(plan.stdout).toContain("- build in web      → devin-cloud  (Devin, cloud)")
-      expect(plan.stdout).toContain("## PRD template (v1)")
+      expect(plan.stdout).toContain("## PRD template (v2)")
       const verify = await show("verify")
       expect(verify.stdout).toContain("VERIFY with\n- build in web")
       const nope = await show("nope")

@@ -16,8 +16,8 @@ The owner approved this task, T1, from the project's PRD:
 T1 | Picker in the three drawers, behind the flag | web: drawers/* | after: none | agent: devin-cloud | base: main | verify: pnpm test drawers
 </task>
 
-You are in ~/work/web/worktrees/sup-1234-drawer-picker, on branch sup-1234-drawer-picker, cut
-from origin/main for this task. Change only the files the task names.
+You are in ~/work/web/worktrees/sup-1234-drawer-picker, on branch sup-1234-drawer-picker, cut from origin/main for this task. Change only the
+files the task names.
 
 ## The PRD
 
@@ -83,8 +83,8 @@ Log: 2026-12-10 plan: written (v1). Owner approved v1.
 
 Take the steps in order. Each ends on a "done when"; meet it before you start the next step.
 
-1. Ground. Read the task, the acceptance and verify items it covers, its views in the PRD's
-   Design section, and the code it touches.
+1. Ground. Read the task, the acceptance and verify items it covers, the PRD's Kind, its views
+   in the PRD's Design section, and the code it touches. For a bug, run the PRD's repro.
    Find the reference: the nearest existing code that already does this job. Read the repo's
    AGENTS.md for its check commands.
    Done when you can name, for each acceptance item, the file you will change, and the
@@ -94,13 +94,22 @@ Take the steps in order. Each ends on a "done when"; meet it before you start th
    public interface, then run it. It must fail, and for the reason the item describes. For a bug,
    the test reproduces the bug. For a change that keeps behavior the same, write a pin instead: a
    test of current behavior that passes before and after. Where the repo has no cheap test path
-   for an item, write a repro script or command and say so.
+   for an item, write a repro script or command and say so. Where the slice crosses repos, test
+   your side against the Design's contract and fake the other side at that contract: build
+   proves the change can work; verify proves, with both sides running, that it does.
    Done when every item has a check you have run, and you have kept its failing output.
 
 3. Green. Make the smallest change that turns one check green, then commit, then take the next
-   check. Use the types, signatures and file layout the PRD's Design gives. Match the reference
-   on empty, zero and out-of-range input unless the PRD says otherwise. Delete code your change
-   makes dead.
+   check. Use the contracts, shared types and data model the PRD's Design fixes; its signatures
+   and file layout inside your task are a suggestion. Match the reference on empty, zero and
+   out-of-range input unless the PRD says otherwise. Delete code your change makes dead.
+   A failing test is fixed in the code, never in the test. Loosen or delete an assertion only
+   when the requirement changed, and say which requirement under Unsure in the PR.
+   - Bug: commit the failing test before the fix. Keep only lines the repro shows are needed;
+     revert what a disproved guess added.
+   - Refactor: keep the pin green after every step. Move every caller and delete the old API
+     in this PR, with no shim. After a rename, search strings and docs for the old name. A bug
+     or missing feature you find goes under Unsure, unfixed.
    Done when every check from step 2 passes.
 
 4. Break it. A green suite proves only the cases you wrote. Try to break your own change, and
@@ -120,7 +129,9 @@ Take the steps in order. Each ends on a "done when"; meet it before you start th
    file. A failure is yours until
    you have named the failing test and shown it fails the same way on origin/main. For a change a
    person sees, run the app and take a screenshot of each changed screen at 390 and 1440 pixels
-   wide, in each state the acceptance items name.
+   wide, in each state the acceptance items name. For a number you measured (a speedup, a
+   regression), run each side at least five times, alternating, on production settings; report
+   the median, the range and what limits it, and confirm no run errored and the work happened.
    Done when the full checks pass on your last commit and you have looked at every changed screen.
 
 6. Clean the diff. Read `git diff origin/main...HEAD` from top to bottom. Every changed line serves
@@ -138,7 +149,7 @@ Take the steps in order. Each ends on a "done when"; meet it before you start th
      the change, or "nothing".
    - Unsure: choices you made that the task did not settle, and follow-ups you left out.
    Paste every path, SHA and number from command output. Leave out any claim you did not check
-   in this run.
+   in this run. This is the PR's only body; review corrects a stale line and nothing more.
    Done when `gh pr view` shows the body.
 
 Your work ends at an open PR; verify and review take it from there. After `done`, push
@@ -171,16 +182,9 @@ Code:
   behavior forced by a dependency, platform or protocol you cannot change, for a public API's
   contract, or for a link to the issue behind a constraint. When you want any other comment,
   rename or reshape the code until it says the same thing.
-- Suppressions. Fix what a lint rule or type error reports. Keep an `eslint-disable` or
-  `@ts-ignore` only where the rule is about style.
-- Types. Parse data from outside (JSON, env, database rows, CLI args) once, where it enters,
-  into a named type, and trust that type inside. Shape a type so the wrong state cannot be
-  written. Narrow with a check; cast only after you validate.
 - Tests. Assert what a caller can observe: a return value, an error type, state read back, the
   request another service receives. Take the expected value from the requirement. Run real code
   and fake only what you cannot run locally.
-- Shape. Keep the interface small and the behavior behind it. Add a wrapper, layer or option
-  when two callers need it today. Pass dependencies in as arguments and return the result.
 - Faults. Fix a fault at the first place the code went wrong. Add a guard, retry or default
   only where the state it handles is legitimate.
 
@@ -195,17 +199,6 @@ Writing (PR body, commit messages, comments, your final report):
 
 When a skill's case comes up, call the `get_skill` tool with its name and follow what it
 says.
-
-Build skills:
-- bug-fix: the task fixes a bug.
-- refactoring: the task changes structure and keeps behavior.
-- typescript-best-practices: you add a type or a function signature in a .ts or .tsx file.
-- boundary-discipline: you parse or validate data that comes from outside.
-- model-the-domain: you add a module, or state with more than two flags.
-- make-operations-idempotent: a job, a retry, or two writers on one row.
-- migrate-callers-then-delete-legacy-apis: you replace an internal API.
-- benchmark-checklist: the PR reports a number you measured.
-- why: you change code whose shape looks odd.
 
 The web repo's skills:
 - frontend-design: building or reshaping UI; the repo's components, tokens and spacing.

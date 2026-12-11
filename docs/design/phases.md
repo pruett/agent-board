@@ -1,7 +1,7 @@
 # Agent-board phases: the agreed design
 
-Source of truth for the phase build-out. Decided with the owner on 2026-12-10 (review page:
-https://claude.ai/artifact/6JTmLg5Y9Vk35QrvNbsu4Y). Where today's code differs, this document wins.
+How the phases are built. The code and `packages/cli/template/` are the source of truth;
+where this document differs from them, the code wins.
 
 ## Phases
 
@@ -11,7 +11,7 @@ Five phases, in this default order (`[pipeline] order` in config.toml):
 
 - Names carry no numbers. The order is a default; an agent may enter at any phase.
 - Review is per PR, then the project (the owner's decision: "per PR + project close"): each row's
-  review gets its PR merge-ready, and one review of the whole project merges every PR on the
+  review gives one verdict on its PR, and one review of the whole project merges every PR on the
   owner's yes. There is no separate merge phase.
 - Everything lives in one folder, `~/.config/agent-board/` (decided 2026-12-11; on the owner's
   machine a link to `~/.dotfiles/home/.config/agent-board/`). agent-board reads only this folder at
@@ -73,8 +73,12 @@ Five phases, in this default order (`[pipeline] order` in config.toml):
   write names the version it read; a stale write is refused (re-read and retry).
 - A PRD write posts a notice to every running task in the project: "PRD v3 → v4: <reason>".
 - PRD template (`phases/plan/prd.md`, sections marked * are required to move on): Source*,
-  Goal*, Acceptance, Scope, Verify plan, Decisions*, Design, Research notes, Unknowns, Tasks*, Log.
-  Tasks is one row per build task: `id | what | files | after | agent | base | verify`.
+  Goal*, Kind*, Acceptance, Scope, Verify plan, Decisions*, Design, Research notes, Unknowns,
+  Tasks*, Log. Tasks is one row per build task:
+  `id | slice | what | files | after | agent | base | verify`. `parseTasks` reads columns by name;
+  `slice` is not read yet (request #17270, verify once per slice).
+- Verify means "it does work": the real app, with every row of a slice running. "It can work"
+  (tests against the Design's contract, one repo at a time) is build's job.
 - One org rules doc (org context, key `rules`), same mechanics: `rules update`. Org-wide notes
   and standing rules move there. Sent with every phase prompt.
 
@@ -88,8 +92,9 @@ Five phases, in this default order (`[pipeline] order` in config.toml):
   itself; there is no per-task skills column.
 - The owner's request is quoted inside `<owner_request>` tags; a PRD inside `<prd>`, a task
   inside `<task>`.
-- Every phase's prompt is the review page's latest draft, ported 2026-12-11: review's `prompt.md`
-  holds the per-PR merge-ready steps, its `project.md` the project's ask, merge and close.
+- The prompts in `packages/cli/template/phases/` are the source of truth (last revised
+  2026-12-11 from the phase skills audit): review's `prompt.md` holds the per-PR verdict, its
+  `project.md` the project's ask, merge and close.
 - Placeholders a phase task fills from the board (runner `buildPhasePrompt`): `{{base}}` (`ab.base`),
   `{{pr}}` and `{{head_sha}}` (`ab.pr`, `ab.head`), `{{returned}}` (a section with the findings
   verify or review sent back), `{{proof}}` (verify's result, for review), `{{prs}}` and `{{misses}}`
@@ -217,9 +222,9 @@ notes) and `{{open_projects}}`: protocol `phaseDocs(project)` reads them from th
 
 As built (packages/protocol Closing.ts, TalkLive.ts, TakeInLive.ts, ReadLive.ts `report`).
 
-- Each row's review reviews its PR and, on approve, gets it merge-ready: conflicts, triage of every
-  PR thread, red checks, the final PR body, and verify's proof and its own approval at the current
-  head. It never merges. A change to the code goes back to build with `fail`.
+- Each row's review reviews its PR, triages its threads and red checks, and gives one verdict. It
+  never merges, never merges the base and never rewrites the PR body (build writes it once). A
+  conflict, a red check or a change to the code goes back to build with `fail`.
 - When a row's review is `done` and every row's latest phase task is a completed review, the board
   starts one review of the whole project: a review task with no `ab.row` in `p/<project>/work`,
   routed per `ab.close` (`[routes] review` at approval), its `ab.next` the phases after it (learn).
@@ -260,5 +265,6 @@ As built (packages/protocol Closing.ts, TalkLive.ts, TakeInLive.ts, ReadLive.ts 
 - Push and pull share one core: both end with a per-task token. Push: a cloud host starts the
   vendor session and renews the claim. Pull: a bot's identity token claims through the gateway.
 - Skills are served by the board: MCP tool `get_skill`, CLI `agent-board skill show`, or inlined,
-  per the agent's `skills` setting.
+  per the agent's `skills` setting. Phase skills are written into the phase prompts instead, so a
+  phase needs no skill files; `{{skills}}` lists the task repo's own (such as `verify-<app>`).
 - The owner can file requests over MCP (narrow the gateway's block on `main` for the owner).
