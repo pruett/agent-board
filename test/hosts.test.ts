@@ -972,6 +972,102 @@ describe("host-rex", () => {
       })
     })
 
+    // #17079 finding 2: a cold up started board and gateway before the runner's op socket existed.
+    describe("a cold start: the runner first, then the servers (task 17157)", () => {
+      const cold = () => fakeRex([{ id: "session:hq", label: hqLabel, blocks: [{ ...orchestrator }] }])
+      const labelsStarted = (fake: ReturnType<typeof fakeRex>) =>
+        fake.sessions[0]!.blocks.filter((b) => b.id !== "block:o").map((b) => b.label)
+      const run = (fake: ReturnType<typeof fakeRex>, seen: Array<ReadonlyArray<string>>) =>
+        Effect.runPromise(Effect.gen(function*() {
+          const h = yield* hq
+          // up's order: the runner first, with its wait; then board, postgres, gateway.
+          const wanted = [runnerName, boardName, postgresName, gatewayName].map((name) => ({
+            name,
+            cwd: "/home",
+            argv: ["run", name],
+            ...(name === runnerName ? { started: Effect.sync(() => void seen.push(labelsStarted(fake))) } : {}),
+          }))
+          return yield* h.logs("block:o", wanted)
+        }).pipe(Effect.provide(fake.layer)))
+
+      test("nothing running: only the runner is started when its wait runs; the tab's order is unchanged", async () => {
+        const fake = cold()
+        const seen: Array<ReadonlyArray<string>> = []
+        const out = await run(fake, seen)
+        // The wait ran once, after the runner's pane and before any server's.
+        expect(seen).toEqual([[runnerName]])
+        expect(tabOf(fake, "logs")).toEqual([boardName, gatewayName, postgresName, runnerName])
+        expect(out.map((p) => p.name)).toEqual([boardName, gatewayName, postgresName, runnerName])
+        expect(out.every((p) => p.started)).toBe(true)
+        expect(fake.calls.filter((c) => c[1] === "window" && c[2] === "new")).toHaveLength(1)
+      })
+
+      test("the runner already running: no wait, the servers are started", async () => {
+        const fake = fakeRex([{ id: "session:hq", label: hqLabel, blocks: [
+          { ...orchestrator },
+          { id: "block:r", label: runnerName, window: "logs", exit: null },
+        ] }])
+        const seen: Array<ReadonlyArray<string>> = []
+        await run(fake, seen)
+        expect(seen).toEqual([])
+        expect(tabOf(fake, "logs")).toEqual([boardName, gatewayName, postgresName, runnerName])
+      })
+
+      test("only the runner missing: it is started, and up does not wait for it", async () => {
+        const fake = fakeRex([{ id: "session:hq", label: hqLabel, blocks: [
+          { ...orchestrator },
+          { id: "block:b", label: boardName, window: "logs", exit: null },
+          { id: "block:g", label: gatewayName, window: "logs", exit: null },
+          { id: "block:p", label: postgresName, window: "logs", exit: null },
+        ] }])
+        const seen: Array<ReadonlyArray<string>> = []
+        const out = await run(fake, seen)
+        expect(seen).toEqual([])
+        expect(out.filter((p) => p.started).map((p) => p.name)).toEqual([runnerName])
+        expect(tabOf(fake, "logs")).toEqual([boardName, gatewayName, postgresName, runnerName])
+      })
+
+      test("up's wait: over once the runner's socket answers, bounded when it never does, none without op:// values", async () => {
+        const { afterRunnerStarted } = await import("../packages/cli/src/commands/up.ts")
+        const { serveOpShare, opSocketPath, runnerAnswers } = await import("../packages/cli/src/opShare.ts")
+        const { Result } = await import("effect")
+        const { mkdtempSync, writeFileSync } = await import("node:fs")
+        const home = mkdtempSync("/tmp/ab-upwait-")
+        const env = { XDG_STATE_HOME: `${home}/state` }
+        const withRefs = `${home}/config.toml`
+        writeFileSync(withRefs, 'token = "op://v/i/token"\n[gateway]\nboardToken = "op://v/i/gateway"\n')
+        const plain = `${home}/plain.toml`
+        writeFileSync(plain, 'token = "$AGENT_BOARD_TOKEN"\n')
+        const timed = async (effect: Effect.Effect<void>) => {
+          const t = Date.now()
+          await Effect.runPromise(effect)
+          return Date.now() - t
+        }
+        // No op:// value in the file: nothing to wait for, though no runner answers.
+        expect(await timed(afterRunnerStarted({ configPath: plain, env, waitMs: 5000 }))).toBeLessThan(1000)
+        // A runner that never shares: the wait ends at its bound.
+        const never = await timed(afterRunnerStarted({ configPath: withRefs, env, waitMs: 400 }))
+        expect(never).toBeGreaterThanOrEqual(400)
+        expect(never).toBeLessThan(3000)
+        // A runner that shares after its unlock: the wait ends then, long before its bound.
+        expect(await runnerAnswers(env)).toBe(false)
+        let share: { stop: () => void } | undefined
+        const later = setTimeout(() => {
+          share = serveOpShare({ path: opSocketPath(env)!, allowed: () => new Set(), read: async () => Result.fail("no") })
+        }, 300)
+        try {
+          const took = await timed(afterRunnerStarted({ configPath: withRefs, env, waitMs: 20_000 }))
+          expect(took).toBeGreaterThanOrEqual(250)
+          expect(took).toBeLessThan(5000)
+          expect(await runnerAnswers(env)).toBe(true)
+        } finally {
+          clearTimeout(later)
+          share?.stop()
+        }
+        expect(await runnerAnswers(env)).toBe(false)
+      })
+    })
+
     describe("with the gateway (#16776)", () => {
       const withGateway = [...panes, { name: gatewayName, cwd: "/home", argv: ["agent-board", "gateway", "serve"] }]
       const logsWith = (fake: ReturnType<typeof fakeRex>) =>

@@ -10,7 +10,10 @@
  * bottom, `board serve` (`ab-board`), `gateway serve` (`ab-gateway`) when config.toml also has a
  * `[gateway]` table, and the brew Postgres log tailed (`ab-postgres`) when
  * config.toml has a `[board]` table, after `up` has the board's Postgres running (brew services
- * start postgresql@18) with its database (createdb), and the runner (`ab-runner`). `up` adds only
+ * start postgresql@18) with its database (createdb), and the runner (`ab-runner`). The runner is
+ * started first: when config.toml holds `op://` values, `up` waits (up to 90 s) for it to share them
+ * before it starts the board and the gateway, so a cold start asks for one 1Password unlock (the
+ * runner's) and the servers, which have nobody to unlock for them, never run `op`. `up` adds only
  * the missing panes, in their slots, and never opens a second logs tab. A pane counts as running when its
  * program does: an exited one is started again, and so is a board or gateway whose process runs
  * without listening on its port. The runner opens each
@@ -31,7 +34,8 @@ import { Refused, refused } from "../errors.ts"
 import { agentTexts, loadMachineAgents, rolePrompt, sessionAgent, sessionSecretEnv } from "../agentsConfig.ts"
 import { brewLogPath, describeCheck, ensurePostgres } from "../postgres.ts"
 import { writeHqRecord } from "../hqWatch.ts"
-import { type BoardConfig, defaultGatewayHostname, defaultGatewayPort, detectHost, readBoardConfig, readRawConfig, readSettings, type Settings } from "../settings.ts"
+import { configOpRefs, waitForRunner } from "../opShare.ts"
+import { type BoardConfig, defaultGatewayHostname, defaultGatewayPort, detectHost, readBoardConfig, readRawConfig, readSettings, type Settings, settingsPath } from "../settings.ts"
 import { sessionBinDir } from "../sessionBin.ts"
 import { asCaller } from "../who.ts"
 
@@ -188,6 +192,31 @@ export const gatewayAddress = (table: unknown): { readonly hostname: string; rea
   return { hostname: typeof t.hostname === "string" && t.hostname !== "" ? t.hostname : defaultGatewayHostname, port: typeof t.port === "number" ? t.port : defaultGatewayPort }
 }
 
+/** How long `up` waits for a runner it started to share 1Password values: its one `op` unlock (60 s at most) and its start. */
+const runnerShareWaitMs = 90_000
+
+/**
+ * What `up` does after it starts the runner, before the board and the gateway: wait until the runner
+ * shares the config file's `op://` values (opShare.ts). Those servers ask the runner first, but a
+ * runner that is not listening yet is no runner to them: they would run `op` themselves, in a pane
+ * with nobody to unlock 1Password, and exit after its 60 s. Nothing to wait for when the file holds
+ * no `op://` value. A runner that does not share in time is said, and the servers start anyway.
+ */
+export const afterRunnerStarted = (options: {
+  readonly configPath: string
+  readonly env: Readonly<Record<string, string | undefined>>
+  readonly waitMs?: number
+}): Effect.Effect<void> =>
+  Effect.gen(function*() {
+    if (configOpRefs(options.configPath).size === 0) return
+    const waitMs = options.waitMs ?? runnerShareWaitMs
+    yield* Console.log("runner: started; waiting for it to share config.toml's 1Password values before the board and the gateway start (unlock 1Password if it asks)")
+    const shared = yield* Effect.promise(() => waitForRunner(options.env, waitMs))
+    if (!shared) {
+      yield* Console.log(`runner: not sharing 1Password values after ${Math.round(waitMs / 1000)} s; the board and the gateway will run op themselves and may stop. Once the runner is up, run agent-board up again`)
+    }
+  })
+
 /** HQ in Rex: the orchestrator on the left, the HQ map on the right, the service panes in one logs tab. */
 const upRex = Effect.fn(function*(settings: Settings) {
   if (!Bun.which("rex")) return yield* new Refused({ message: "rex is not on the PATH; agent-board up --host rex needs Rex" })
@@ -227,8 +256,14 @@ const upRex = Effect.fn(function*(settings: Settings) {
   // The logs tab: board serve on top, gateway serve under it (with a [gateway] table), then the
   // Postgres log, the runner at the bottom. With a
   // [board] table, this machine serves the board: its Postgres first; one that will not come up
-  // stops serve.
-  const wanted: Array<Rex.LogsPane> = [{ name: Rex.runnerName, cwd: homedir(), argv: [...self(), "runner", "--host", "rex"] }]
+  // stops serve. Panes are started in this list's order, so the runner is first: the servers after
+  // it take their op:// values from it (afterRunnerStarted).
+  const wanted: Array<Rex.LogsPane> = [{
+    name: Rex.runnerName,
+    cwd: homedir(),
+    argv: [...self(), "runner", "--host", "rex"],
+    started: afterRunnerStarted({ configPath: yield* settingsPath(), env: process.env }),
+  }]
   let postgresFailed: string | undefined
   let postgresReady = true
   const board = yield* readBoardConfig()

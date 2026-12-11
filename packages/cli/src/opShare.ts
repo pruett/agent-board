@@ -198,6 +198,46 @@ export const askRunner = (ref: string, env: Env, timeoutMs: number = askTimeoutM
   })
 }
 
+/** Whether a runner answers on this environment's socket now (a socket file a dead runner left does not). */
+export const runnerAnswers = (env: Env): Promise<boolean> => {
+  const path = opSocketPath(env)
+  if (path === undefined) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), 1000)
+    const done = (ok: boolean) => {
+      clearTimeout(timer)
+      resolve(ok)
+    }
+    Bun.connect({
+      unix: path,
+      socket: {
+        open(socket) {
+          socket.end()
+          done(true)
+        },
+        data() {},
+        error: () => done(false),
+        connectError: () => done(false),
+      },
+    }).catch(() => done(false))
+  })
+}
+
+/**
+ * Wait, up to `waitMs`, for a runner that is starting to answer on its socket: it listens only after
+ * it has read the config file's `op://` values (the one unlock). What `up` does after it starts the
+ * runner and before the servers, which have nobody to unlock 1Password for them. False: no runner
+ * answered in time.
+ */
+export const waitForRunner = async (env: Env, waitMs: number, everyMs = 250): Promise<boolean> => {
+  const until = Date.now() + waitMs
+  for (;;) {
+    if (await runnerAnswers(env)) return true
+    if (Date.now() >= until) return false
+    await Bun.sleep(everyMs)
+  }
+}
+
 /**
  * Before reading `ref`: take the runner's value for it, when this process has none yet and is not a
  * session, so the read that follows needs no `op`.

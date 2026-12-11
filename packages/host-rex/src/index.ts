@@ -290,6 +290,12 @@ export interface LogsPane {
    * restarted. Without it, a running process is enough.
    */
   readonly serving?: Effect.Effect<boolean>
+  /**
+   * Run once this pane has been started, before any pane after it in `wanted` is started (the
+   * runner: until it shares 1Password values, so the servers after it need no unlock). Not run for a
+   * pane that was already running, nor when no pane after it needs starting.
+   */
+  readonly started?: Effect.Effect<void>
 }
 
 /** What `up` needs beyond the host: find HQ's panes, open the map beside the orchestrator and the logs tab's panes. */
@@ -337,12 +343,13 @@ export const hq = Effect.gen(function*() {
 
   /**
    * HQ's one logs tab: `wanted` (any of ab-board, ab-gateway, ab-postgres, ab-runner) stacked top to bottom in
-   * that order. The tab is the window titled "logs" (the one holding our panes, when several are),
+   * that order, whatever order `wanted` lists them in. Missing panes are started in `wanted`'s order,
+   * each one's `started` run before the next is started. The tab is the window titled "logs" (the one holding our panes, when several are),
    * else the window holding any of them; only when there is neither is a new tab opened. A pane
    * live anywhere in HQ is left where it is; a missing one is split above the next pane of its tab
    * below its slot, else below the one above it. A pane whose process has exited, or runs but fails
-   * its `serving` check, is closed and started again in its slot. Returns each wanted pane's block,
-   * whether it was started, and `restarted` when a running program that was not serving was replaced.
+   * its `serving` check, is closed and started again in its slot. Returns each wanted pane's block
+   * (top to bottom), whether it was started, and `restarted` when a running program that was not serving was replaced.
    */
   const logs = (anchor: string, wanted: ReadonlyArray<LogsPane>) =>
     Effect.gen(function*() {
@@ -379,7 +386,7 @@ export const hq = Effect.gen(function*() {
       let other = blocksOf(view).find((b) => b.windowId === windowId && !closed.has(b.blockId))?.blockId
 
       const out: Array<{ readonly name: string; readonly blockId: string; readonly started: boolean; readonly restarted?: true }> = []
-      for (const pane of [...wanted].sort((a, b) => slot(a.name) - slot(b.name))) {
+      for (const [i, pane] of wanted.entries()) {
         const found = live.get(pane.name)
         if (found !== undefined) {
           out.push({ name: pane.name, blockId: found.blockId, started: false })
@@ -399,8 +406,9 @@ export const hq = Effect.gen(function*() {
         column.push({ name: pane.name, blockId })
         column.sort((a, b) => slot(a.name) - slot(b.name))
         out.push({ name: pane.name, blockId, started: true, ...(notServing.has(pane.name) ? { restarted: true as const } : {}) })
+        if (pane.started !== undefined && wanted.slice(i + 1).some((w) => !live.has(w.name))) yield* pane.started
       }
-      return out
+      return out.sort((a, b) => slot(a.name) - slot(b.name))
     })
 
   /** Put HQ first in Rex's session list and ask the app to show it (needs Remote Control; best effort). */
