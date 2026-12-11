@@ -151,7 +151,7 @@ describe("gateway MCP: the tools are the verb table", () => {
     expect(tools.map((t) => t.name)).toEqual(table)
     expect(http).toEqual(table)
     expect(Object.keys(McpTools.tools)).toEqual(table)
-    expect(table).toEqual(["inbox", "thread", "tree", "claim", "renew", "done", "fail", "ask", "wait", "assign", "answer", "cancel", "remember", "context"])
+    expect(table).toEqual(["inbox", "thread", "tree", "claim", "renew", "done", "fail", "ask", "wait", "assign", "answer", "cancel", "remember", "context", "prd_show", "prd_update", "prd_append", "rules_show", "rules_update"])
 
     for (const v of verbList) {
       const listed = tools.find((t) => t.name === v.name)!

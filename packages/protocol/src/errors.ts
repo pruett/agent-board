@@ -35,5 +35,16 @@ export class BoardError extends Schema.TaggedError<BoardError>()("BoardError", {
   cause: Schema.optionalKey(Schema.Defect()),
 }) {}
 
+/**
+ * A write to a board document (a project's PRD, the org rules doc) named a version that is no longer
+ * current: someone wrote since. `reason` says to re-read and retry.
+ */
+export class StaleVersion extends Schema.TaggedError<StaleVersion>()("StaleVersion", {
+  doc: Schema.String,
+  read: Schema.Number,
+  current: Schema.Number,
+  reason: Schema.String,
+}) {}
+
 /** What any talking verb can fail with. */
 export type ProtocolError = NotAllowed | NoCurrentTask | BoardError

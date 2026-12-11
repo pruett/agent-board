@@ -20,6 +20,8 @@ import { Refused, refused, Usage } from "../errors.ts"
 import { file, firstLine, json, printJson, resolveText, textArg } from "../io.ts"
 import { asCaller } from "../who.ts"
 import { callGateway, remoteMode } from "../remote.ts"
+import { docRefused, prd } from "./prd.ts"
+import { rules } from "./rules.ts"
 
 const projectFlag = Flag.String("project").pipe(
   Flag.withDescription("The project; default your session's project, else the org"),
@@ -49,6 +51,8 @@ const entryLine = (e: ScopedEntry | EntryVersion): string => {
       return `note ${e.id}${e.role ? ` (for ${e.role})` : ""}: ${firstLine(e.text, 200)}`
     case "role":
       return `role ${e.role}: ${firstLine(e.text)}`
+    case "doc":
+      return `doc ${e.key}: ${firstLine(e.text)} (${e.key} show prints it)`
   }
 }
 
@@ -153,6 +157,19 @@ export const remember = Command.make(
       if (json) return yield* printJson({ scope: went.project, role: went.role })
       return yield* Console.log(`remembered in ${went.project} for ${went.role}`)
     }
+    if (Option.isNone(role)) {
+      // The project's memory is its PRD, the org's its rules doc: the note goes in their Log section.
+      const { scope, written } = yield* asCaller(() =>
+        Effect.gen(function*() {
+          const scope = yield* scopeOf(project).pipe(Effect.mapError(refused))
+          const written = yield* Entries.use((e) => e.docLog(scope, body)).pipe(Effect.mapError(docRefused))
+          return { scope, written }
+        })
+      )
+      if (json) return yield* printJson({ scope: scopeName(scope), doc: written.key, version: written.to })
+      return yield* Console.log(`remembered in ${scopeName(scope)}: added to the ${written.key === "prd" ? "PRD" : "rules doc"}'s Log, v${written.to}`)
+    }
+    // A note aimed at one role stays a note of its own: a document is the same for every role.
     const scope = yield* asCaller(() =>
       Effect.gen(function*() {
         const scope = yield* scopeOf(project)
@@ -163,7 +180,7 @@ export const remember = Command.make(
     if (json) return yield* printJson({ scope: scopeName(scope), ...(Option.isSome(role) ? { role: role.value } : {}) })
     yield* Console.log(`remembered in ${scopeName(scope)}${Option.isSome(role) ? ` for ${role.value}` : ""}`)
   }),
-).pipe(Command.withDescription("Add a note to context; agents get it in their prompt"))
+).pipe(Command.withDescription("Remember a line: it goes in the project's PRD Log (the org rules doc's, without a project); --role keeps a note aimed at one role"))
 
 export const contextShow = Command.make(
   "show",
@@ -275,4 +292,4 @@ export const roleCommand = Command.make("role").pipe(
   Command.withSubcommands([roleShow, roleEdit, roleHistory, roleReset]),
 )
 
-export const contextCommands = [project, setting, remember, context, roleCommand] as const
+export const contextCommands = [project, setting, remember, context, roleCommand, prd, rules] as const

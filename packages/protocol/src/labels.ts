@@ -45,6 +45,8 @@ export const label = {
   role: "ab.role",
   /** Context entry root: set when the entry was removed; its history stays. */
   retired: "ab.retired",
+  /** Reply in a running task's thread: a board document it works from changed (`prd` or `rules`). */
+  notice: "ab.notice",
   /** Reply: the full text of a task's result (`done`, `answer` or `failed`), as `<value>: <text>`. */
   result: "ab.result",
   /**

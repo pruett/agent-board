@@ -79,12 +79,21 @@ Nothing after it is seen.
 
 Context is what every session starts with, kept on the board.
 
-- `agent-board remember "<text>" [--role r]`: a note for later sessions in your project (or the
-  org), for every role or one.
+- `agent-board prd show [--project p] [--json]`: the project's PRD, its only memory. The text goes
+  to stdout, its version to stderr (`version` in `--json`). Every write names the version you
+  read; if someone wrote since, it is refused: run `prd show` again and redo your change on it.
+- `agent-board prd update --reason "<why>" --file <path> --version <n>`: replace the PRD. Running
+  tasks in the project are told "PRD v3 → v4: <why>".
+- `agent-board prd append <section> "<text>" --version <n>`: add text to the end of one section
+  (Log, Decisions, Research notes, …).
+- `agent-board rules show` and `rules update --reason --file --version`: the org rules doc, the
+  same way; running tasks in every project are told.
+- `agent-board remember "<text>"`: a line in your project's PRD Log (the rules doc's, outside a
+  project), on whatever version is current. `--role r` keeps a separate note aimed at one role.
 - `agent-board setting set <key> <value>`: a setting. Keys: `repo`,
   `working_directory.<machine>`, `<role>.model`.
 - `agent-board context show`: every setting and note in your project. `context history <key or
-  id>` shows past values; `context remove <key or id>` removes one.
+  id>` shows past values (`prd` or `rules` for every version of a document); `context remove <key or id>` removes one.
 - `agent-board role show <role>`: a role's description.
 
 Long text can come from a file (`--file <path>`) or stdin (`-`).

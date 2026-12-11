@@ -265,6 +265,11 @@ agent-board thread 412               # one task's whole history
 
 **Context and roles:** `setting set <key> <value> [--project p]`, `remember "<text>" [--project p]
 [--role r]`, `context show | remove | history`, and `role show | edit --file | history | reset`.
+**Documents:** `prd show | update --reason --file --version | append <section> <text> --version`
+(a project's PRD, its only memory) and `rules show | update` (the org rules doc). Each write is a
+new version in `context history prd|rules`, names the version it read (a stale one is refused),
+and tells the project's running tasks "PRD v3 → v4: <reason>". `remember` without `--role` adds a
+line to the PRD's Log (the rules doc's, outside a project).
 Every command takes `--json` and `--help`; a refused command exits non-zero with the reason.
 `agent-board --skill` prints the manual agents get; `skill/SKILL.md` points an agent at it.
 

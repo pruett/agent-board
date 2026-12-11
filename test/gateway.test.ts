@@ -506,6 +506,42 @@ describe("gateway: context from a bot", () => {
   })
 })
 
+describe("gateway: the PRD and the rules doc", () => {
+  test("prd_show, prd_update and prd_append name the version; a stale one is 409 stale_version; another project is OutOfScope", async () => {
+    const gw = gateway({ postingPerMinute: 100 })
+    const lead = await token("lead", P)
+    const shown = await call(gw, "prd_show", lead.plaintext)
+    expect(shown).toMatchObject({ status: 200, body: { doc: "prd", version: 0, text: "", at: null, by: null } })
+    const one = await call(gw, "prd_update", lead.plaintext, { text: "## Goal\n\nShip it\n", version: 0, reason: "first draft" })
+    expect(one).toMatchObject({ status: 200, body: { doc: "prd", from: 0, version: 1 } })
+    const stale = await call(gw, "prd_update", lead.plaintext, { text: "late", version: 0, reason: "late" })
+    expect(stale.status).toBe(409)
+    expect(stale.body).toMatchObject({ _tag: "Conflict", code: "stale_version" })
+    expect(stale.body.message).toContain("re-read it")
+    const impl = await token("implementer", P)
+    const appended = await call(gw, "prd_append", impl.plaintext, { section: "Log", text: "- found the flaky test", version: 1 })
+    expect(appended).toMatchObject({ status: 200, body: { from: 1, version: 2 } })
+    expect((await call(gw, "prd_show", impl.plaintext)).body.text).toContain("## Log\n\n- found the flaky test")
+    const replaced = await call(gw, "prd_update", impl.plaintext, { text: "mine", version: 2, reason: "x" })
+    expect(replaced.body).toMatchObject({ _tag: "Refused", reason: "NotAllowed" })
+    expect((await call(gw, "prd_show", lead.plaintext, { project: OTHER })).body).toMatchObject({ reason: "OutOfScope" })
+    await gw.dispose()
+  })
+
+  test("rules_show reads the org rules doc; rules_update writes it on the version read, refused for a contributor", async () => {
+    const gw = gateway({ postingPerMinute: 100 })
+    const lead = await token("lead", P)
+    const before = (await call(gw, "rules_show", lead.plaintext)).body
+    expect(before).toMatchObject({ doc: "rules" })
+    const r = await call(gw, "rules_update", lead.plaintext, { text: "## Rules\n\n- Branch per task.\n", version: before.version, reason: "branch rule" })
+    expect(r).toMatchObject({ status: 200, body: { doc: "rules", version: before.version + 1 } })
+    const impl = await token("implementer", P)
+    const refused = await call(gw, "rules_update", impl.plaintext, { text: "x", version: before.version + 1, reason: "x" })
+    expect(refused.body).toMatchObject({ reason: "NotAllowed" })
+    await gw.dispose()
+  })
+})
+
 describe("[gateway] in config.toml", () => {
   const decode = (raw: Record<string, unknown>, env: Record<string, string> = {}) =>
     Effect.runSyncExit(decodeGatewayConfig(raw, "config.toml", env))
