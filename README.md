@@ -241,8 +241,8 @@ done = '`agent-board done "<result>"`: what changed, where, how you checked it'
 | `harnesses.<name>` | An agent program: `command`, its default `model` id (when the role and the board name none), the `modelFlag` before a model id (default `--model`), `printArgs` a headless run puts before the prompt (default `-p`), `promptArgs` an interactive run puts right before it (Devin: `["--"]`), `env` |
 | `models.<name>` | A short model name: the `harness` that runs it and the `id` passed (none: the harness's default) |
 | `roles.<role>` | `model` (a `models` name or a raw id; wins over the board's `<role>.model`), `harness`, `command` (replaces the harness's), `args`, `env`, `promptFile` or inline `prompt` (wins over the board's role description), `phase` (its sessions get that phase's `prompt.md` as their whole head, in place of `prompt.template`) |
-| `agents.<name>` | An agent a phase's task may go to: `reach` (`local`, `push` or `pull`), `skills` (`cli`, `mcp` or `inline`), `about` (shown in the intake prompt). Built in: `claude`, `codex`, `devin-cloud` |
-| `routes` | The default agent per kind of task: `<phase> = "<agent>"` or `<phase>.<area> = "<agent>"` (`build.web`); no route: open for any bot to claim. Intake fills each PRD Tasks row's agent from these |
+| `agents.<name>` | An agent a phase's task may go to: `reach` (`local`, `push` or `pull`), `skills` (`cli`, `mcp` or `inline`), `about` (shown in the plan prompt), and for a local agent `harness` and `model` (a task routed to it runs them over its role's; built in: `claude` runs claude, `codex` runs codex). Built in: `claude`, `codex`, `devin-cloud` |
+| `routes` | The default agent per kind of task: `<phase> = "<agent>"` or `<phase>.<area> = "<agent>"` (`build.web`); no route: open for any bot to claim. The plan phase fills each PRD Tasks row's agent from these; `review` also routes the project's review |
 | `env` | Variables every session gets. A value `"$NAME"` is read from the runner's environment, and `"op://vault/item/field"` from 1Password by the runner: it reaches the session, shows as `[hidden]` in the prompt and is cut out of logs; one the runner cannot read fails the task with why |
 | `templateFile`, `defaultHarness` | The prompt template, a file (wins over `prompt.template`); the harness a role uses when nothing names one (`claude`) |
 | `prompt` | Every text a prompt is made of, built in from the defaults; override any one: `template` (`{{role}}`, `{{env}}`, `{{commands}}`, `{{role_prompt}}`, `{{notes}}`, `{{task}}`, `{{manual}}`), `idle` (the idle orchestrator's text), `commands.<verb>` (one line per verb), `reading`, `finishing` (`{{finishing_verbs}}`), `standing`, `notes`, `task.*` (the task section's headings and lines), `roles.<role>` (the built-in role prompts, below the board's description). A text is a string (a `'''` multi-line string for several lines) or an array of lines |
@@ -253,25 +253,30 @@ arrays and values are replaced; a key can be replaced but not removed (TOML has 
 (who may assign, ask and answer whom); everything about how each one runs is here.
 `agent-board prompt show <role> [--task <id>]` prints the command and prompt a session would get.
 
-**Phases** (docs/design/phases.md): intake → build → verify → review → ship → learn, each a folder
+**Phases** (docs/design/phases.md): plan → build → verify → review → learn, each a folder
 shipped in `packages/cli/phases/<name>/` (`phase.toml` with `name`, `takes`, `output`, `time_box`;
-`prompt.md`; intake's `prd.md`, the PRD template), the order in `pipeline.toml` and the intents
+`prompt.md`; plan's `prd.md`, the PRD template; review's `project.md`, the prompt of the project's
+review, used for a phase task with no Tasks row), the order in `pipeline.toml` and the intents
 (`meaning`, `goes_to`, `do`) in `packages/protocol/intents.toml`. Files in
 `~/.config/agent-board/phases/<name>/` replace the shipped ones (`phase.toml` key by key), a new
 folder there adds a phase, and `~/.config/agent-board/pipeline.toml` and `intents.toml` layer over
 the shipped ones key by key. `agent-board prompt show <phase> [--task <id>]` prints a phase's
-prompt with what the runner can fill filled; placeholders it cannot fill yet stay as written.
+prompt with what the runner can fill filled.
 
 **What the runner does per phase, in code** (docs/design/phases.md, "Code, not prompts";
 `packages/runner/src/worktree.ts`). A session's phase is the one the board records on its task (the
 label `ab.phase`), else its role's `roles.<role>.phase`; a task with neither runs as before, with
-its role's prompt. Each new thread the owner starts in `main` is labelled `ab.phase = intake` when
-it is taken in, so the orchestrator gets the intake prompt; `approve` and phase chaining label the
+its role's prompt. Each new thread the owner starts in `main` is labelled `ab.phase = plan` when
+it is taken in, so the orchestrator gets the plan prompt (a task still labelled `intake`, the old
+name, reads as plan); `approve` and phase chaining label the
 build, verify and review tasks.
 
 - *Phase prompts.* A phase session's prompt is its phase's `prompt.md`, filled with the board's
   documents (protocol `phaseDocs`): the project's PRD and its version, the org rules doc, and the
-  open projects.
+  open projects; and with the task's own data: its base (`ab.base`), PR and head (`ab.pr`,
+  `ab.head`, from build's `done`), the findings verify or review sent back, verify's proof, and for
+  the project's review and learn the project's report (`{{prs}}`, `{{misses}}`). A placeholder
+  among these with no data on the board gets a line saying so.
 - *Who claims.* A runner claims a task routed to an agent (`ab.agent`) only when `[agents]` gives
   that agent `reach = "local"`; a task for a cloud agent (`push`, `pull`) stays for its cloud host
   or a bot through the gateway. A task with no `ab.agent` is claimed as before.
@@ -279,8 +284,9 @@ build, verify and review tasks.
 - *Build worktrees.* Before a build session the runner makes sure the project's checkout exists
   (`working_directory.<machine>`, else `<root>/<project>`): kept when it is a git checkout, cloned
   from the `repo` setting when missing, and the task fails with why when there is neither. It then
-  runs `git worktree add -b <branch> <worktree> origin/HEAD` (HEAD with no remote) and starts the
-  session there. The worktree is `<checkout's parent>/.worktrees/<checkout's name>/ab-<task id>`;
+  runs `git worktree add -b <branch> <worktree> <base>` (the row's `base` column, `ab.base`; else
+  origin/HEAD, HEAD with no remote, recorded as `ab.base`) and starts the session there. A build task
+  verify or review sent back carries the row's worktree and branch, and its session goes on there. The worktree is `<checkout's parent>/.worktrees/<checkout's name>/ab-<task id>`;
   a later session of the task gets the same one back. Branch rule (no org rule is read yet): a
   ticket (the task's `ab.ticket`, which `approve` takes from the PRD's Source, else `LIN-123` or
   `#123` in the brief) gives
@@ -292,7 +298,7 @@ build, verify and review tasks.
   `ab.workspace`), and the verify and review tasks made from it inherit them: their sessions run in
   that worktree (when it is on this machine) with the same environment. Every other session keeps
   the checkout as its working directory.
-  Ship removes a task's worktree after merge with `agent-board worktree remove <task>`
+  The project's review removes a row's worktree after merge with `agent-board worktree remove <task>`
   (`--checkout <path>` to name the checkout; default the one the runner uses here), which wraps
   `removeWorktree(checkout, taskId)` from `@agent-board/runner`: it removes only that worktree
   (never the main checkout) and keeps the branch.
@@ -326,13 +332,17 @@ agent-board thread 412               # one task's whole history
 new version in `context history prd|rules`, names the version it read (a stale one is refused),
 and tells the project's running tasks "PRD v3 → v4: <reason>". `remember` without `--role` adds a
 line to the PRD's Log (the rules doc's, outside a project). Only the owner runs `rules update`.
-**The one human gate** (docs/design/phases.md): the intake asks once with `ask --owner-call
+**The one human gate** (docs/design/phases.md): the plan phase asks once with `ask --owner-call
 --approval`, and the project shows in the owner's `inbox` as awaiting approval. `release show
 <project> [--json]` prints the release request the board makes from the PRD: goal, open decisions
 with defaults, and a swarm table (each Tasks row's files and its build, verify and review agent:
 the row's agent, else `[routes]`, else open). `approve <project> [--agent T2=<agent>]...` (owner
 only) edits those rows in a new PRD version, labels the project approved and starts one build task
-per row; each done build task gets a verify task, then a review task (`pipeline.toml`).
+per row; each done build task gets a verify task, then a review task (`pipeline.toml`). A failed
+verify or review sends the row back to build with its findings. Once every row's review is done the
+board starts one review of the whole project (or `project review <name>` starts it), which asks the
+owner once to merge every PR, then learn. `report --project <name>` prints each row's state, PR,
+worktree and misses.
 `strict = false` in config.toml (the default while exploring) turns off the per-role verb checks;
 `strict = true` turns them on. Approve and `rules update` are the owner's either way.
 Every command takes `--json` and `--help`; a refused command exits non-zero with the reason.
