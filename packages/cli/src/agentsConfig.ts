@@ -7,6 +7,9 @@
  * cannot remove a built-in key, only replace it. See `@agent-board/runner`'s agents.ts for what
  * each key means.
  *
+ * `agents` and `routes` layer the same way. The phases beside it (`phases/`, `pipeline.toml`,
+ * `intents.toml`; see phases.ts) are read with them.
+ *
  * The older `commands` (a command per role) still apply, under the file's own agent settings.
  * Read for every session, so an edit applies to the next one without restarting the runner.
  */
@@ -24,6 +27,7 @@ import {
 } from "@agent-board/runner"
 import builtInFile from "../config.defaults.toml" with { type: "toml" }
 import { Refused } from "./errors.ts"
+import { loadPhases } from "./phases.ts"
 import { isOpReference, readOpRef, tokenEnvName } from "./opRef.ts"
 import { primeOpRef } from "./opShare.ts"
 import { BoardTable, expandHome, GatewayTable, RemoteTable, readRawConfig, readSettingsIfAny, Settings, settingsPath, tokenOpReference } from "./settings.ts"
@@ -106,7 +110,14 @@ export const loadAgents = (
       if (ref !== undefined) prompts[role] = yield* readText(where(ref))
     }
     const template = file.templateFile === undefined ? undefined : yield* readText(where(file.templateFile))
-    return { file, prompts, ...(template === undefined ? {} : { template }) }
+    // The phases fail only what uses them: a role with a phase, or prompt show <phase>.
+    const phases = yield* Effect.result(loadPhases(paths.dirname(path)))
+    return {
+      file,
+      prompts,
+      ...(Result.isSuccess(phases) ? { phases: phases.success } : { phasesError: phases.failure.reason }),
+      ...(template === undefined ? {} : { template }),
+    }
   })
 
 /** The agents config with this machine's settings file, as a refusal on failure. */

@@ -1,0 +1,5 @@
+# The learn phase (docs/design/phases.md, "Phases"). A phase never names its agent.
+name = "learn"
+takes = "a shipped project"
+output = "updates to the org rules and the PRD's log from what the project taught"
+time_box = "15m"

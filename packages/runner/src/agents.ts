@@ -9,6 +9,8 @@
  *   `claude-fable-5-2`).
  * - `roles`: per role, its model (or harness), extra arguments, env, and prompt (inline or a file).
  * - `env`: variables every session gets; `templateFile`: the prompt template, a file.
+ * - `agents` and `routes`: the agents a phase's task may go to (how each is reached, how it gets
+ *   skills) and the default one per kind of task (docs/design/phases.md, "Agents and routes").
  * - `prompt`: every text a session's prompt is made of: the template, the idle text, one line per
  *   verb, the reading, finishing and standing lines, the task section's pieces and the built-in
  *   role prompts. A text is a string, or an array of lines joined with newlines.
@@ -23,7 +25,7 @@
  * `resolveAgent` turns the result into one session's command and environment.
  */
 import { Data, Result, Schema } from "effect"
-import type { Role } from "@agent-board/protocol"
+import type { IntentsFile, Role } from "@agent-board/protocol"
 
 const Command = Schema.Array(Schema.String).check(Schema.isMinLength(1, { message: "must name a program" }))
 const Env = Schema.Record(Schema.String, Schema.String)
@@ -85,6 +87,10 @@ export const RoleAgent = Schema.Struct({
   promptFile: Schema.optionalKey(Schema.String.annotate({ description: "The role prompt, a Markdown file (relative to the agents file); wins over the board's role description." })),
   /** The role prompt, inline; wins over the board's role description. `promptFile` wins over it. */
   prompt: text("The role prompt, inline; wins over the board's role description. promptFile wins over it."),
+  /** The phase whose prompt this role's sessions get as their whole head, in place of the template. */
+  phase: Schema.optionalKey(Schema.String.annotate({
+    description: "The phase (a folder under phases/) whose prompt.md this role's sessions get as their whole head, in place of prompt.template.",
+  })),
 })
 export type RoleAgent = typeof RoleAgent.Type
 
@@ -135,6 +141,30 @@ export const PromptConfig = Schema.Struct({
 })
 export type PromptConfig = typeof PromptConfig.Type
 
+/** An agent a phase's task may go to: how it is reached and how it gets its skills. */
+export const AgentEntry = Schema.Struct({
+  /** local: a runner on this machine starts it; push: a cloud host starts it; pull: it claims through the gateway. */
+  reach: Schema.Literals(["local", "push", "pull"]).annotate({
+    description: "local: a runner on this machine starts it; push: a cloud host starts the vendor session; pull: the bot claims through the gateway.",
+  }),
+  /** How it gets skills: cli (`agent-board skill show`), mcp (the `get_skill` tool) or inline (in its prompt). */
+  skills: Schema.Literals(["cli", "mcp", "inline"]).annotate({
+    description: "How it gets skills: cli (agent-board skill show), mcp (the get_skill tool) or inline (in its prompt).",
+  }),
+  /** A few words on what it is, shown beside its name in the intake prompt's Agents section. */
+  about: Schema.optionalKey(Schema.String.annotate({ description: "A few words on what it is, shown beside its name in the intake prompt." })),
+})
+export type AgentEntry = typeof AgentEntry.Type
+
+/**
+ * The default agent per kind of task: `<phase> = "<agent>"`, or `<phase>.<area> = "<agent>"` for a
+ * phase whose tasks differ by area (`build.web`). A kind with no route is open for any bot to claim.
+ */
+export const Routes = Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.String)])).annotate({
+  description: "The default agent per kind of task: <phase> = \"<agent>\", or <phase>.<area> = \"<agent>\" (build.web). No route: open for any bot to claim.",
+})
+export type Routes = typeof Routes.Type
+
 /** The agents file. Every key is optional; the built-in file fills what the machine's leaves out. */
 export const AgentsFile = Schema.Struct({
   $schema: Schema.optionalKey(Schema.String),
@@ -149,6 +179,10 @@ export const AgentsFile = Schema.Struct({
     PromptConfig.annotate({ description: "The texts every prompt is made of: template, idle, commands, reading, finishing, standing, notes, task, roles." }),
   ),
   harnesses: Schema.optionalKey(Schema.Record(Schema.String, Harness)),
+  /** The agents a route may name: how each is reached and gets skills. */
+  agents: Schema.optionalKey(Schema.Record(Schema.String, AgentEntry).annotate({ description: "The agents a route may name: reach and skills." })),
+  /** The default agent per kind of task; see `Routes`. */
+  routes: Schema.optionalKey(Routes),
   models: Schema.optionalKey(Schema.Record(Schema.String, Model)),
   roles: Schema.optionalKey(Schema.Struct({
     orchestrator: Schema.optionalKey(RoleAgent),
@@ -160,6 +194,41 @@ export const AgentsFile = Schema.Struct({
 })
 export type AgentsFile = typeof AgentsFile.Type
 
+/**
+ * A phase's `phase.toml` (docs/design/phases.md, "Phases"): its name, the record it takes, what it
+ * puts out, and how long a session of it may run. No agent: a phase never names its agent.
+ */
+export const PhaseFile = Schema.Struct({
+  name: Schema.String,
+  /** The record the phase starts from (the owner's request, a task row of the PRD, ...). */
+  takes: Schema.String,
+  /** What the phase leaves behind. */
+  output: Schema.String,
+  /** How long one session may run: a number and s, m or h (`45m`). */
+  time_box: Schema.String.check(Schema.isPattern(/^[0-9]+(s|m|h)$/, { message: "time_box is a number and s, m or h, e.g. 45m" })),
+})
+export type PhaseFile = typeof PhaseFile.Type
+
+/** `pipeline.toml`: the default order of the phases; an agent may enter at any of them. */
+export const PipelineFile = Schema.Struct({ order: Schema.Array(Schema.String) })
+export type PipelineFile = typeof PipelineFile.Type
+
+/** One phase as loaded: its `phase.toml`, its `prompt.md`, and its other Markdown files by stem (`prd`). */
+export interface Phase {
+  readonly config: PhaseFile
+  readonly prompt: string
+  readonly files: Readonly<Record<string, string>>
+}
+
+/** Every phase, the pipeline's order and the intents: shipped defaults with the machine's files over them. */
+export interface PhaseSet {
+  readonly order: ReadonlyArray<string>
+  readonly phases: Readonly<Record<string, Phase>>
+  /** Phases whose files did not load, with why: a session or command that uses one fails with it. */
+  readonly broken?: Readonly<Record<string, string>>
+  readonly intents: IntentsFile
+}
+
 /** The agents file as the runner uses it: decoded, with its prompt and template files read. */
 export interface AgentsConfig {
   readonly file: AgentsFile
@@ -167,6 +236,10 @@ export interface AgentsConfig {
   readonly prompts: Partial<Record<Role, string>>
   /** The template, from `templateFile`. */
   readonly template?: string
+  /** The phases (shipped, with the machine's files over them); a role with a `phase` gets its prompt. */
+  readonly phases?: PhaseSet
+  /** Why the phases could not be read at all; only a session of a role with a `phase` fails with it. */
+  readonly phasesError?: string
 }
 
 /** The agents file could not be read, or names something it does not define. */
@@ -195,6 +268,8 @@ export interface SessionAgent {
   readonly unresolved: ReadonlyArray<string>
   readonly prompt?: string
   readonly template?: string
+  /** The phase whose prompt the session gets, from the role's `phase`. */
+  readonly phase?: string
 }
 
 const reference = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/
@@ -304,6 +379,7 @@ export const resolveAgent = (
     ...env,
     ...(prompt === undefined || prompt.trim() === "" ? {} : { prompt: prompt.trim() }),
     ...(config.template === undefined || config.template.trim() === "" ? {} : { template: config.template }),
+    ...(own.phase === undefined ? {} : { phase: own.phase }),
   })
 }
 
