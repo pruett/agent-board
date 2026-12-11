@@ -13,6 +13,7 @@ import { configNames, makeTokenAuthFrom, type TokenAuthNames, type TokenAuthSett
 import { fsBlob } from "@board/blob-fs"
 import { Effect, Redacted, Schema, Scope } from "effect"
 import pg from "pg"
+import { listenHostname } from "./listen.ts"
 import { connectionCodeOf, type Log, logRequests, makeLog, messageOf, noteCaller, watchPool } from "./log.ts"
 
 export { connectionCodeOf, isConnectionError, logRequests, makeLog, messageOf, noteCaller, safePath, stamp, watchPool } from "./log.ts"
@@ -69,21 +70,7 @@ export type Serving = {
 /** The server could not start; `message` is safe to print (no password, no token). */
 export class ServeError extends Schema.TaggedError<ServeError>()("ServeError", { message: Schema.String }) {}
 
-const loopback = new Set(["localhost", "127.0.0.1", "[::1]", "::1"])
-
-/**
- * Where to listen when nothing says: always this machine only. The URL's own address when it is a
- * loopback one (so `http://[::1]:8788` is served on ::1), else 127.0.0.1: a public URL (a tailnet
- * name, a domain) never widens the listener by itself.
- */
-export const defaultHostname = (url: string): string => {
-  const host = new URL(url).hostname
-  return loopback.has(host) && host !== "localhost" ? host.replace(/^\[|\]$/g, "") : "127.0.0.1"
-}
-
-/** Where `serve` listens: the `hostname` asked for (a Tailscale address, 0.0.0.0), else `defaultHostname`. */
-export const listenHostname = (options: Pick<ServeOptions, "url" | "hostname">): string =>
-  options.hostname ?? defaultHostname(options.url)
+export { defaultHostname, listenHostname } from "./listen.ts"
 
 /** A connection string without its password, for logs: `postgres://user@host:5432/db`. */
 export const describeDatabase = (connectionString: string): string => {

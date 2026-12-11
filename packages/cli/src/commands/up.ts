@@ -21,6 +21,8 @@ import { homedir } from "node:os"
 import { Console, Effect, Option, Redacted } from "effect"
 import { Command, Flag } from "effect/cli"
 import { Entries } from "@agent-board/protocol"
+// Only the address: `board serve` itself loads Board and pg (board.ts).
+import { listenHostname } from "@agent-board/board-server/listen"
 import { buildPrompt, Host, SessionSpec, sessionPath } from "@agent-board/runner"
 import * as Herdr from "@agent-board/host-herdr"
 import * as Rex from "@agent-board/host-rex"
@@ -29,7 +31,7 @@ import { Refused, refused } from "../errors.ts"
 import { agentTexts, loadMachineAgents, rolePrompt, sessionAgent, sessionSecretEnv } from "../agentsConfig.ts"
 import { brewLogPath, describeCheck, ensurePostgres } from "../postgres.ts"
 import { writeHqRecord } from "../hqWatch.ts"
-import { defaultGatewayPort, detectHost, readBoardConfig, readRawConfig, readSettings, type Settings } from "../settings.ts"
+import { type BoardConfig, defaultGatewayHostname, defaultGatewayPort, detectHost, readBoardConfig, readRawConfig, readSettings, type Settings } from "../settings.ts"
 import { sessionBinDir } from "../sessionBin.ts"
 import { asCaller } from "../who.ts"
 
@@ -133,8 +135,8 @@ export const gatewayPane = (
 }
 
 /** The address to reach a server listening on `hostname`: itself, or loopback when it listens on every address. */
-const reachable = (hostname: string | undefined): string =>
-  hostname === undefined || hostname === "0.0.0.0" || hostname === "::" ? "127.0.0.1" : hostname
+const reachable = (hostname: string): string =>
+  hostname === "0.0.0.0" || hostname === "::" ? "127.0.0.1" : hostname
 
 /** Whether something accepts a TCP connection on `hostname:port` now. */
 const connects = (hostname: string, port: number): Promise<boolean> =>
@@ -162,9 +164,11 @@ const connects = (hostname: string, port: number): Promise<boolean> =>
 /**
  * Whether a server listens on `hostname:port`, looking for up to `waitMs` (a program `up` started a
  * moment ago is still opening its port). What `up` asks of a board or gateway pane whose process
- * runs: a process that runs without listening (stuck before `serve`) is not "running".
+ * runs: a process that runs without listening (stuck before `serve`) is not "running". `hostname` is
+ * the address the program listens on (`boardAddress`, `gatewayAddress`), never a guess: a board
+ * serving on ::1 does not answer on 127.0.0.1.
  */
-export const listening = (hostname: string | undefined, port: number, waitMs = 5000): Effect.Effect<boolean> =>
+export const listening = (hostname: string, port: number, waitMs = 5000): Effect.Effect<boolean> =>
   Effect.promise(async () => {
     const until = Date.now() + waitMs
     for (;;) {
@@ -174,10 +178,14 @@ export const listening = (hostname: string | undefined, port: number, waitMs = 5
     }
   })
 
+/** Where `board serve` listens for this `[board]` table and top-level url: board-server's own rule. */
+export const boardAddress = (board: Pick<BoardConfig, "url" | "hostname" | "port">): { readonly hostname: string; readonly port: number } =>
+  ({ hostname: listenHostname({ url: board.url, hostname: board.hostname }), port: board.port })
+
 /** `[gateway]`'s address as written, with `gateway serve`'s defaults; no token is read. */
-export const gatewayAddress = (table: unknown): { readonly hostname: string | undefined; readonly port: number } => {
+export const gatewayAddress = (table: unknown): { readonly hostname: string; readonly port: number } => {
   const t = typeof table === "object" && table !== null ? (table as { hostname?: unknown; port?: unknown }) : {}
-  return { hostname: typeof t.hostname === "string" ? t.hostname : undefined, port: typeof t.port === "number" ? t.port : defaultGatewayPort }
+  return { hostname: typeof t.hostname === "string" && t.hostname !== "" ? t.hostname : defaultGatewayHostname, port: typeof t.port === "number" ? t.port : defaultGatewayPort }
 }
 
 /** HQ in Rex: the orchestrator on the left, the HQ map on the right, the service panes in one logs tab. */
@@ -233,11 +241,12 @@ const upRex = Effect.fn(function*(settings: Settings) {
       postgresFailed = check.reason
       yield* Console.log("board: not started (Postgres is not ready)")
     } else {
+      const at = boardAddress(board.value)
       wanted.push({
         name: Rex.boardName,
         cwd: homedir(),
         argv: [...self(), "board", "serve"],
-        serving: listening(board.value.hostname, board.value.port),
+        serving: listening(at.hostname, at.port),
       })
     }
     const log = brewLogPath()

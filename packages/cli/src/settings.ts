@@ -552,6 +552,9 @@ const decodeBoardAuthNow = (
 /** The port `gateway serve` listens on when `[gateway]` names none. */
 export const defaultGatewayPort = 8790
 
+/** The address `gateway serve` listens on when `[gateway]` names none: this machine only. */
+export const defaultGatewayHostname = "127.0.0.1"
+
 const PerMinute = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100_000 }, { message: "must be 1 to 100000" }))
 
 /**
@@ -642,7 +645,7 @@ const decodeGatewayConfigNow = (
   }
   return Effect.succeed(Option.some({
     port: t.port ?? defaultGatewayPort,
-    hostname: t.hostname ?? "127.0.0.1",
+    hostname: t.hostname ?? defaultGatewayHostname,
     boardUrl: boardUrl.success,
     boardToken: Redacted.make(token.success),
     ownerBoardToken: ownerToken === undefined ? Option.none() : Option.some(Redacted.make(ownerToken.success)),

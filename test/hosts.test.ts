@@ -936,14 +936,39 @@ describe("host-rex", () => {
         const server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } })
         const port = server.port
         try {
-          expect(await Effect.runPromise(listening(undefined, port, 0))).toBe(true)
-          expect(await Effect.runPromise(listening("0.0.0.0", port, 0))).toBe(true)
+          expect(await Effect.runPromise(listening("127.0.0.1", port, 0))).toBe(true)
         } finally {
           server.stop(true)
         }
-        expect(await Effect.runPromise(listening(undefined, port, 300))).toBe(false)
-        expect(gatewayAddress({ boardToken: "op://v/i/f" })).toEqual({ hostname: undefined, port: 8790 })
+        expect(await Effect.runPromise(listening("127.0.0.1", port, 300))).toBe(false)
+        expect(gatewayAddress({ boardToken: "op://v/i/f" })).toEqual({ hostname: "127.0.0.1", port: 8790 })
         expect(gatewayAddress({ hostname: "100.64.0.1", port: 9000 })).toEqual({ hostname: "100.64.0.1", port: 9000 })
+      })
+
+      // #17079: up asked 127.0.0.1 whatever the board listened on, and restarted a healthy board on ::1.
+      test("up's check asks the address board serve listens on: an IPv6 loopback url is checked on ::1", async () => {
+        const { boardAddress, listening } = await import("../packages/cli/src/commands/up.ts")
+        const { listenHostname } = await import("@agent-board/board-server")
+        const cases: ReadonlyArray<{ readonly url: string; readonly hostname?: string }> = [
+          { url: "http://[::1]:8788/api/board" },
+          { url: "http://localhost:8788/api/board" },
+          { url: "http://127.0.0.1:8788/api/board" },
+          { url: "https://board.example/api/board", hostname: "0.0.0.0" },
+          { url: "https://board.example/api/board", hostname: "::" },
+          { url: "http://localhost:8788/api/board", hostname: "::1" },
+        ]
+        for (const c of cases) {
+          // Listen where board serve would (its own listenHostname), on a free port.
+          const server = Bun.serve({ hostname: listenHostname(c), port: 0, fetch: () => new Response("ok") })
+          try {
+            const at = boardAddress({ ...c, port: server.port! })
+            expect(at.hostname).toBe(listenHostname(c))
+            expect({ ...c, serving: await Effect.runPromise(listening(at.hostname, at.port, 0)) }).toEqual({ ...c, serving: true })
+          } finally {
+            await server.stop(true)
+          }
+        }
+        expect(boardAddress({ url: "http://[::1]:8788/api/board", port: 8788 })).toEqual({ hostname: "::1", port: 8788 })
       })
     })
 
