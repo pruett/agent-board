@@ -9,6 +9,7 @@ import {
   Claim,
   Claims,
   ClaimState,
+  type DocVersion,
   Entries,
   MessageId,
   type Note,
@@ -70,13 +71,18 @@ export class FakeBoard {
   readonly calls = {
     next: 0,
     nextProjects: [] as Array<ReadonlyArray<string> | undefined>,
+    nextAgents: [] as Array<ReadonlyArray<string> | undefined>,
     renew: [] as Array<string>,
     release: [] as Array<string>,
     fail: [] as Array<{ task: string; reason: string; timedOut?: string }>,
     restart: [] as Array<{ task: string; line: string }>,
     resetRestarts: [] as Array<string>,
-    started: [] as Array<{ task: string; where: string }>,
+    started: [] as Array<{ task: string; where: string; workspace?: { path: string; branch: string } }>,
   }
+  /** Per project: the PRD `Entries.doc` answers (none: version 0, no text). */
+  readonly prds = new Map<string, { text: string; version: number }>()
+  /** The org rules doc's text, when there is one. */
+  rules: string | undefined = undefined
   /** Per task: how many sessions in a row were restarted after the session limit. */
   readonly restarts = new Map<string, number>()
   /** What `orphans` answers: sessions an earlier runner left. */
@@ -138,10 +144,13 @@ export class FakeBoard {
       Effect.sync(() => {
         this.calls.next++
         this.calls.nextProjects.push(options?.projects)
+        this.calls.nextAgents.push(options?.agents)
         for (const held of this.tasks.values()) {
           const project = Option.getOrUndefined(held.task.project)
           const served = options?.projects === undefined || project === undefined || options.projects.includes(project)
-          if (held.state === "ready" && roles.includes(held.task.for) && served && !options?.exclude?.includes(held.task.id)) {
+          const agent = labelsOf(held.task)["ab.agent"]
+          const ours = options?.agents === undefined || agent === undefined || options.agents.includes(agent)
+          if (held.state === "ready" && roles.includes(held.task.for) && served && ours && !options?.exclude?.includes(held.task.id)) {
             held.state = "claimed"
             held.lease = `lease-${++this.leases}`
             return Option.some(new Claim({ task: held.task, lease: held.lease }))
@@ -203,7 +212,15 @@ export class FakeBoard {
         this.calls.resetRestarts.push(task.id)
         this.restarts.delete(task.id)
       }),
-    started: (claim, where) => Effect.sync(() => void this.calls.started.push({ task: claim.task.id, where })),
+    started: (claim, where, _session, workspace) =>
+      Effect.sync(() => {
+        this.calls.started.push({ task: claim.task.id, where, ...(workspace === undefined ? {} : { workspace: { ...workspace } }) })
+        // As the board does: the task is labelled with its worktree.
+        if (workspace !== undefined) {
+          const held = this.tasks.get(claim.task.id)!
+          held.task = withLabels(held.task, { "ab.branch": workspace.branch, "ab.workspace": workspace.path })
+        }
+      }),
     orphans: () => Effect.sync(() => this.orphanList),
     reclaim: (task) =>
       Effect.suspend(() => {
@@ -224,7 +241,9 @@ export class FakeBoard {
     thread: (id) =>
       Effect.sync(() => {
         const held = this.tasks.get(id)!
-        return new Thread({ task: held.task, messages: held.messages })
+        const labels = labelsOf(held.task)
+        const extra = (["phase", "branch", "workspace", "ticket"] as const).flatMap((k) => labels[`ab.${k}`] === undefined ? [] : [[k, labels[`ab.${k}`]!]])
+        return new Thread({ task: held.task, messages: held.messages, ...Object.fromEntries(extra) })
       }),
   }))
 
@@ -240,6 +259,20 @@ export class FakeBoard {
     roleReset: () => Effect.void,
     resolve: (session) => Effect.sync(() => this.resolved(session.project, session.role)),
     projects: () => Effect.sync(() => [...this.projects]),
+    doc: (scope) =>
+      Effect.sync(() => {
+        const found = scope === "org"
+          ? (this.rules === undefined ? undefined : { text: this.rules, version: 1 })
+          : this.prds.get(scope.project)
+        const doc: DocVersion = {
+          key: scope === "org" ? "rules" : "prd",
+          version: found?.version ?? 0,
+          text: found?.text ?? "",
+          at: Option.none(),
+          by: Option.none(),
+        }
+        return doc
+      }),
     closedProjects: () => Effect.sync(() => [...this.closedProjects]),
     makeProject: (name) => Effect.sync(() => !this.projects.includes(name) && this.projects.push(name) > 0),
     closeProject: (name) => Effect.sync(() => {
@@ -248,6 +281,17 @@ export class FakeBoard {
     }),
   }))
 }
+
+/**
+ * The board labels a fake task carries (`ab.phase`, `ab.agent`, `ab.branch`, …): the real Task has
+ * none, so tests attach them as a `labels` field; the fake Read and Claims read them as the board's.
+ */
+export const labelsOf = (task: Task): Readonly<Record<string, string>> =>
+  (task as unknown as { readonly labels?: Record<string, string> }).labels ?? {}
+
+/** A copy of a task with these labels added. */
+export const withLabels = (task: Task, labels: Readonly<Record<string, string>>): Task =>
+  Object.assign(new Task({ ...task }), { labels: { ...labelsOf(task), ...labels } })
 
 /** A note, optionally aimed at a role. */
 export const note = (id: string, text: string, role?: Role): Note =>

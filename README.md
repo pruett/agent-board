@@ -263,9 +263,18 @@ the shipped ones key by key. `agent-board prompt show <phase> [--task <id>]` pri
 prompt with what the runner can fill filled; placeholders it cannot fill yet stay as written.
 
 **What the runner does per phase, in code** (docs/design/phases.md, "Code, not prompts";
-`packages/runner/src/worktree.ts`). A session's phase is the one the board records on its task (a
-`phase` field, or the label `ab.phase`, read defensively until the protocol declares it), else its
-role's `roles.<role>.phase`; a role with no phase runs as before.
+`packages/runner/src/worktree.ts`). A session's phase is the one the board records on its task (the
+label `ab.phase`), else its role's `roles.<role>.phase`; a task with neither runs as before, with
+its role's prompt. Each new thread the owner starts in `main` is labelled `ab.phase = intake` when
+it is taken in, so the orchestrator gets the intake prompt; `approve` and phase chaining label the
+build, verify and review tasks.
+
+- *Phase prompts.* A phase session's prompt is its phase's `prompt.md`, filled with the board's
+  documents (protocol `phaseDocs`): the project's PRD and its version, the org rules doc, and the
+  open projects.
+- *Who claims.* A runner claims a task routed to an agent (`ab.agent`) only when `[agents]` gives
+  that agent `reach = "local"`; a task for a cloud agent (`push`, `pull`) stays for its cloud host
+  or a bot through the gateway. A task with no `ab.agent` is claimed as before.
 
 - *Build worktrees.* Before a build session the runner makes sure the project's checkout exists
   (`working_directory.<machine>`, else `<root>/<project>`): kept when it is a git checkout, cloned
@@ -273,12 +282,16 @@ role's `roles.<role>.phase`; a role with no phase runs as before.
   runs `git worktree add -b <branch> <worktree> origin/HEAD` (HEAD with no remote) and starts the
   session there. The worktree is `<checkout's parent>/.worktrees/<checkout's name>/ab-<task id>`;
   a later session of the task gets the same one back. Branch rule (no org rule is read yet): a
-  ticket in the brief (`LIN-123`, `#123`, or the task's `ticket`/`ab.ticket`) gives
+  ticket (the task's `ab.ticket`, which `approve` takes from the PRD's Source, else `LIN-123` or
+  `#123` in the brief) gives
   `<ticket>-<slug>-<task id>`, the slug from the PRD Tasks row's "what" cell (else the brief's first
   line), at most 48 characters; otherwise `ab-<task id>`. The task id keeps every task on its own
   branch, even two of one ticket. The worktree and branch reach the session in its
   environment, `AGENT_BOARD_WORKSPACE` and `AGENT_BOARD_BRANCH`, and fill the phase prompt's
-  `{{workspace}}` and `{{branch}}`. Every other session keeps the checkout as its working directory.
+  `{{workspace}}` and `{{branch}}`. The runner writes both on the build task (`ab.branch`,
+  `ab.workspace`), and the verify and review tasks made from it inherit them: their sessions run in
+  that worktree (when it is on this machine) with the same environment. Every other session keeps
+  the checkout as its working directory.
   Ship removes a task's worktree after merge with `agent-board worktree remove <task>`
   (`--checkout <path>` to name the checkout; default the one the runner uses here), which wraps
   `removeWorktree(checkout, taskId)` from `@agent-board/runner`: it removes only that worktree
@@ -287,7 +300,12 @@ role's `roles.<role>.phase`; a role with no phase runs as before.
   keeps what it had left). At the limit the runner stops the session through the host and fails the
   task with the reason `time box: the <phase> phase's time box of <time_box> ran out…` and the label
   `ab.timed-out` = the time box. A session that closes its task in time is unaffected; `--session-limit`
-  still applies to every session.
+  still applies to every session. The clock runs per claim: a task that asks and waits on the answer
+  is not timed meanwhile, and its next session gets a new clock. A role that stands (orchestrator,
+  lead: one session takes its tasks one after another) has no time box.
+- *Standing sessions.* For a role that stands, a phase prompt ends with the standing text
+  (`[prompt] standing`) and the task's id for `--task`, and a running standing session (Herdr's) is
+  sent that whole prompt for each new phase task, not the bare task message.
 
 **3. Talk to it as the owner** (outside a session the caller is the owner). You talk in threads in
 `main`; the orchestrator's runner reacts 👀 and makes the thread itself the orchestrator's task,

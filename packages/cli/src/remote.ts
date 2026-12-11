@@ -41,6 +41,8 @@ export const remoteCommands: ReadonlyArray<string> = [
   "rules show",
   "rules update",
   "skill show",
+  "release show",
+  "approve",
 ]
 
 /** Remote mode's settings, when it is on. */

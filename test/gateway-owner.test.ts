@@ -7,12 +7,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { type Context, Effect, Exit, Layer, Redacted, Scope } from "effect"
+import { type Context, Effect, Exit, Layer, Option, Redacted, Scope } from "effect"
 import { McpClient, McpProtocol, type McpSchema } from "effect/ai"
 import { FetchHttpClient, type HttpClient } from "effect/http"
 import { hashToken } from "@board/auth-token"
 import { BotTokenStore, issue } from "@agent-board/bot-tokens"
-import { Board, type BoardTask, MessageId, type TaskId } from "@agent-board/protocol"
+import { Board, type BoardTask, Claims, Entries, MessageId, type ReleasePlan, type Role, Talk, type TaskId } from "@agent-board/protocol"
 import { type Gateway, makeGateway, type SkillLibrary } from "@agent-board/gateway"
 import { skillLibrary } from "../packages/cli/src/skills.ts"
 import { tempDir } from "./support/cli-board.ts"
@@ -21,9 +21,12 @@ import { startBoard, type TestBoard } from "./support/protocol-board.ts"
 const P = "alpha"
 const GATEWAY_TOKEN = "gateway-owner-test-token-".repeat(3)
 const GATEWAY_CAN = { "p/": "all", "context/": ["read", "post", "react", "label"] }
-/** The owner board token: posts in main (a request), and reaches p/ and context/ for the rules doc and its notices. */
+/**
+ * The owner board token: posts in main (a request), reads it (approve answers the approval ask
+ * there), and reaches p/ and context/ for the rules doc, its notices and the build tasks.
+ */
 const OWNER_BOARD_TOKEN = "gateway-owner-board-token-".repeat(3)
-const OWNER_CAN = { main: ["post", "label"], "p/": ["read", "post", "react", "label"], "context/": ["read", "post", "react", "label"] }
+const OWNER_CAN = { main: ["read", "post", "label"], "p/": ["read", "post", "react", "label"], "context/": ["read", "post", "react", "label"] }
 
 let tb: TestBoard
 let store: Context.Context<BotTokenStore>
@@ -35,12 +38,18 @@ const token = async (role: string, project?: string) => {
   return { id: issued.token.id, plaintext: Redacted.value(issued.plaintext) }
 }
 
-const gateway = (opts: { owner?: boolean } = {}): Gateway =>
+const plan: ReleasePlan = {
+  routes: { build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" },
+  order: ["intake", "build", "verify", "review", "ship", "learn"],
+}
+
+const gateway = (opts: { owner?: boolean; plan?: boolean } = {}): Gateway =>
   makeGateway(
     {
       board: { url: tb.url, token: Redacted.make(GATEWAY_TOKEN), ...(opts.owner === false ? {} : { ownerToken: Redacted.make(OWNER_BOARD_TOKEN) }) },
       limits: { postingPerMinute: 100, perMinute: 600, burst: 100 },
       skills,
+      ...(opts.plan === false ? {} : { releasePlan: plan }),
       log: (line) => lines.push(line),
     },
     Layer.succeedContext(store),
@@ -150,7 +159,7 @@ describe("gateway: the owner files a request", () => {
     for (const verb of ["inbox", "claim", "prd_show"]) {
       const r = await call(gw, verb, owner.plaintext, {})
       expect(r).toMatchObject({ status: 403, body: { reason: "NotAllowed" } })
-      expect(r.body.message).toContain("an owner token calls rules_show, rules_update, request, get_skill")
+      expect(r.body.message).toContain("an owner token calls rules_show, rules_update, request, release_show, approve, get_skill")
     }
     await gw.dispose()
   })
@@ -243,6 +252,96 @@ describe("gateway: get_skill", () => {
     const r = await call(gw, "get_skill", impl.plaintext, { name: "pr-body", task: request.id })
     expect(r).toMatchObject({ status: 403, body: { reason: "OutOfScope" } })
     expect(JSON.parse(lines.at(-1)!)).toMatchObject({ verb: "get_skill", skill: "pr-body", task: request.id, status: 403 })
+    await gw.dispose()
+  })
+})
+
+describe("gateway: the owner approves a PRD (release_show, approve; ask with approval)", () => {
+  const G = "gate"
+  const PRD = [
+    "# PRD: gate", "", "## Source *", "", "LIN-9", "", "## Goal *", "", "Gate the export.", "", "## Decisions *", "", "- Decided: CSV.", "",
+    "## Tasks *", "", "| id | what | files | after | agent |", "|----|------|-------|-------|-------|",
+    "| T1 | Export endpoint | backend/export.ts | - | |", "| T2 | Export button | web/button.tsx | T1 | |", "",
+  ].join("\n")
+  const as = <A, E>(role: Role, effect: Effect.Effect<A, E, any>, opts: { task?: TaskId; project?: string } = {}) =>
+    Effect.runPromise(effect.pipe(Effect.provide(tb.as(role, opts))) as Effect.Effect<A, E>)
+  let intakeTask: TaskId
+
+  beforeAll(async () => {
+    await as("owner", Entries.use((e) => e.makeProject(G)))
+    const request = await tb.request("gate the export")
+    intakeTask = Option.getOrThrow(await as("orchestrator", Claims.use((c) => c.next(["orchestrator"])))).task.id
+    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: "gate", projects: [G] })), { task: intakeTask })
+    const prd = await as("orchestrator", Entries.use((e) => e.doc({ project: G })))
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: G }, PRD, prd.version, "first draft")))
+    await as("orchestrator", Talk.use((t) => t.ask("Approve the gate plan?", { approval: true })), { task: intakeTask })
+    expect(request.channel).toBe("main")
+  })
+
+  test("release_show: the owner reads the release request over HTTP and MCP; a bot's token is refused", async () => {
+    const gw = gateway()
+    const owner = await token("owner")
+    const r = await call(gw, "release_show", owner.plaintext, { project: G })
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ project: G, goal: "Gate the export.", phases: ["build", "verify", "review"], problems: [] })
+    expect(r.body.swarm.map((l: { task: string; agents: unknown }) => [l.task, l.agents])).toEqual([
+      ["T1", { build: "claude", verify: "claude", review: "codex" }],
+      ["T2", { build: "devin-cloud", verify: "claude", review: "codex" }],
+    ])
+    expect(r.body.text).toContain("Gate the export.")
+    const mcp = await mcpTool(gw, owner.plaintext, "release_show", { project: G })
+    expect(mcp).toMatchObject({ isError: false, body: { project: G } })
+    const lead = await token("lead", G)
+    for (const verb of ["release_show", "approve"]) {
+      expect(await call(gw, verb, lead.plaintext, { project: G })).toMatchObject({
+        status: 403,
+        body: { reason: "NotAllowed", message: `${verb} is the owner's: only an owner token may call it` },
+      })
+    }
+    await gw.dispose()
+  })
+
+  test("a gateway with no release plan refuses both, saying why", async () => {
+    const gw = gateway({ plan: false })
+    const owner = await token("owner")
+    const r = await call(gw, "approve", owner.plaintext, { project: G })
+    expect(r).toMatchObject({ status: 403, body: { reason: "NotAllowed" } })
+    expect(r.body.message).toContain("no release plan")
+    await gw.dispose()
+  })
+
+  test("approve: the owner approves with an agent override; one build task per row, and the intake's ask is answered", async () => {
+    const gw = gateway()
+    const owner = await token("owner")
+    const bad = await call(gw, "approve", owner.plaintext, { project: G, agents: ["T2 grok"] })
+    expect(bad.status).toBe(400)
+    const r = await call(gw, "approve", owner.plaintext, { project: G, agents: ["T2=grok-cloud"] })
+    expect(r.status).toBe(200)
+    expect(r.body.tasks.map((t: { row: string; agent: string }) => [t.row, t.agent])).toEqual([["T1", "claude"], ["T2", "grok-cloud"]])
+    expect(r.body.answered).toEqual([intakeTask])
+    const t1 = await as("owner", Board.use((b) => b.task(r.body.tasks[0].id)))
+    expect(t1.labels).toMatchObject({ "ab.phase": "build", "ab.agent": "claude", "ab.row": "T1", "ab.next": "verify:claude review:codex" })
+    const again = await call(gw, "approve", owner.plaintext, { project: G })
+    expect(again.status).toBe(403)
+    expect(again.body.message).toContain("approved already")
+    await gw.dispose()
+  })
+
+  test("ask takes approval: it reaches the protocol, which keeps approval asks for the intake", async () => {
+    const gw = gateway()
+    const request = await tb.request("lead work in gate")
+    const orch = request.id
+    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: "lead work", projects: [G] })), { task: orch })
+    await as("orchestrator", Talk.use((t) => t.assign({ to: "lead", brief: "lead: work", project: G })), { task: orch })
+    const lead = await token("lead", G)
+    const claimed = await call(gw, "claim", lead.plaintext)
+    expect(claimed.status).toBe(200)
+    const task = claimed.body.task.id
+    const r = await call(gw, "ask", lead.plaintext, { task, question: "Approve?", approval: true })
+    expect(r).toMatchObject({ status: 403, body: { reason: "NotAllowed" } })
+    expect(r.body.message).toContain("the intake (the orchestrator) asks for approval")
+    // Without approval, the same ask goes up to the orchestrator as before.
+    expect((await call(gw, "ask", lead.plaintext, { task, question: "Which file?" })).status).toBe(200)
     await gw.dispose()
   })
 })

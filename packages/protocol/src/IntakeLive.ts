@@ -57,6 +57,9 @@ export const IntakeLive: Layer.Layer<Intake, never, Board> = Layer.effect(
         const proposal = yield* propose(root.text)
         yield* board.addLabels(root.id, {
           ...requestLabels,
+          // Every new thread of the owner's is the intake phase (docs/design/phases.md): the
+          // orchestrator's session gets the intake prompt.
+          [label.phase]: "intake",
           ...Option.match(proposal, { onNone: () => ({}), onSome: (p) => ({ [label.proposed]: proposalValue(p) }) }),
         })
         if (Option.isSome(proposal)) {

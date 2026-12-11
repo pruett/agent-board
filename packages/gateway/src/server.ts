@@ -13,12 +13,14 @@ import { FetchHttpClient, HttpClient, HttpRouter, HttpServer, HttpServerRequest 
 import { HttpApiBuilder } from "effect/http-api"
 import * as RateLimiter from "effect/persistence/RateLimiter"
 import {
+  ApprovalLive,
   Board,
   type BoardError,
   Caller,
   ClaimsLive,
   EntriesLive,
   ReadLive,
+  type ReleasePlan,
   TalkLive,
   type TaskId,
 } from "@agent-board/protocol"
@@ -100,6 +102,11 @@ export interface GatewayOptions {
   }
   /** Where `get_skill` finds skills; none when absent. */
   readonly skills?: SkillLibrary
+  /**
+   * The routes and the pipeline's order that `release_show` and `approve` plan with (the CLI's
+   * `gateway serve` reads them from this machine's config). Without one, both are refused.
+   */
+  readonly releasePlan?: ReleasePlan
   readonly limits?: Partial<RateLimits>
   /** Where a log line goes; stdout by default. */
   readonly log?: (line: string) => void
@@ -157,7 +164,7 @@ export const toVerbError = (e: { readonly _tag: string }, bot?: ResolvedBot): Ve
 
 /** The protocol's services for one call, as the bot, with `task` as its current task. */
 const protocolFor = (options: GatewayOptions, bot: ResolvedBot, task: TaskId | undefined, client: HttpClient.HttpClient) =>
-  Layer.mergeAll(TalkLive, ReadLive, EntriesLive, ClaimsLive({ wait: 0 })).pipe(
+  Layer.mergeAll(TalkLive, ReadLive, EntriesLive, ClaimsLive({ wait: 0 }), ApprovalLive.pipe(Layer.provideMerge(EntriesLive))).pipe(
     Layer.provideMerge(Layer.merge(
       Board.layer({
         url: options.board.url,
@@ -196,6 +203,7 @@ const signInWith = (options: GatewayOptions, store: BotTokenStore["Service"], cl
           ),
         note: (task) => Effect.sync(() => void (record.task = task)),
         skills: options.skills ?? noSkills,
+        releasePlan: options.releasePlan,
         noteSkill: (skill) => Effect.sync(() => void (record.skill = skill)),
       })
     })

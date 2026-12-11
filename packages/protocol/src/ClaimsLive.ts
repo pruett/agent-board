@@ -3,7 +3,7 @@ import { Duration, Effect, Layer, Option } from "effect"
 import { Board, BoardClaim } from "./Board.ts"
 import { Caller } from "./Caller.ts"
 import type { Role } from "./chain.ts"
-import { Claim, Claims, ClaimState, type FailOptions, type NextOptions, Orphan, RecordedSession } from "./Claims.ts"
+import { Claim, Claims, ClaimState, type FailOptions, type NextOptions, Orphan, RecordedSession, type StartedWorkspace } from "./Claims.ts"
 import { addressedIn, failAndRaise, finishWait, label, readyFor, toTask } from "./internal.ts"
 import type { Task } from "./Read.ts"
 
@@ -42,6 +42,9 @@ export const ClaimsLive = (options: ClaimsOptions = {}): Layer.Layer<Claims, nev
           const exclude = new Set(opts?.exclude ?? [])
           for (const ready of yield* readyFor(board, roles, projects)) {
             if (exclude.has(ready.id)) continue
+            // A task routed to an agent this caller doesn't run is left for whoever runs it.
+            const agent = ready.labels[label.agent]
+            if (opts?.agents !== undefined && agent !== undefined && !opts.agents.includes(agent)) continue
             const task = yield* toTask("next", ready).pipe(Effect.option)
             if (Option.isNone(task)) continue
             const won = yield* board.claim(ready.id).pipe(
@@ -103,8 +106,14 @@ export const ClaimsLive = (options: ClaimsOptions = {}): Layer.Layer<Claims, nev
         yield* board.removeLabels(task.id, [label.restarts, label.restartedSession])
       })
 
-      const started = Effect.fn("Claims.started")(function*(claim: Claim, where: string, session: RecordedSession) {
+      const started = Effect.fn("Claims.started")(function*(
+        claim: Claim,
+        where: string,
+        session: RecordedSession,
+        workspace?: StartedWorkspace,
+      ) {
         yield* board.addLabels(claim.task.id, {
+          ...(workspace === undefined ? {} : { [label.branch]: workspace.branch, [label.workspace]: workspace.path }),
           [label.sessionMachine]: session.machine,
           [label.sessionHost]: session.host,
           [label.sessionId]: session.id,

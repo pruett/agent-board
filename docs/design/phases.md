@@ -146,12 +146,32 @@ Labels on every phase task, for the runner and gateway to read:
 | `ab.next` | the phases still to come, `verify:claude review:codex` (`-`: open) |
 | `ab.prd` | the PRD version approved |
 | `ab.failures` | how many times it failed |
+| `ab.ticket` | the PRD's ticket (Source), on build tasks; names the branch |
 | `ab.branch`, `ab.workspace` | written by whoever makes the worktree or clone; copied to the next phase's task; fill `{{branch}}` and `{{workspace}}` |
 
 The phase prompt fills `{{prd}}`, `{{prd_version}}`, `{{org_rules}}` (the rules doc, else the
-notes) and `{{open_projects}}` when its caller passes them: protocol `phaseDocs(project)` reads
-them from the board (`prompt show <phase> --task <id>` does; the runner can spread it into
-`agentPhasePrompt`).
+notes) and `{{open_projects}}`: protocol `phaseDocs(project)` reads them from the board, for
+`prompt show <phase> --task <id>` and for every phase session the runner starts.
+
+### As built: the runner (packages/runner Runner.ts)
+
+- A task labelled `ab.phase` gets that phase's prompt; one without gets `roles.<role>.phase`'s,
+  else its role's prompt as before. Take-in labels each new thread of the owner's in main
+  `ab.phase = intake`, so the orchestrator's session gets the intake prompt.
+- Standing sessions (orchestrator, lead): the phase prompt ends with the standing text and the
+  task's id, and it is also the follow-up a running standing session is sent; no time box (one
+  session holds many tasks). A one-task session's time box runs per claim, so waiting on an
+  answer after `ask` does not count.
+- `approve` labels each build task `ab.ticket` with the PRD's ticket (its Source's `LIN-42` or
+  `#123`); the branch is then `<ticket>-<slug>-<task id>`.
+- A runner claims only tasks whose `ab.agent` has `reach = "local"` in `[agents]`, or that have no
+  `ab.agent`; a cloud agent's task stays for its cloud host or a pull bot.
+- Before a build session it makes the worktree and labels the task `ab.branch` and `ab.workspace`
+  (with the session's start line); verify and review inherit them and run in that worktree when it
+  is on the machine.
+- The gateway serves `release_show` and `approve` to owner tokens (planned with the gateway
+  machine's `[routes]` and pipeline), and `ask` takes `approval`; the CLI's remote mode has
+  `release show` and `approve`.
 
 ## Code, not prompts
 

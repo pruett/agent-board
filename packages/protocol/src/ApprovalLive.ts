@@ -4,6 +4,7 @@ import { Board, type Labels, TaskId } from "./Board.ts"
 import { Caller } from "./Caller.ts"
 import { mainChannel, ownerOnlyRefusal, projectContextChannel, workChannel } from "./chain.ts"
 import { Approval, type AgentOverride, type PendingApproval } from "./Approval.ts"
+import { prdTicket } from "./Doc.ts"
 import { Entries, projectOfNote } from "./Entries.ts"
 import { NotAllowed } from "./errors.ts"
 import { askingIds, label, taskLabels } from "./internal.ts"
@@ -173,6 +174,9 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
           }
         }
         const { order } = buildOrder(parseTasks(prd.text, plan.routes).rows)
+        // The PRD's ticket, when its Source names one (LIN-42, #123), names each build task's branch.
+        const ticket = prdTicket(prd.text)
+        const ticketLabel: Labels = ticket !== undefined && /^([A-Z][A-Z0-9]*-\d+|#\d+)$/.test(ticket) ? { [label.ticket]: ticket } : {}
         const made = new Map<string, TaskId>()
         const tasks: Array<{ row: string; id: TaskId; agent: string | undefined }> = []
         for (const row of order) {
@@ -183,6 +187,7 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
             [label.phase]: first!,
             [label.row]: row.id,
             [label.prdVersion]: String(version),
+            ...ticketLabel,
             ...(agent === undefined ? {} : { [label.agent]: agent }),
             ...(rest.length === 0 ? {} : { [label.next]: nextValue(rest.map((p) => ({ phase: p, agent: agentFor(row, p, plan.routes) }))) }),
           }
