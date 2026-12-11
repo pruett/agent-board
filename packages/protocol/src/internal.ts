@@ -153,7 +153,8 @@ export const resultReply = (board: Board["Service"], thread: TaskId, kind: "done
 
 /**
  * The owner's thread in main that a task serves: the task itself when it is one of main's threads,
- * else its parent's (or the task it asks about), up the chain. None for a task from no such thread.
+ * else its parent's (or the task it asks about), up the chain; else the thread in main its own
+ * question to the owner started (labelled `ab.about` it). None for a task from no such thread.
  */
 export const sourceOf = (board: Board["Service"], id: TaskId): Effect.Effect<Option.Option<MessageId>, BoardError> =>
   Effect.gen(function*() {
@@ -164,7 +165,8 @@ export const sourceOf = (board: Board["Service"], id: TaskId): Effect.Effect<Opt
       const up: string | undefined = t.labels[label.about] ?? t.labels[label.parent]
       at = up === undefined ? undefined : TaskId.make(up)
     }
-    return Option.none<MessageId>()
+    const started = yield* board.threads(mainChannel, { [label.about]: id })
+    return Option.fromNullishOr(started[0]?.root.id)
   })
 
 /**

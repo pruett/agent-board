@@ -1067,6 +1067,98 @@ describe("protocol-checks", () => {
     expect((await s.run("owner", Read.use((r) => r.questions()))).map((x) => x.task.id)).toEqual([q.id])
   })
 
+  check("an owner call from under a build task `plan approve` made (no owner thread above it) starts a thread in main; the owner reads and answers it, and relay reaches it (#17446)", async (s, tb) => {
+    const main = (id: MessageId) => s.run("owner", Board.use((b) => b.thread(id)))
+    // The #17446 chain: the build task approve made (no parent) → failed → retry assign → implementer ask → lead's owner call.
+    const build = await s.run("owner", Board.use((b) => b.createTask({
+      channel: workChannel("a"),
+      text: "T1 build",
+      labels: { "ab.for": "implementer", "ab.from": "owner", "ab.kind": "assign", "ab.project": "a", "ab.phase": "build", "ab.row": "T1" },
+    })))
+    const held = await s.claim("implementer")
+    expect(held.task.id).toBe(build.id)
+    await s.run("implementer", Claims.use((c) => c.fail(held, "tests red")))
+    const failed = await s.claim("lead")
+    expect(failed.task.kind).toBe("failed")
+    const ownerCallFrom = async (brief: string, question: string) => {
+      const retry = await s.talk("lead", failed.task.id, (t) => t.assign({ to: "implementer", brief }))
+      await s.talk("lead", failed.task.id, (t) => t.wait())
+      expect((await s.claim("implementer")).task.id).toBe(retry.id)
+      const asked = await s.talk("implementer", retry.id, (t) => t.ask(`${question} (implementer)`))
+      expect((await s.claim("lead")).task.id).toBe(asked.id)
+      const call = await s.talk("lead", asked.id, (t) => t.ask(question, { ownerCall: true }))
+      expect((await s.claim("orchestrator")).task.id).toBe(call.id)
+      return { retry, asked, call }
+    }
+
+    // A1, A6: the orchestrator's owner call starts a thread in main, naming the project and the question's task.
+    const one = await ownerCallFrom("retry T1", "club or retail price table?")
+    const up = await s.talk("orchestrator", one.call.id, (t) => t.ask("club or retail price table?", { ownerCall: true }))
+    expect(up.channel).toBe("main")
+    const thread = await main(MessageId.make(up.id))
+    expect(thread.root.text).toBe("❓ a: club or retail price table?")
+    expect(thread.root.labels).toMatchObject({ "ab.about": one.call.id, "ab.asking": one.call.id, "ab.owner-call": "true" })
+    expect(await s.state(one.call.id)).toBe("blocked")
+
+    // A2: the owner's inbox lists it, with its text.
+    expect((await s.run("owner", Read.use((r) => r.inbox()))).find((t) => t.id === one.call.id)?.brief).toBe("club or retail price table?")
+    expect((await s.run("owner", Read.use((r) => r.questions()))).find((q) => q.task.id === one.call.id)?.question).toBe("a: club or retail price table?")
+
+    // A3: the owner answers it by the id the inbox shows; the asking task wakes with the answer.
+    await s.run("owner", Talk.use((t) => t.answer(one.call.id, "retail")))
+    await tb.takeIn(MessageId.make(up.id))
+    expect(await s.state(one.call.id)).toBe("ready")
+    const reply = (await main(MessageId.make(up.id))).replies.findLast((m) => m.text === "retail")!
+    expect(reply.labels["ab.answers"]).toBe(one.call.id)
+    expect((await s.claim("orchestrator")).task.id).toBe(one.call.id)
+    expect((await s.run("orchestrator", Read.use((r) => r.thread(one.call.id)), { task: one.call.id })).messages.map((m) => m.text))
+      .toContain(`answer: retail (owner's reply ${reply.id})`)
+    await s.talk("orchestrator", one.call.id, (t) => t.answer(one.call.id, "retail, per the owner", reply.id))
+    expect(await s.state(one.asked.id)).toBe("ready")
+    await s.claim("lead")
+    await s.talk("lead", one.asked.id, (t) => t.answer(one.asked.id, "retail"))
+    await s.claim("implementer")
+    await s.talk("implementer", one.retry.id, (t) => t.done("used retail"))
+    expect((await s.claim("lead")).task.id).toBe(failed.task.id)
+
+    // A4: a second owner call from the same chain gets its own thread, and the orchestrator relays the owner's chat answer to it.
+    const two = await ownerCallFrom("retry T1 again", "round to cents?")
+    const up2 = await s.talk("orchestrator", two.call.id, (t) => t.ask("round to cents?", { ownerCall: true }))
+    expect(up2.id).not.toBe(up.id)
+    await s.talk("orchestrator", two.call.id, (t) => t.relay(two.call.id, "yes, cents"))
+    const relayed = (await main(MessageId.make(up2.id))).replies.findLast((m) => m.text === "yes, cents")!
+    expect(relayed.labels).toMatchObject({ "ab.from": "owner", "ab.answers": two.call.id, "ab.via": "orchestrator" })
+    await tb.takeIn(MessageId.make(up2.id))
+    expect(await s.state(two.call.id)).toBe("ready")
+
+    // A follow-up from the same question goes in the thread its first ask started, not a new one.
+    expect((await s.claim("orchestrator")).task.id).toBe(two.call.id)
+    const again = await s.talk("orchestrator", two.call.id, (t) => t.ask("round half up?", { ownerCall: true }))
+    expect(again.id).toBe(up2.id)
+    expect((await main(MessageId.make(up2.id))).replies.map((m) => m.text)).toContain("❓ round half up?")
+    expect((await s.run("owner", Read.use((r) => r.inbox()))).map((t) => t.id)).toContain(two.call.id)
+  })
+
+  check("an orchestrator's plain question from under no owner thread starts one in main, not marked an owner call", async (s) => {
+    const build = await s.run("owner", Board.use((b) => b.createTask({
+      channel: workChannel("a"),
+      text: "T1 build",
+      labels: { "ab.for": "implementer", "ab.from": "owner", "ab.kind": "assign", "ab.project": "a", "ab.phase": "build", "ab.row": "T1" },
+    })))
+    const q = await s.run("owner", Board.use((b) => b.createTask({
+      channel: "p/a",
+      text: "which region?",
+      labels: { "ab.for": "orchestrator", "ab.from": "lead", "ab.kind": "ask", "ab.project": "a", "ab.parent": build.id, "ab.about": build.id },
+    })))
+    expect((await s.claim("orchestrator")).task.id).toBe(q.id)
+    const up = await s.talk("orchestrator", q.id, (t) => t.ask("which region?"))
+    const root = (await s.run("owner", Board.use((b) => b.thread(MessageId.make(up.id))))).root
+    expect(root.channel).toBe("main")
+    expect(root.text).toBe("❓ a: which region?")
+    expect(root.labels["ab.owner-call"]).toBeUndefined()
+    expect(await s.state(q.id)).toBe("blocked")
+  })
+
   check("an orchestrator's own question to the owner blocks its request", async (s, tb) => {
     const root = await tb.request("owner request")
     expect((await s.claim("orchestrator")).task.id).toBe(root.id)
