@@ -26,7 +26,7 @@ import { BotTokenStore, isServedRole, type ResolvedBot, resolve, unservedReason 
 import { BotAuth, GatewayApi } from "./api.ts"
 import { Conflict, RateLimited, Refused, Unauthorized, Unavailable, type VerbError } from "./errors.ts"
 import { type McpDeps, mcpLayer, mcpPath, type McpRecord } from "./mcp.ts"
-import { type Protocol, scopeWords, Session, verbList, type VerbName, verbs } from "./verbs.ts"
+import { noSkills, type Protocol, scopeWords, Session, type SkillLibrary, verbList, type VerbName, verbs } from "./verbs.ts"
 
 /**
  * Calls a token may make: a bucket of `burst` refilled at `perMinute`; posting verbs also draw on a
@@ -87,8 +87,19 @@ export const clientAddress = (request: Request, peer: string | undefined): strin
 export const MAX_BODY = 64 * 1024
 
 export interface GatewayOptions {
-  /** The private board, and the gateway's own agent token for it (never the owner's). */
-  readonly board: { readonly url: string; readonly token: Redacted.Redacted<string>; readonly lease?: number }
+  /**
+   * The private board, and the gateway's own agent token for it (never the owner's), which can't
+   * reach main. `ownerToken`: a second agent token, used only for an owner token's calls, that may
+   * post in main (a request) and write the org rules doc; without it owner tokens are refused.
+   */
+  readonly board: {
+    readonly url: string
+    readonly token: Redacted.Redacted<string>
+    readonly ownerToken?: Redacted.Redacted<string> | undefined
+    readonly lease?: number
+  }
+  /** Where `get_skill` finds skills; none when absent. */
+  readonly skills?: SkillLibrary
   readonly limits?: Partial<RateLimits>
   /** Where a log line goes; stdout by default. */
   readonly log?: (line: string) => void
@@ -150,7 +161,8 @@ const protocolFor = (options: GatewayOptions, bot: ResolvedBot, task: TaskId | u
     Layer.provideMerge(Layer.merge(
       Board.layer({
         url: options.board.url,
-        token: Redacted.value(options.board.token),
+        // An owner token's calls go with the owner board token; admit refuses one when there is none.
+        token: Redacted.value(bot.caller.role === "owner" && options.board.ownerToken !== undefined ? options.board.ownerToken : options.board.token),
         from: bot.caller.role,
         ...(options.board.lease === undefined ? {} : { lease: options.board.lease }),
       }),
@@ -183,6 +195,8 @@ const signInWith = (options: GatewayOptions, store: BotTokenStore["Service"], cl
             Effect.mapError((e) => toVerbError(e as { readonly _tag: string }, bot)),
           ),
         note: (task) => Effect.sync(() => void (record.task = task)),
+        skills: options.skills ?? noSkills,
+        noteSkill: (skill) => Effect.sync(() => void (record.skill = skill)),
       })
     })
 
@@ -202,12 +216,38 @@ const BotAuthLive = (options: GatewayOptions) =>
     }),
   )
 
-/** Why the gateway refuses this bot before any verb: a role above the lead (an older orchestrator record); main stays local. */
-const admit: McpDeps["admit"] = ({ bot }) =>
-  isServedRole(bot.caller.role) ? undefined : new Refused({
-    reason: "NotAllowed",
-    message: `${unservedReason(bot.caller.role) ?? `the gateway doesn't serve the ${bot.caller.role}`}; revoke ${bot.tokenId}`,
-  })
+/**
+ * Why the gateway refuses this token before any verb: an orchestrator's (an older record; its work in
+ * main stays local), or an owner's when the gateway has no owner board token.
+ */
+const admitWith = (options: GatewayOptions): McpDeps["admit"] => ({ bot }) => {
+  if (!isServedRole(bot.caller.role)) {
+    return new Refused({
+      reason: "NotAllowed",
+      message: `${unservedReason(bot.caller.role) ?? `the gateway doesn't serve the ${bot.caller.role}`}; revoke ${bot.tokenId}`,
+    })
+  }
+  if (bot.caller.role === "owner" && options.board.ownerToken === undefined) {
+    return new Refused({
+      reason: "NotAllowed",
+      message: "this gateway takes no owner tokens: its [gateway] ownerBoardToken is not set (docs/gateway.md)",
+    })
+  }
+  return undefined
+}
+
+/** Owner tokens call only the verbs marked for them; bot tokens never call the owner's. */
+const whoRefusal = (name: VerbName, role: string): Refused | undefined => {
+  const who = verbs[name].who ?? "bots"
+  if (who === "owner" && role !== "owner") {
+    return new Refused({ reason: "NotAllowed", message: `${name} is the owner's: only an owner token may call it` })
+  }
+  if (who === "bots" && role === "owner") {
+    const mine = verbList.filter((v) => v.who === "owner" || v.who === "any").map((v) => v.name)
+    return new Refused({ reason: "NotAllowed", message: `${name} is a bot's verb; an owner token calls ${mine.join(", ")}` })
+  }
+  return undefined
+}
 
 /**
  * Runs one verb for both front ends (HTTP and MCP): refuse a role the gateway doesn't serve, charge
@@ -218,6 +258,7 @@ const verbRunner = (options: GatewayOptions) =>
   Effect.gen(function*() {
     const limiter = yield* RateLimiter.RateLimiter
     const limits = { ...defaultLimits, ...options.limits }
+    const admit = admitWith(options)
     const charge = (key: string, limit: number, window: Duration.Duration) =>
       limiter.consume({ algorithm: "token-bucket", onExceeded: "fail", key, limit, window }).pipe(
         Effect.asVoid,
@@ -238,7 +279,7 @@ const verbRunner = (options: GatewayOptions) =>
       Effect.gen(function*() {
         const v = verbs[name]
         const session = yield* Session
-        const refused = admit(session)
+        const refused = admit(session) ?? whoRefusal(name, session.bot.caller.role)
         if (refused !== undefined) return yield* refused
         yield* chargeCall(session)
         if (v.posting) yield* charge(`posts:${session.bot.tokenId}`, limits.postingPerMinute, Duration.minutes(1))
@@ -290,7 +331,7 @@ const McpLive = (options: GatewayOptions, write: (line: string) => void, now: ()
   Layer.unwrap(Effect.gen(function*() {
     const signIn = signInWith(options, yield* BotTokenStore, yield* HttpClient.HttpClient)
     const { run, chargeCall } = yield* verbRunner(options)
-    return mcpLayer({ signIn, admit, runVerb: run, chargeCall, recordOf, incident: incidentLogger(options, write, now) })
+    return mcpLayer({ signIn, admit: admitWith(options), runVerb: run, chargeCall, recordOf, incident: incidentLogger(options, write, now) })
   }))
 
 const HealthLive = HttpApiBuilder.group(GatewayApi, "health", (handlers) => handlers.handle("healthz", () => Effect.succeed({ ok: true as const })))
@@ -427,6 +468,7 @@ export const makeGateway = <E>(
       verb: verbOf(incoming.url, record),
       ...(record.via === undefined ? {} : { via: record.via }),
       task: record.task ?? null,
+      ...(record.skill === undefined ? {} : { skill: record.skill }),
       status: response.status,
       ms: Math.round(performance.now() - started),
       ...(tag === undefined ? {} : { error: tag }),

@@ -22,6 +22,9 @@ const P = "alpha"
 const OTHER = "beta"
 const GATEWAY_TOKEN = "cli-remote-gateway-token-".repeat(3)
 const GATEWAY_CAN = { "p/": "all", "context/": ["read", "post", "react", "label"] }
+/** The gateway's owner board token, for owner tokens' calls (the rules doc, a request). */
+const OWNER_BOARD_TOKEN = "cli-remote-owner-board-token-".repeat(3)
+const OWNER_CAN = { main: ["post", "label"], "p/": ["read", "post", "react", "label"], "context/": ["read", "post", "react", "label"] }
 
 let w: World
 let store: Context.Context<BotTokenStore>
@@ -77,15 +80,25 @@ let second: string
 
 beforeAll(async () => {
   const hash = await Effect.runPromise(hashToken(GATEWAY_TOKEN))
+  const ownerHash = await Effect.runPromise(hashToken(OWNER_BOARD_TOKEN))
   w = new World("remote", {
     projects: [P, OTHER],
-    boardEnv: { BOARD_TOKENS: JSON.stringify({ [hash]: { id: "token:agent:gateway", handle: "gateway", can: GATEWAY_CAN } }) },
+    boardEnv: {
+      BOARD_TOKENS: JSON.stringify({
+        [hash]: { id: "token:agent:gateway", handle: "gateway", can: GATEWAY_CAN },
+        [ownerHash]: { id: "token:agent:gateway-owner", handle: "gateway-owner", can: OWNER_CAN },
+      }),
+    },
   })
   await w.setup()
   mkdirSync(join(w.dir, "bot-cfg"))
   store = await Effect.runPromise(Layer.build(BotTokenStore.layerMemory).pipe(Effect.scoped))
   gw = makeGateway(
-    { board: { url: w.board.url, token: Redacted.make(GATEWAY_TOKEN) }, log: (line) => lines.push(line) },
+    {
+      board: { url: w.board.url, token: Redacted.make(GATEWAY_TOKEN), ownerToken: Redacted.make(OWNER_BOARD_TOKEN) },
+      limits: { postingPerMinute: 100 },
+      log: (line) => lines.push(line),
+    },
     Layer.succeedContext(store),
   )
   server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req, srv) => gw.fetch(req, srv.requestIP(req)?.address) })
@@ -203,6 +216,51 @@ describe("remote mode: context", () => {
   })
 })
 
+describe("remote mode: the PRD and the rules doc", () => {
+  test("prd show, update and append go through the gateway and print as direct mode does; a stale write is refused", async () => {
+    const leadToken = await token("lead", P)
+    const draft = join(w.dir, "prd-draft.md")
+    writeFileSync(draft, "## Goal\n\nRetry the client.\n")
+    const empty = await w.ab(["prd", "show"], bot(leadToken))
+    expect(empty).toMatchObject({ code: 0, stdout: "", stderr: `no PRD for ${P} yet (v0): write one with prd update --version 0\n` })
+    const first = await w.ab(["prd", "update", "--file", draft, "--version", "0", "--reason", "first draft"], bot(leadToken))
+    expect(first.code).toBe(0)
+    expect(first.stdout).toStartWith(`PRD of ${P} v0 → v1`)
+    const appended = await w.ab(["prd", "append", "Log", "found the flaky test", "--version", "1", "--json"], bot(implToken))
+    expect(JSON.parse(appended.stdout)).toMatchObject({ project: P, doc: "prd", from: 1, version: 2 })
+    for (const args of [["prd", "show"], ["prd", "show", "--json"]]) {
+      const local = await w.ab(args, sessionOf(w, "implementer", P))
+      expect(local.code).toBe(0)
+      expect(await w.ab(args, bot(implToken))).toEqual(local)
+    }
+    expect(await w.ok(["prd", "show"], bot(implToken))).toContain("## Log\n\nfound the flaky test")
+    const stale = await w.ab(["prd", "update", "--file", draft, "--version", "1", "--reason", "late", "--json"], bot(leadToken))
+    expect(stale.code).toBe(1)
+    expect(JSON.parse(stale.stderr).error.tag).toBe("StaleVersion")
+    const elsewhere = await w.ab(["prd", "show", "--project", OTHER], bot(leadToken))
+    expect(elsewhere.stderr).toBe(`agent-board: prd_show refused: prd_show: this token works in project ${P}, not ${OTHER}\n`)
+  })
+
+  test("rules show prints as direct mode does; rules update is the owner's: a bot's is refused, an owner token's lands", async () => {
+    for (const args of [["rules", "show"], ["rules", "show", "--json"]]) {
+      const local = await w.ab(args, sessionOf(w, "implementer", P))
+      expect(local.code).toBe(0)
+      expect(await w.ab(args, bot(implToken))).toEqual(local)
+    }
+    const version = JSON.parse(await w.ok(["rules", "show", "--json"], bot(implToken))).version as number
+    const rules = join(w.dir, "rules.md")
+    writeFileSync(rules, "## Rules\n\n- Branch per task.\n")
+    const update = ["rules", "update", "--file", rules, "--version", String(version), "--reason", "branch rule"]
+    const refused = await w.ab(update, bot(await token("lead", P)))
+    expect(refused).toMatchObject({ code: 1, stdout: "" })
+    expect(refused.stderr).toBe("agent-board: rules_update refused: rules_update is the owner's: only an owner token may call it\n")
+    const owner = await w.ab(update, bot(await token("owner")))
+    expect(owner.code).toBe(0)
+    expect(owner.stdout).toStartWith(`rules doc of the org v${version} → v${version + 1}`)
+    expect(await w.ok(["rules", "show"], bot(implToken))).toContain("- Branch per task.")
+  })
+})
+
 describe("remote mode: local-only commands", () => {
   test("runner, up, map, board serve, token and the rest say they need the board's machine, and do nothing", async () => {
     for (const args of [["runner"], ["up"], ["map"], ["board", "serve"], ["token", "list"], ["gateway", "serve"], ["request", "x"], ["setting", "set", "repo", "x"]]) {
@@ -228,8 +286,10 @@ describe("remote mode: local-only commands", () => {
     expect(commandPath(["inbox", "--json"])).toBe("inbox")
     expect(commandPath(["map", "--help"])).toBeUndefined()
     expect(commandPath([])).toBeUndefined()
-    for (const ok of ["inbox", "thread 12", "done x", "context show", "context"]) expect(worksRemotely(ok)).toBe(true)
-    for (const no of ["runner", "up", "map", "board serve", "token new", "context remove", "context history", "role show", "config show"]) {
+    for (const ok of ["inbox", "thread 12", "done x", "context show", "context", "prd show", "prd append", "rules update", "skill show", "prd"]) {
+      expect(worksRemotely(ok)).toBe(true)
+    }
+    for (const no of ["runner", "up", "map", "board serve", "token new", "context remove", "context history", "role show", "config show", "skill list"]) {
       expect(worksRemotely(no)).toBe(false)
     }
   })

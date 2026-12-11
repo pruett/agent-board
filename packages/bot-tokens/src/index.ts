@@ -1,5 +1,5 @@
 /**
- * Per-bot tokens: each token stands for one bot with a fixed role (a lead or a contributor),
+ * Per-bot tokens: each token stands for one bot with a fixed role (a lead or a contributor; or the owner, with no project),
  * project and machine name, set when the owner issues it. The gateway resolves a bearer
  * token to a `Caller` from the record alone, so a bot never claims its own role.
  *
@@ -15,27 +15,26 @@ import * as Crypto from "effect/crypto/Digest"
 import { Caller, type Role } from "@agent-board/protocol"
 
 /**
- * The roles a stored token record may name: every role but the owner's. Older records may name the
- * orchestrator; such a token is never issued now, and the gateway refuses it (`isServedRole`).
+ * The roles a stored token record may name. Older records may name the orchestrator; such a token is
+ * never issued now, and the gateway refuses it (`isServedRole`).
  */
-export const storedRoles = ["orchestrator", "lead", "implementer", "reviewer", "researcher"] as const satisfies ReadonlyArray<Role>
+export const storedRoles = ["orchestrator", "lead", "implementer", "reviewer", "researcher", "owner"] as const satisfies ReadonlyArray<Role>
 export const BotRole = Schema.Literals(storedRoles)
 export type BotRole = typeof BotRole.Type
 
 /**
- * The roles a bot token is issued for, and the gateway serves: a lead and the contributors. Cloud
- * bots never stand for the orchestrator or the owner, whose work is in main, which stays local.
+ * The roles a token is issued for, and the gateway serves: a lead and the contributors (bots, each in
+ * one project), and the owner (no project), whose token only files requests and edits the rules doc
+ * over the gateway. Never the orchestrator, whose work is in main, which stays local.
  */
-export const botRoles = ["lead", "implementer", "reviewer", "researcher"] as const satisfies ReadonlyArray<BotRole>
+export const botRoles = ["lead", "implementer", "reviewer", "researcher", "owner"] as const satisfies ReadonlyArray<BotRole>
 
-/** Whether the gateway serves a token with this role: a lead or a contributor. */
+/** Whether the gateway serves a token with this role: a lead, a contributor or the owner. */
 export const isServedRole = (role: Role): boolean => (botRoles as ReadonlyArray<Role>).includes(role)
 
 /** Why a token for this role is never issued nor served, or none when it is. */
 export const unservedReason = (role: string): string | undefined =>
-  role === "owner"
-    ? "a bot token can't be the owner's: the owner signs in with the board's own token"
-    : role === "orchestrator"
+  role === "orchestrator"
     ? "a bot token can't be the orchestrator's: cloud bots are leads and contributors, and the orchestrator's work is in main, which stays local"
     : undefined
 
@@ -54,7 +53,7 @@ export type StoredBotToken = {
   readonly hash: string
   readonly label: string
   readonly role: BotRole
-  /** None only on an older orchestrator record; every token issued now has one. */
+  /** None for an owner token (and an older orchestrator record); every bot token has one. */
   readonly project: Option.Option<string>
   readonly machine: string
   readonly created: Date
@@ -185,7 +184,8 @@ const checkIssue = (o: IssueOptions): Effect.Effect<{ role: BotRole; project: Op
     if (!(botRoles as ReadonlyArray<string>).includes(o.role)) return yield* invalid(`role must be one of ${botRoles.join(", ")}`)
     const role = o.role as BotRole
     const project = o.project === undefined || o.project === "" ? Option.none<string>() : Option.some(o.project)
-    if (Option.isNone(project)) return yield* invalid(`a ${role} works in one project: give --project`)
+    if (role === "owner" && Option.isSome(project)) return yield* invalid("an owner token works in no project: drop --project")
+    if (role !== "owner" && Option.isNone(project)) return yield* invalid(`a ${role} works in one project: give --project`)
     if (Option.isSome(project) && !projectShape.test(project.value)) {
       return yield* invalid("project must be lowercase letters, digits and -")
     }

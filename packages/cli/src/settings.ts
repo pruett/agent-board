@@ -561,6 +561,10 @@ export const GatewayTable = Schema.Struct({
     description:
       "The gateway's own agent token for the board, \"op://vault/item/field\" or \"$NAME\": one of [board] tokens, whose can reaches p/ and context/ but not main (never the owner's token). Never printed.",
   })),
+  ownerBoardToken: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1, { message: "must be a token, $NAME or op://" })).annotate({
+    description:
+      "A second agent token for the board, used only for owner tokens' calls (a request in main, the org rules doc): one of [board] tokens whose can reaches main (post) and context/. Without it the gateway refuses owner tokens. Never printed.",
+  })),
   ratePerMinute: Schema.optionalKey(PerMinute.annotate({ description: "Calls a bot token may make per minute; default 60." })),
   rateBurst: Schema.optionalKey(PerMinute.annotate({ description: "Calls a bot token may make at once before the per-minute rate applies; default 20." })),
   postingPerMinute: Schema.optionalKey(PerMinute.annotate({
@@ -576,6 +580,8 @@ export type GatewayConfig = {
   readonly hostname: string
   readonly boardUrl: string
   readonly boardToken: Redacted.Redacted<string>
+  /** For owner tokens' calls; none: owner tokens are refused. */
+  readonly ownerBoardToken: Option.Option<Redacted.Redacted<string>>
   readonly limits: { readonly perMinute: number; readonly burst: number; readonly postingPerMinute: number }
 }
 
@@ -607,11 +613,16 @@ export const decodeGatewayConfig = (
   }
   const token = resolveWritten(t.boardToken, env, raw)
   if (Result.isFailure(token)) return Effect.fail(new Refused({ message: `config file ${path}: [gateway] boardToken: ${token.failure}` }))
+  const ownerToken = t.ownerBoardToken === undefined ? undefined : resolveWritten(t.ownerBoardToken, env, raw)
+  if (ownerToken !== undefined && Result.isFailure(ownerToken)) {
+    return Effect.fail(new Refused({ message: `config file ${path}: [gateway] ownerBoardToken: ${ownerToken.failure}` }))
+  }
   return Effect.succeed(Option.some({
     port: t.port ?? defaultGatewayPort,
     hostname: t.hostname ?? "127.0.0.1",
     boardUrl: boardUrl.success,
     boardToken: Redacted.make(token.success),
+    ownerBoardToken: ownerToken === undefined ? Option.none() : Option.some(Redacted.make(ownerToken.success)),
     limits: { perMinute: t.ratePerMinute ?? 60, burst: t.rateBurst ?? 20, postingPerMinute: t.postingPerMinute ?? 10 },
   }))
 }

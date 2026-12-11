@@ -213,11 +213,24 @@ export type PhaseFile = typeof PhaseFile.Type
 export const PipelineFile = Schema.Struct({ order: Schema.Array(Schema.String) })
 export type PipelineFile = typeof PipelineFile.Type
 
-/** One phase as loaded: its `phase.toml`, its `prompt.md`, and its other Markdown files by stem (`prd`). */
+/**
+ * A skill: a folder with a `SKILL.md`, named by its folder. `description` is its front matter's (or
+ * its first line of text); `text` is the whole file; `source` says where it was found, for logs.
+ */
+export interface Skill {
+  readonly name: string
+  readonly description: string
+  readonly text: string
+  readonly source: string
+}
+
+/** One phase as loaded: its `phase.toml`, its `prompt.md`, its other Markdown files by stem (`prd`), and its skills. */
 export interface Phase {
   readonly config: PhaseFile
   readonly prompt: string
   readonly files: Readonly<Record<string, string>>
+  /** The skills shipped with the phase (`phases/<name>/skills/<skill>/SKILL.md`), the machine's over them. */
+  readonly skills?: ReadonlyArray<Skill>
 }
 
 /** Every phase, the pipeline's order and the intents: shipped defaults with the machine's files over them. */
@@ -240,6 +253,8 @@ export interface AgentsConfig {
   readonly phases?: PhaseSet
   /** Why the phases could not be read at all; only a session of a role with a `phase` fails with it. */
   readonly phasesError?: string
+  /** The task repo's skills, read from a session's workspace (`.agents/skills`, else `.claude/skills`). */
+  readonly repoSkills?: (workspace: string) => ReadonlyArray<Skill>
 }
 
 /** The agents file could not be read, or names something it does not define. */

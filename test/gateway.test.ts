@@ -115,7 +115,7 @@ describe("gateway: who may call", () => {
     const bot = await token("lead", P)
     const auth = { authorization: `Bearer ${bot.plaintext}` }
     expect((await gw.fetch(new Request("http://gateway.test/healthz"))).status).toBe(200)
-    for (const path of ["/api/board/channels", "/api/board/messages", "/inspector", "/", "/v1/request", "/v1/triage", "/v1/relay"]) {
+    for (const path of ["/api/board/channels", "/api/board/messages", "/inspector", "/", "/v1/triage", "/v1/relay"]) {
       const r = await gw.fetch(new Request(`http://gateway.test${path}`, { headers: auth }))
       expect([404, 405]).toContain(r.status)
       const p = await gw.fetch(new Request(`http://gateway.test${path}`, { method: "POST", headers: auth, body: "{}" }))
@@ -528,16 +528,18 @@ describe("gateway: the PRD and the rules doc", () => {
     await gw.dispose()
   })
 
-  test("rules_show reads the org rules doc; rules_update writes it on the version read, refused for a contributor", async () => {
+  test("rules_show reads the org rules doc for any token; rules_update is the owner's: a lead or contributor is refused", async () => {
     const gw = gateway({ postingPerMinute: 100 })
     const lead = await token("lead", P)
     const before = (await call(gw, "rules_show", lead.plaintext)).body
     expect(before).toMatchObject({ doc: "rules" })
-    const r = await call(gw, "rules_update", lead.plaintext, { text: "## Rules\n\n- Branch per task.\n", version: before.version, reason: "branch rule" })
-    expect(r).toMatchObject({ status: 200, body: { doc: "rules", version: before.version + 1 } })
-    const impl = await token("implementer", P)
-    const refused = await call(gw, "rules_update", impl.plaintext, { text: "x", version: before.version + 1, reason: "x" })
-    expect(refused.body).toMatchObject({ reason: "NotAllowed" })
+    expect(before.project).toBeUndefined()
+    for (const role of ["lead", "implementer"]) {
+      const bot = await token(role, P)
+      const refused = await call(gw, "rules_update", bot.plaintext, { text: "x", version: before.version, reason: "x" })
+      expect(refused).toMatchObject({ status: 403, body: { _tag: "Refused", reason: "NotAllowed", message: "rules_update is the owner's: only an owner token may call it" } })
+    }
+    expect((await call(gw, "rules_show", lead.plaintext)).body.version).toBe(before.version)
     await gw.dispose()
   })
 })
@@ -560,6 +562,7 @@ describe("[gateway] in config.toml", () => {
       hostname: "127.0.0.1",
       boardUrl: url,
       boardToken: "t".repeat(40),
+      ownerBoardToken: Option.none(),
       limits: { perMinute: 60, burst: 20, postingPerMinute: 10 },
     })
   })

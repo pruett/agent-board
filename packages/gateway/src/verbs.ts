@@ -10,6 +10,9 @@
  * project and that the bot holds its claim; then by the protocol's own chain rules for its Caller.
  * What a bot posts is untrusted text: capped in size, free of control characters, and stored as
  * plain text, never interpreted.
+ *
+ * An owner token (no project) calls only what its verbs' `who` allows it: `request`, the rules doc
+ * and `get_skill`; a bot token never calls those marked `owner`.
  */
 import { Context, DateTime, Effect, Option, Schema } from "effect"
 import {
@@ -55,6 +58,28 @@ import { Conflict, Refused, type VerbError } from "./errors.ts"
 /** The protocol's services, as the bot, over the gateway's own board token. */
 export type Protocol = Talk | Read | Entries | Claims | Board | Caller
 
+/** A skill as `get_skill` gives it; where it was found goes only in the log. */
+export interface SkillFound {
+  readonly name: string
+  readonly description: string
+  readonly text: string
+  readonly source: string
+}
+
+/**
+ * Where `get_skill` finds skills (docs/design/phases.md, "Access, push and pull"): the phases' skills,
+ * then the project's repo's. The CLI's `gateway serve` gives one; without it there are none.
+ */
+export interface SkillLibrary {
+  /** The skill of this name for a token in `project` (none for an owner token), if there is one. */
+  readonly find: (name: string, project: string | undefined) => SkillFound | undefined
+  /** Every skill name there, for a refusal that says what there is. */
+  readonly names: (project: string | undefined) => ReadonlyArray<string>
+}
+
+/** No skills: a gateway that was given no library. */
+export const noSkills: SkillLibrary = { find: () => undefined, names: () => [] }
+
 /** The call being served: the bot its token stands for, and a way to run the protocol as it. */
 export class Session extends Context.Service<Session, {
   readonly bot: ResolvedBot
@@ -65,6 +90,10 @@ export class Session extends Context.Service<Session, {
   ) => Effect.Effect<A, VerbError>
   /** The task this call is on, for its log line. */
   readonly note: (task: string) => Effect.Effect<void>
+  /** Where skills are found. */
+  readonly skills: SkillLibrary
+  /** The skill this call fetched, for its log line. */
+  readonly noteSkill: (skill: string) => Effect.Effect<void>
 }>()("@agent-board/gateway/Session") {}
 
 // ---------------------------------------------------------------------------------------------
@@ -114,6 +143,11 @@ export interface VerbSpec<Name extends string, P extends Schema.Top, S extends S
   readonly success: S
   /** Posts to the board: counted against the tighter posting rate limit too. */
   readonly posting: boolean
+  /**
+   * Which tokens may call it: `bots` (a lead's or a contributor's; the default), `owner` (only an
+   * owner token), or `any`.
+   */
+  readonly who?: "bots" | "owner" | "any"
   readonly handler: (input: P["Type"]) => Effect.Effect<S["Type"], VerbError, Session>
 }
 
@@ -433,6 +467,8 @@ const SectionIn = Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9 _-]{
 
 /** A document as `prd_show` and `rules_show` give it. */
 export const DocShown = Schema.Struct({
+  /** The PRD's project; absent for the rules doc. */
+  project: Schema.optionalKey(Schema.String),
   doc: DocKey,
   version: Schema.Number,
   text: Schema.String,
@@ -442,13 +478,18 @@ export const DocShown = Schema.Struct({
 
 /** What a document write did: the version replaced, the new one, the running tasks told. */
 export const DocChanged = Schema.Struct({
+  /** The PRD's project; absent for the rules doc. */
+  project: Schema.optionalKey(Schema.String),
   doc: DocKey,
   from: Schema.Number,
   version: Schema.Number,
   notified: Schema.Array(Schema.String),
 })
 
-const shown = (d: DocVersion): typeof DocShown.Type => ({
+const projectOf = (scope: ScopeType) => (scope === "org" ? {} : { project: scope.project })
+
+const shown = (scope: ScopeType) => (d: DocVersion): typeof DocShown.Type => ({
+  ...projectOf(scope),
   doc: d.key,
   version: d.version,
   text: d.text,
@@ -456,7 +497,13 @@ const shown = (d: DocVersion): typeof DocShown.Type => ({
   by: Option.getOrNull(d.by),
 })
 
-const changed = (w: DocWritten): typeof DocChanged.Type => ({ doc: w.key, from: w.from, version: w.to, notified: [...w.notified] })
+const changed = (scope: ScopeType) => (w: DocWritten): typeof DocChanged.Type => ({
+  ...projectOf(scope),
+  doc: w.key,
+  from: w.from,
+  version: w.to,
+  notified: [...w.notified],
+})
 
 /** A stale write is a conflict the bot fixes by re-reading. */
 const staleIsConflict = <A, E>(effect: Effect.Effect<A, E | StaleVersion, Protocol>) =>
@@ -467,7 +514,7 @@ const staleIsConflict = <A, E>(effect: Effect.Effect<A, E | StaleVersion, Protoc
     ),
   )
 
-const docRead = (scope: ScopeType) => asBot(Entries.use((e) => e.doc(scope))).pipe(Effect.map(shown))
+const docRead = (scope: ScopeType) => asBot(Entries.use((e) => e.doc(scope))).pipe(Effect.map(shown(scope)))
 
 const prd_show = verb({
   name: "prd_show",
@@ -493,7 +540,7 @@ const prd_update = verb({
   handler: ({ project, text, version, reason }) =>
     Effect.gen(function*() {
       const p = yield* projectFor(project, "prd_update")
-      return changed(yield* asBot(staleIsConflict(Entries.use((e) => e.docUpdate({ project: p }, text, version, reason)))))
+      return changed({ project: p })(yield* asBot(staleIsConflict(Entries.use((e) => e.docUpdate({ project: p }, text, version, reason)))))
     }),
 })
 
@@ -507,7 +554,7 @@ const prd_append = verb({
   handler: ({ project, section, text, version }) =>
     Effect.gen(function*() {
       const p = yield* projectFor(project, "prd_append")
-      return changed(yield* asBot(staleIsConflict(Entries.use((e) => e.docAppend({ project: p }, section, text, version)))))
+      return changed({ project: p })(yield* asBot(staleIsConflict(Entries.use((e) => e.docAppend({ project: p }, section, text, version)))))
     }),
 })
 
@@ -517,24 +564,82 @@ const rules_show = verb({
   payload: Schema.Struct({}),
   success: DocShown,
   posting: false,
+  who: "any",
   handler: () => docRead("org"),
 })
 
 const rules_update = verb({
   name: "rules_update",
   description:
-    "Replace the org rules doc with text, on the version you read with rules_show; a stale version is refused (Conflict, stale_version). Only a role that may change context (not a contributor) may; running tasks are told.",
+    "The owner's: replace the org rules doc with text, on the version you read with rules_show; a stale version is refused (Conflict, stale_version). Only an owner token may; running tasks in every project are told.",
   payload: Schema.Struct({ text: Text, version: VersionIn, reason: Reason }),
   success: DocChanged,
   posting: true,
+  who: "owner",
   handler: ({ text, version, reason }) =>
-    asBot(staleIsConflict(Entries.use((e) => e.docUpdate("org", text, version, reason)))).pipe(Effect.map(changed)),
+    asBot(staleIsConflict(Entries.use((e) => e.docUpdate("org", text, version, reason)))).pipe(Effect.map(changed("org"))),
+})
+
+// ---------------------------------------------------------------------------------------------
+// The owner's request, and skills.
+
+const request = verb({
+  name: "request",
+  description:
+    "The owner's: file a request, as `agent-board request` does: a new thread in main from the owner, which Jev classifies and the orchestrator takes up. Only an owner token may; answers the thread's id.",
+  payload: Schema.Struct({ text: Text }),
+  success: TaskRef,
+  posting: true,
+  who: "owner",
+  handler: ({ text }) =>
+    Effect.gen(function*() {
+      const session = yield* Session
+      const ref = yield* asBot(TalkService.use((t) => t.request(text)))
+      yield* session.note(ref.id)
+      return ref
+    }),
+})
+
+/** A skill's name: its folder's. */
+const SkillNameIn = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, { message: "must be a skill name" }))
+
+/** A skill as `get_skill` gives it. */
+export const SkillShown = Schema.Struct({ name: Schema.String, description: Schema.String, text: Schema.String })
+
+const get_skill = verb({
+  name: "get_skill",
+  description:
+    "A skill's full text (its SKILL.md), by the name your prompt's skills list gives: the phase's skills, then your project's repo's. Read it when its case comes up and follow it. task: the task you fetch it for, logged with the skill.",
+  payload: Schema.Struct({ name: SkillNameIn, task: Schema.optionalKey(TaskIdIn) }),
+  success: SkillShown,
+  posting: false,
+  who: "any",
+  handler: ({ name, task }) =>
+    Effect.gen(function*() {
+      const session = yield* Session
+      yield* session.noteSkill(name)
+      if (task !== undefined) {
+        // A bot's task must be in its reach; an owner token's is only noted.
+        if (session.bot.caller.role === "owner") yield* session.note(task)
+        else yield* visible(task)
+      }
+      const project = Option.getOrUndefined(session.bot.caller.project)
+      const found = session.skills.find(name, project)
+      if (found === undefined) {
+        const there = session.skills.names(project)
+        return yield* refuse(
+          "NotFound",
+          `no skill ${name}${there.length === 0 ? "; there are none" : `; there are: ${there.join(", ")}`}`,
+        )
+      }
+      return { name: found.name, description: found.description, text: found.text }
+    }),
 })
 
 /**
- * The verb table: every verb a bot may call, by name. Not here, on purpose: request, relay, triage,
- * questions, settings and role edits (the owner's and orchestrator's in main), and anything else
- * that touches main.
+ * The verb table: every verb a token may call, by name, each with who may (`who`). Not here, on
+ * purpose: relay, triage, questions, settings and role edits (the orchestrator's in main), and
+ * anything else that reads main. `request` is there for an owner token only.
  */
 export const verbs = {
   inbox,
@@ -556,6 +661,8 @@ export const verbs = {
   prd_append,
   rules_show,
   rules_update,
+  request,
+  get_skill,
 } as const
 
 export type Verbs = typeof verbs

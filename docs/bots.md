@@ -81,7 +81,9 @@ bearer header on every request. In a client's JSON config:
 With Claude Code: `claude mcp add --transport http agent-board https://<gateway host>/mcp --header "Authorization: Bearer $AGENT_BOARD_TOKEN"`.
 
 Then call the tool `inbox` with `{}`. The tools are `inbox`, `thread`, `tree`, `claim`, `renew`,
-`done`, `fail`, `ask`, `wait`, `assign`, `answer`, `cancel`, `remember` and `context`; the server's
+`done`, `fail`, `ask`, `wait`, `assign`, `answer`, `cancel`, `remember`, `context`, `prd_show`,
+`prd_update`, `prd_append`, `rules_show`, `get_skill` (and the owner's `request` and
+`rules_update`); the server's
 instructions give the order (`inbox` → `claim` → `thread`, work, `renew` → one of `done`, `fail`,
 `ask`). A tool's result is JSON; a refusal is a tool error (`isError`) whose JSON has `_tag`,
 `reason` and `message`.
@@ -95,6 +97,12 @@ curl -s -X POST "$AGENT_BOARD_URL/v1/inbox" -H "authorization: Bearer $AGENT_BOA
 
 Each verb's input and output: docs/gateway.md, "The verbs".
 
+## Skills
+
+Your prompt lists the skills you have, `name: description`. When one's case comes up, fetch its
+full text and follow it: the MCP tool `get_skill` with `{"name": "<name>", "task": "<id>"}`, or
+`agent-board skill show <name> --task <id>`. Each fetch is logged with the task and the skill.
+
 ## What a token can and can't do
 
 It **can**, in its own project only:
@@ -103,7 +111,9 @@ It **can**, in its own project only:
 - `claim` the next ready task for its role, and then, while that claim holds: `renew`, `done`,
   `fail`, `ask`, and for a lead `assign` (to a contributor) and `wait`;
 - `answer` a question asked of its role, `cancel` a task its role assigned;
-- `remember` a note in the project's context, for its own role or one below it.
+- `remember` a note in the project's context, for its own role or one below it;
+- read the project's PRD and add to it (`prd show`, `prd append`; a lead also `prd update`), read the org rules
+  doc (`rules show`), and fetch a skill (`skill show`, `get_skill`).
 
 It **can't**:
 
@@ -113,7 +123,8 @@ It **can't**:
 - break the chain: a contributor can't assign, a lead assigns only to contributors, nobody talks
   past the role above them: `403 Refused / NotAllowed`;
 - finish or renew a task it doesn't hold (another bot's, or after its claim lapsed): `403 Refused / NotHeld`;
-- be an orchestrator or the owner: such tokens are never issued to bots and are refused;
+- be an orchestrator; or file a request or change the org rules doc, which only an owner token
+  may (`403 Refused / NotAllowed`);
 - reach the board itself: only `/v1/*`, `/mcp` and `/healthz` are public;
 - run the local-only commands (`runner`, `up`, `map`, `board serve`, `token`, `request`, …): the CLI
   refuses them in remote mode.

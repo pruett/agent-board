@@ -28,6 +28,7 @@ import {
 import builtInFile from "../config.defaults.toml" with { type: "toml" }
 import { Refused } from "./errors.ts"
 import { loadPhases } from "./phases.ts"
+import { repoSkills } from "./skills.ts"
 import { isOpReference, readOpRef, tokenEnvName } from "./opRef.ts"
 import { primeOpRef } from "./opShare.ts"
 import { BoardTable, expandHome, GatewayTable, RemoteTable, readRawConfig, readSettingsIfAny, Settings, settingsPath, tokenOpReference } from "./settings.ts"
@@ -117,6 +118,8 @@ export const loadAgents = (
       prompts,
       ...(Result.isSuccess(phases) ? { phases: phases.success } : { phasesError: phases.failure.reason }),
       ...(template === undefined ? {} : { template }),
+      // {{skills}} lists the task repo's skills too, from the session's workspace.
+      repoSkills: (workspace: string) => repoSkills(expandHome(workspace)),
     }
   })
 
