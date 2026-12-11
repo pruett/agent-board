@@ -240,7 +240,9 @@ done = '`agent-board done "<result>"`: what changed, where, how you checked it'
 |---|---|
 | `harnesses.<name>` | An agent program: `command`, its default `model` id (when the role and the board name none), the `modelFlag` before a model id (default `--model`), `printArgs` a headless run puts before the prompt (default `-p`), `promptArgs` an interactive run puts right before it (Devin: `["--"]`), `env` |
 | `models.<name>` | A short model name: the `harness` that runs it and the `id` passed (none: the harness's default) |
-| `roles.<role>` | `model` (a `models` name or a raw id; wins over the board's `<role>.model`), `harness`, `command` (replaces the harness's), `args`, `env`, `promptFile` or inline `prompt` (wins over the board's role description) |
+| `roles.<role>` | `model` (a `models` name or a raw id; wins over the board's `<role>.model`), `harness`, `command` (replaces the harness's), `args`, `env`, `promptFile` or inline `prompt` (wins over the board's role description), `phase` (its sessions get that phase's `prompt.md` as their whole head, in place of `prompt.template`) |
+| `agents.<name>` | An agent a phase's task may go to: `reach` (`local`, `push` or `pull`), `skills` (`cli`, `mcp` or `inline`), `about` (shown in the intake prompt). Built in: `claude`, `codex`, `devin-cloud` |
+| `routes` | The default agent per kind of task: `<phase> = "<agent>"` or `<phase>.<area> = "<agent>"` (`build.web`); no route: open for any bot to claim. Intake fills each PRD Tasks row's agent from these |
 | `env` | Variables every session gets. A value `"$NAME"` is read from the runner's environment, and `"op://vault/item/field"` from 1Password by the runner: it reaches the session, shows as `[hidden]` in the prompt and is cut out of logs; one the runner cannot read fails the task with why |
 | `templateFile`, `defaultHarness` | The prompt template, a file (wins over `prompt.template`); the harness a role uses when nothing names one (`claude`) |
 | `prompt` | Every text a prompt is made of, built in from the defaults; override any one: `template` (`{{role}}`, `{{env}}`, `{{commands}}`, `{{role_prompt}}`, `{{notes}}`, `{{task}}`, `{{manual}}`), `idle` (the idle orchestrator's text), `commands.<verb>` (one line per verb), `reading`, `finishing` (`{{finishing_verbs}}`), `standing`, `notes`, `task.*` (the task section's headings and lines), `roles.<role>` (the built-in role prompts, below the board's description). A text is a string (a `'''` multi-line string for several lines) or an array of lines |
@@ -250,6 +252,15 @@ still work). The agent settings layer over the built-in defaults (`packages/cli/
 arrays and values are replaced; a key can be replaced but not removed (TOML has no null). Roles themselves are fixed by the protocol
 (who may assign, ask and answer whom); everything about how each one runs is here.
 `agent-board prompt show <role> [--task <id>]` prints the command and prompt a session would get.
+
+**Phases** (docs/design/phases.md): intake → build → verify → review → ship → learn, each a folder
+shipped in `packages/cli/phases/<name>/` (`phase.toml` with `name`, `takes`, `output`, `time_box`;
+`prompt.md`; intake's `prd.md`, the PRD template), the order in `pipeline.toml` and the intents
+(`meaning`, `goes_to`, `do`) in `packages/protocol/intents.toml`. Files in
+`~/.config/agent-board/phases/<name>/` replace the shipped ones (`phase.toml` key by key), a new
+folder there adds a phase, and `~/.config/agent-board/pipeline.toml` and `intents.toml` layer over
+the shipped ones key by key. `agent-board prompt show <phase> [--task <id>]` prints a phase's
+prompt with what the runner can fill filled; placeholders it cannot fill yet stay as written.
 
 **3. Talk to it as the owner** (outside a session the caller is the owner). You talk in threads in
 `main`; the orchestrator's runner reacts 👀 and makes the thread itself the orchestrator's task,

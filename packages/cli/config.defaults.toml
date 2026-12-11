@@ -48,13 +48,42 @@ id = "claude-haiku-5-5"
 [models.codex]
 harness = "codex"
 
-# Per role: model, harness, args, env, prompt. None built in.
+# The agents a phase's task may go to (docs/design/phases.md, "Agents and routes"): reach is local
+# (a runner here starts it), push (a cloud host starts it) or pull (it claims through the gateway);
+# skills is cli, mcp or inline; about is shown beside it in the intake prompt.
+[agents.claude]
+reach = "local"
+skills = "cli"
+about = "Claude, this machine"
+
+[agents.codex]
+reach = "local"
+skills = "cli"
+about = "Codex, this machine; a different model family from claude"
+
+[agents.devin-cloud]
+reach = "push"
+skills = "mcp"
+about = "Devin, cloud"
+
+# The default agent per kind of task: <phase> = "<agent>", or <phase>.<area> for a phase whose tasks
+# differ by area. Intake fills each Tasks row's agent from these; the owner can change any at
+# approval. A kind with no route is open for any bot to claim.
+[routes]
+build.web = "devin-cloud"
+build.backend = "claude"
+verify = "claude"
+review = "codex"
+
+# Per role: model, harness, args, env, prompt, and phase (a folder under phases/ whose prompt.md
+# the role's sessions get as their whole head, in place of prompt.template). None built in.
 [roles]
 
 # Variables every session gets. None built in.
 [env]
 
-# Every text a session's prompt is made of. Placeholders are {{name}}; see buildPrompt.
+# Every text a session's prompt is made of. Placeholders are {{name}}; see buildPrompt. A role with
+# a phase gets packages/cli/phases/<phase>/prompt.md instead (see buildPhasePrompt), with none of these.
 [prompt]
 template = '''
 You are the {{role}} in agent-board: owner → orchestrator → one lead per project → contributors

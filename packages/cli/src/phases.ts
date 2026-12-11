@@ -1,0 +1,145 @@
+/**
+ * The phases (docs/design/phases.md, "Phases"): each a folder with `phase.toml`, `prompt.md` and any
+ * other Markdown files its prompt names (intake's `prd.md`), the pipeline's order in
+ * `pipeline.toml`, and the intents in `intents.toml`. Shipped in the binary from `packages/cli/phases/`
+ * (and `packages/protocol/intents.toml`); the machine's files in `~/.config/agent-board/` win over
+ * them:
+ *
+ *     phases/<name>/phase.toml   merged over the shipped one key by key
+ *     phases/<name>/*.md         each replaces the shipped file of that name
+ *     pipeline.toml              merged key by key (so `order` is replaced whole)
+ *     intents.toml               merged key by key, per intent
+ *
+ * A folder under `phases/` that ships with nothing is a new phase; it needs its own phase.toml and
+ * prompt.md. Read with the agents config for every session, so an edit applies to the next one.
+ */
+import { Effect, FileSystem, Path, Result, Schema } from "effect"
+import { builtInIntents, IntentsFile } from "@agent-board/protocol"
+import { AgentsError, mergeLayers, type Phase, PhaseFile, type PhaseSet, PipelineFile } from "@agent-board/runner"
+import pipelineToml from "../phases/pipeline.toml" with { type: "toml" }
+import intakeToml from "../phases/intake/phase.toml" with { type: "toml" }
+import intakePrompt from "../phases/intake/prompt.md" with { type: "text" }
+import intakePrd from "../phases/intake/prd.md" with { type: "text" }
+import buildToml from "../phases/build/phase.toml" with { type: "toml" }
+import buildPrompt from "../phases/build/prompt.md" with { type: "text" }
+import verifyToml from "../phases/verify/phase.toml" with { type: "toml" }
+import verifyPrompt from "../phases/verify/prompt.md" with { type: "text" }
+import reviewToml from "../phases/review/phase.toml" with { type: "toml" }
+import reviewPrompt from "../phases/review/prompt.md" with { type: "text" }
+import shipToml from "../phases/ship/phase.toml" with { type: "toml" }
+import shipPrompt from "../phases/ship/prompt.md" with { type: "text" }
+import learnToml from "../phases/learn/phase.toml" with { type: "toml" }
+import learnPrompt from "../phases/learn/prompt.md" with { type: "text" }
+import { parseToml } from "./toml.ts"
+
+/** One shipped phase: its phase.toml as data and its Markdown files by name. */
+interface Shipped {
+  readonly toml: unknown
+  readonly md: Readonly<Record<string, string>>
+}
+
+/** The shipped phases, by name. */
+export const shippedPhases: Readonly<Record<string, Shipped>> = {
+  intake: { toml: intakeToml, md: { "prompt.md": intakePrompt, "prd.md": intakePrd } },
+  build: { toml: buildToml, md: { "prompt.md": buildPrompt } },
+  verify: { toml: verifyToml, md: { "prompt.md": verifyPrompt } },
+  review: { toml: reviewToml, md: { "prompt.md": reviewPrompt } },
+  ship: { toml: shipToml, md: { "prompt.md": shipPrompt } },
+  learn: { toml: learnToml, md: { "prompt.md": learnPrompt } },
+}
+
+/** The shipped pipeline.toml, as data. */
+export const shippedPipeline: unknown = pipelineToml
+
+const failed = (reason: string) => new AgentsError({ reason })
+
+const oneLine = (error: Schema.SchemaError) => error.message.replace(/\n\s*/g, " ")
+
+/** A TOML file as data; `{}` when there is none. */
+const readToml = (path: string) =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    if (!(yield* fs.exists(path).pipe(Effect.orElseSucceed(() => false)))) return {}
+    const text = yield* fs.readFileString(path).pipe(Effect.mapError((e) => failed(`could not read ${path}: ${e.message}`)))
+    const parsed = parseToml(text)
+    if (Result.isFailure(parsed)) return yield* failed(`${path} is not TOML`)
+    return parsed.success
+  })
+
+/** The Markdown files in a folder, by name; none when there is no folder. */
+const readMarkdown = (dir: string) =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    if (!(yield* fs.exists(dir).pipe(Effect.orElseSucceed(() => false)))) return {}
+    const names = (yield* fs.readDirectory(dir).pipe(Effect.mapError((e) => failed(`could not read ${dir}: ${e.message}`))))
+      .filter((name) => name.endsWith(".md"))
+    const out: Record<string, string> = {}
+    for (const name of names) {
+      out[name] = yield* fs.readFileString(path.join(dir, name)).pipe(
+        Effect.mapError((e) => failed(`could not read ${path.join(dir, name)}: ${e.message}`)),
+      )
+    }
+    return out
+  })
+
+/** The folders under the machine's `phases/`; none when it has none. */
+const machinePhaseNames = (dir: string) =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    if (!(yield* fs.exists(dir).pipe(Effect.orElseSucceed(() => false)))) return []
+    const names = yield* fs.readDirectory(dir).pipe(Effect.mapError((e) => failed(`could not read ${dir}: ${e.message}`)))
+    const out: Array<string> = []
+    for (const name of names) {
+      const info = yield* fs.stat(path.join(dir, name)).pipe(Effect.option)
+      if (info._tag === "Some" && info.value.type === "Directory") out.push(name)
+    }
+    return out
+  })
+
+/** One phase: the shipped files with the machine's over them. */
+const loadPhase = (name: string, dir: string) =>
+  Effect.gen(function*() {
+    const path = yield* Path.Path
+    const shipped = shippedPhases[name]
+    const tomlPath = path.join(dir, "phase.toml")
+    const decoded = Schema.decodeUnknownResult(PhaseFile)(mergeLayers(shipped?.toml ?? {}, yield* readToml(tomlPath)))
+    if (Result.isFailure(decoded)) return yield* failed(`phase ${name}: ${tomlPath}: ${oneLine(decoded.failure)}`)
+    if (decoded.success.name !== name) {
+      return yield* failed(`phase ${name}: ${tomlPath} names it ${decoded.success.name}; name and folder must match`)
+    }
+    const md = { ...shipped?.md, ...(yield* readMarkdown(dir)) }
+    const prompt = md["prompt.md"]
+    if (prompt === undefined) return yield* failed(`phase ${name}: no prompt.md in ${dir}`)
+    const files = Object.fromEntries(
+      Object.entries(md).filter(([file]) => file !== "prompt.md").map(([file, text]) => [file.slice(0, -".md".length), text]),
+    )
+    const phase: Phase = { config: decoded.success, prompt, files }
+    return phase
+  })
+
+/**
+ * The phases, the pipeline's order and the intents, from the shipped files and the machine's in
+ * `dir` (the folder that holds config.toml).
+ */
+export const loadPhases = (dir: string): Effect.Effect<PhaseSet, AgentsError, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function*() {
+    const path = yield* Path.Path
+    const phasesDir = path.join(dir, "phases")
+    const names = [...new Set([...Object.keys(shippedPhases), ...(yield* machinePhaseNames(phasesDir))])]
+    const phases: Record<string, Phase> = {}
+    for (const name of names) phases[name] = yield* loadPhase(name, path.join(phasesDir, name))
+
+    const pipelinePath = path.join(dir, "pipeline.toml")
+    const pipeline = Schema.decodeUnknownResult(PipelineFile)(mergeLayers(shippedPipeline, yield* readToml(pipelinePath)))
+    if (Result.isFailure(pipeline)) return yield* failed(`${pipelinePath}: ${oneLine(pipeline.failure)}`)
+    const unknown = pipeline.success.order.filter((name) => phases[name] === undefined)
+    if (unknown.length > 0) return yield* failed(`${pipelinePath}: order names no such phase: ${unknown.join(", ")}`)
+
+    const intentsPath = path.join(dir, "intents.toml")
+    const intents = Schema.decodeUnknownResult(IntentsFile)(mergeLayers(builtInIntents, yield* readToml(intentsPath)))
+    if (Result.isFailure(intents)) return yield* failed(`${intentsPath}: ${oneLine(intents.failure)}`)
+
+    return { order: pipeline.success.order, phases, intents: intents.success }
+  })

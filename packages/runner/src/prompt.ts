@@ -10,10 +10,23 @@
  * `{{manual}}` (the CLI's full manual). An unknown placeholder is left as it is. The smaller texts
  * have their own: `{{finishing_verbs}}` in `finishing`; `{{task_id}}`, `{{from}}`, `{{for}}`,
  * `{{channel}}`, `{{project}}` and `{{kind}}` in `task`.
+ *
+ * A role with a `phase` gets that phase's prompt instead (`buildPhasePrompt`): its `prompt.md` is the
+ * whole head, with no template, Environment or Commands section.
  */
 import { DateTime, Option, Result } from "effect"
-import { allowedVerbs, type Note, type Role, type Thread, type Verb, verbs } from "@agent-board/protocol"
-import { AgentsError, type AgentsFile, joinText, type Text } from "./agents.ts"
+import {
+  allowedVerbs,
+  intentKinds,
+  type IntentsFile,
+  type Note,
+  parseProposalLine,
+  type Role,
+  type Thread,
+  type Verb,
+  verbs,
+} from "@agent-board/protocol"
+import { AgentsError, type AgentsFile, joinText, type PhaseSet, type Text } from "./agents.ts"
 
 /** The prompt's texts, resolved: each a plain string, every one present. */
 export interface PromptTexts {
@@ -188,3 +201,103 @@ const taskSection = (thread: Thread, texts: PromptTexts): string => {
 }
 
 const section = (heading: string, body: string): string => `## ${heading}\n\n${body.trim()}`
+
+/** What a phase's prompt is assembled from. */
+export interface PhasePromptInput {
+  /** The phases, as loaded. */
+  readonly phases: PhaseSet
+  /** The phase the session is for: a key of `phases.phases`. */
+  readonly phase: string
+  /** The agents file, for `[agents]` and `[routes]`. */
+  readonly file: AgentsFile
+  /** The role the session runs as; notes aimed at another role are left out. */
+  readonly role?: Role
+  /** Notes from context; until the org rules doc exists they fill `{{org_rules}}`. */
+  readonly notes?: ReadonlyArray<Note>
+  /** The task and its thread; without one (a preview) the task's placeholders stay as they are. */
+  readonly thread?: Thread
+  /** Where the session runs. */
+  readonly workspace?: string
+}
+
+/**
+ * The session prompt for a phase: the phase's `prompt.md` is the whole head (docs/design/phases.md,
+ * "Prompts"), with the placeholders the runner can fill today filled and any other left as it is.
+ *
+ * Filled: `{{phase}}`; `{{routes}}` (from `[routes]` and `[agents]`); `{{other_intents}}` (each
+ * intent's `do` from intents.toml, those with one); `{{<stem>_template}}` for each other Markdown file
+ * in the phase's folder (`{{prd_template}}` from prd.md); `{{org_rules}}` (the board's notes for the
+ * role, until the org rules doc exists; nothing when there are none). With a task: `{{task_row}}`
+ * (its brief), `{{task_id}}` (when the brief is a PRD Tasks row, its first cell), `{{project}}`,
+ * `{{request}}` (the owner's words, for a request the owner
+ * filed), and from the classifier's line in its thread `{{intent}}`, `{{probability}}`,
+ * `{{jev_project}}` and `{{intent_meaning}}`. With a workspace: `{{workspace}}`.
+ */
+export const buildPhasePrompt = (input: PhasePromptInput): Result.Result<string, AgentsError> => {
+  const phase = input.phases.phases[input.phase]
+  if (phase === undefined) {
+    const known = Object.keys(input.phases.phases)
+    return Result.fail(new AgentsError({ reason: `no phase ${input.phase} (there are: ${known.join(", ") || "none"})` }))
+  }
+  const notes = (input.notes ?? []).filter((note) => note.role === undefined || note.role === input.role)
+  const values: Record<string, string> = {
+    phase: input.phase,
+    routes: routesText(input.file, input.phases.order),
+    other_intents: otherIntents(input.phases.intents),
+    org_rules: notes.length === 0 ? "" : section("Notes", notes.map((note) => `- ${note.text.trim()}`).join("\n")),
+    ...Object.fromEntries(Object.entries(phase.files).map(([stem, text]) => [`${stem}_template`, text.trim()])),
+    ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
+    ...(input.thread === undefined ? {} : taskValues(input.thread, input.phases.intents)),
+  }
+  return Result.succeed(fill(phase.prompt, values).replace(/\n{3,}/g, "\n\n").trim() + "\n")
+}
+
+/** The task's placeholders, and the classifier's proposal when its thread has one. */
+const taskValues = (thread: Thread, intents: IntentsFile): Record<string, string> => {
+  const { task } = thread
+  const proposal = thread.messages.map((m) => parseProposalLine(m.text)).find(Option.isSome)
+  // A brief that is a PRD Tasks row (`T1 | what | files | after | agent`) names the row's id.
+  const rowId = /^([A-Za-z0-9-]+)\s*\|/.exec(task.brief.trim())?.[1]
+  return {
+    ...(rowId === undefined ? {} : { task_id: rowId }),
+    task_row: task.brief.trim(),
+    ...Option.match(task.project, { onNone: () => ({}), onSome: (project) => ({ project }) }),
+    ...(task.kind === "request" ? { request: task.brief.trim() } : {}),
+    ...(proposal === undefined ? {} : {
+      intent: proposal.value.intent,
+      probability: proposal.value.probability.toFixed(2),
+      jev_project: Option.match(proposal.value.project, { onNone: () => "", onSome: (p) => `, project ${p}` }),
+      intent_meaning: intents[proposal.value.intent].meaning,
+    }),
+  }
+}
+
+/** Each intent that has a `do`, one line each: `- rule: update the org rules ...`. */
+export const otherIntents = (intents: IntentsFile): string =>
+  intentKinds.filter((k) => intents[k].do.trim() !== "").map((k) => `- ${k}: ${intents[k].do.trim()}`).join("\n")
+
+/**
+ * The routes as the intake reads them, one line per kind of task in the pipeline's order, then
+ * "anything else → open for any bot to claim":
+ *
+ *     - build in web      → devin-cloud  (Devin, cloud)
+ *     - review            → codex        (local)
+ */
+export const routesText = (file: AgentsFile, order: ReadonlyArray<string> = []): string => {
+  const routes = Object.entries(file.routes ?? {})
+  const rank = (phase: string) => (order.includes(phase) ? order.indexOf(phase) : order.length)
+  const rows = routes
+    .map((route, i) => ({ route, i }))
+    .sort((a, b) => rank(a.route[0]) - rank(b.route[0]) || a.i - b.i)
+    .flatMap(({ route: [phase, to] }) =>
+      typeof to === "string" ? [[phase, to] as const] : Object.entries(to).map(([area, agent]) => [`${phase} in ${area}`, agent] as const)
+    )
+  const kindWidth = Math.max(0, ...rows.map(([kind]) => kind.length))
+  const agentWidth = Math.max(0, ...rows.map(([, agent]) => agent.length))
+  const lines = rows.map(([kind, agent]) => {
+    const entry = file.agents?.[agent]
+    const about = entry === undefined ? "no [agents] entry" : entry.about ?? entry.reach
+    return `- ${kind.padEnd(kindWidth)}  → ${agent.padEnd(agentWidth)}  (${about})`
+  })
+  return [...lines, `- ${"anything else".padEnd(kindWidth)}  → open for any bot to claim`].join("\n")
+}

@@ -1,0 +1,3 @@
+# The default order of the phases (docs/design/phases.md, "Phases"). An agent may enter at any
+# phase. ~/.config/agent-board/pipeline.toml replaces the order.
+order = ["intake", "build", "verify", "review", "ship", "learn"]

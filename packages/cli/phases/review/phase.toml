@@ -1,0 +1,5 @@
+# The review phase (docs/design/phases.md, "Phases"). A phase never names its agent.
+name = "review"
+takes = "a verified PR"
+output = "a verdict: approve, or the problems, each with where and why"
+time_box = "30m"

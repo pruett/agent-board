@@ -4,27 +4,43 @@
  * decides which verbs the orchestrator may use on that request (see `assignable`). A classifier
  * (Jev) may propose an intent first; the orchestrator confirms or corrects it.
  */
-import { Context, type Effect, type Option, Schema } from "effect"
+import { Context, type Effect, Option, Schema } from "effect"
+import intentsFile from "../intents.toml" with { type: "toml" }
 
-/** Every intent, in the order shown to the orchestrator and to a classifier. */
+/** Every intent, in the order shown to the orchestrator and to a classifier. `intents.toml` defines each. */
 export const intentKinds = ["question", "work", "change", "rule", "close", "unclear"] as const
 
 /** One intent. */
 export const IntentKind = Schema.Literals(intentKinds)
 export type IntentKind = typeof IntentKind.Type
 
+/** One intent's entry in `intents.toml`: what it means, where it goes, what the intake does with it. */
+export const IntentEntry = Schema.Struct({
+  /** What the intent means: Jev's criteria and the CLI's help. */
+  meaning: Schema.String,
+  /** Where a request with this intent goes. */
+  goes_to: Schema.String,
+  /** What the intake session does with it; empty when the intake prompt itself says. */
+  do: Schema.String,
+})
+export type IntentEntry = typeof IntentEntry.Type
+
+/** `intents.toml`: one entry per intent, every intent present. */
+export const IntentsFile = Schema.Struct(
+  Object.fromEntries(intentKinds.map((k) => [k, IntentEntry])) as { readonly [K in IntentKind]: typeof IntentEntry },
+)
+export type IntentsFile = typeof IntentsFile.Type
+
+/** The shipped intents, from `packages/protocol/intents.toml`; a malformed file fails at load. */
+export const builtInIntents: IntentsFile = Schema.decodeUnknownSync(IntentsFile)(intentsFile)
+
 /**
  * What each intent means: the one wording the role text, the CLI's help and a classifier's criteria
- * all use, so they never drift apart.
+ * all use, so they never drift apart. From `intents.toml`.
  */
-export const intentMeaning: Record<IntentKind, string> = {
-  question: "The owner wants an answer, such as a status or how something works; nothing is to be built or changed.",
-  work: "The owner wants new work done: something built, fixed, researched or written.",
-  change: "The owner changes, redirects, hurries or stops work that is already under way.",
-  rule: "The owner states a standing instruction for later work, such as how to name branches or what always needs a review.",
-  close: "The owner says a project is finished or should be shut down.",
-  unclear: "The message does not say what the owner wants, even to a careful reader.",
-}
+export const intentMeaning: Record<IntentKind, string> = Object.fromEntries(
+  intentKinds.map((k) => [k, builtInIntents[k].meaning]),
+) as Record<IntentKind, string>
 
 /** The intents the orchestrator may assign a lead from, in a project the intent names. */
 export const assignable: ReadonlyArray<IntentKind> = ["work", "change"]
@@ -77,6 +93,17 @@ export const proposalValue = (p: Proposal): string =>
 export const proposalLine = (p: Proposal): string =>
   `proposed intent: ${p.intent} (p ${p.probability.toFixed(2)})${p.project._tag === "Some" ? `, project ${p.project.value}` : ""}. ` +
   "A classifier's guess: confirm or correct it with `agent-board triage`."
+
+/** The proposal in a line `proposalLine` wrote, or none when the text is not one. */
+export const parseProposalLine = (text: string): Option.Option<Proposal> => {
+  const m = /^proposed intent: ([a-z]+) \(p ([0-9.]+)\)(?:, project ([a-z0-9][a-z0-9-]*))?\./.exec(text.trim())
+  if (m === null || !(intentKinds as ReadonlyArray<string>).includes(m[1]!)) return Option.none()
+  return Option.some({
+    intent: m[1] as IntentKind,
+    probability: Number(m[2]),
+    project: Option.fromNullishOr(m[3]),
+  })
+}
 
 /**
  * Proposes an intent for a new request of the owner's, before the orchestrator reads it. Optional:
