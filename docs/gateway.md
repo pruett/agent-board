@@ -181,6 +181,11 @@ bot ──https──▶ Cloudflare edge ──▶ cloudflared (LaunchAgent) ─
    ```sh
    agent-board up                       # starts gateway serve in HQ's logs tab (ab-gateway), if it isn't running
    cloudflared service install
+   # cloudflared 2026.12.0 writes the agent with no arguments, so it only prints "use `cloudflared tunnel run`"
+   # and exits 1; add them and reload (seen 2026-12-11):
+   P=~/Library/LaunchAgents/com.cloudflare.cloudflared.plist
+   plutil -insert ProgramArguments.1 -string tunnel "$P" && plutil -insert ProgramArguments.2 -string run "$P"
+   launchctl bootout gui/$(id -u) "$P"; launchctl bootstrap gui/$(id -u) "$P"
    launchctl print gui/$(id -u)/com.cloudflare.cloudflared | grep -E 'state|pid'
    cloudflared tunnel info agent-board-gw                 # lists a connector once it is up; needs cert.pem
    rm ~/.cloudflared/cert.pem                             # the 1Password copy from step 4 is the one you keep
