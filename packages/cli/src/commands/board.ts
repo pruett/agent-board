@@ -39,7 +39,7 @@ export const serve = Command.make(
     }))
   }),
 ).pipe(Command.withDescription(
-  "Serve the board on this machine, on Postgres, at the config file's url, until stopped, logging a line per request (--quiet for errors only); all settings in config.toml: the top-level token and [board] (databaseUrl, port, files, ownerId, ownerHandle, tokens)",
+  "Serve the board on this machine, on Postgres, at the config file's url, until stopped, logging a line per request (--quiet for errors only); all settings in config.toml: the top-level token and [board] (databaseUrl, port, hostname, files, ownerId, ownerHandle, tokens)",
 ))
 
 

@@ -388,6 +388,10 @@ export const BoardTable = Schema.Struct({
       description: "The port to listen on; default the url's port.",
     }),
   ),
+  hostname: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)).annotate({
+    description:
+      "The address to listen on; default 127.0.0.1 whatever the url, so the board is reachable only from this machine. Set it to listen wider: a Tailscale address, or 0.0.0.0 for every interface.",
+  })),
   files: Schema.optionalKey(Schema.String.annotate({
     description: "Where attachments are kept; default ~/.local/state/agent-board/files.",
   })),
@@ -421,6 +425,8 @@ export type BoardConfig = {
   /** The board's URL, from the top-level `url`. */
   readonly url: string
   readonly port: number
+  /** `[board] hostname`, when set: the address to listen on instead of loopback. */
+  readonly hostname?: string
   readonly files: string
   readonly databaseUrl: Redacted.Redacted<string>
   /** Whether `databaseUrl` is \`defaultDatabaseUrl\` because \`[board]\` names none. */
@@ -472,6 +478,7 @@ const decodeBoardConfigNow = (
   return Effect.succeed(Option.some({
     url: url.success,
     port,
+    ...(table.success.hostname === undefined ? {} : { hostname: table.success.hostname }),
     files: expandHome(table.success.files ?? `${stateDir(env)}/files`),
     databaseUrl: Redacted.make(databaseUrl),
     databaseDerived,

@@ -90,13 +90,14 @@ was built around.
     (`cloudflared service install` on Linux).
   - The board gets no public hostname. The Mac's CLI, the Rex palette and `needs-you` reach it
     over Tailscale.
-  - **Don't** set the VM's `[board]` url to the tailnet name. `board serve` binds 127.0.0.1 only
-    when the url is loopback and **0.0.0.0** otherwise, and it has no listen-address setting (the
-    gateway has `[gateway] hostname`, `packages/cli/src/settings.ts:554`; the board does not,
-    `packages/board-server/src/index.ts:72-77`). On a VM with a public IP that puts the board on the
-    internet. Keep the VM's url `http://localhost:8788/api/board` and publish it to the tailnet with
-    `tailscale serve` (inference); the Mac's url is then `https://<vm>.<tailnet>.ts.net/api/board`.
-    Add a provider firewall that drops all inbound but Tailscale as a second guard.
+  - `board serve` listens on 127.0.0.1 whatever the VM's `[board]` url says (since #16776; before,
+    a url that wasn't loopback made it listen on **0.0.0.0**, which on a VM with a public IP put the
+    board on the internet). It listens wider only when `[board] hostname` is set, as the gateway does
+    with `[gateway] hostname`. Two ways to reach it from the tailnet: keep the default and publish
+    the port with `tailscale serve` (inference; the Mac's url is then
+    `https://<vm>.<tailnet>.ts.net/api/board`), or set `[board] hostname` to the VM's Tailscale
+    address. Never set it to `0.0.0.0` on the VM. Add a provider firewall that drops all inbound but
+    Tailscale as a second guard.
 
 ## 2. Runner + agent sessions
 

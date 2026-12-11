@@ -23,7 +23,7 @@ export type ServeOptions = {
   readonly url: string
   /** The port to listen on. */
   readonly port: number
-  /** The interface to listen on. Default: the URL's host when it is a loopback name, else every interface. */
+  /** The address to listen on. Default: loopback (`defaultHostname`), whatever the URL; wider only when set. */
   readonly hostname?: string
   /** The Postgres connection string. Never printed: see `describeDatabase`. */
   readonly databaseUrl: Redacted.Redacted<string>
@@ -71,11 +71,19 @@ export class ServeError extends Schema.TaggedError<ServeError>()("ServeError", {
 
 const loopback = new Set(["localhost", "127.0.0.1", "[::1]", "::1"])
 
-/** Where to listen when nothing says: the URL's host if it is this machine only, else everywhere. */
+/**
+ * Where to listen when nothing says: always this machine only. The URL's own address when it is a
+ * loopback one (so `http://[::1]:8788` is served on ::1), else 127.0.0.1: a public URL (a tailnet
+ * name, a domain) never widens the listener by itself.
+ */
 export const defaultHostname = (url: string): string => {
   const host = new URL(url).hostname
-  return loopback.has(host) ? (host === "localhost" ? "127.0.0.1" : host.replace(/^\[|\]$/g, "")) : "0.0.0.0"
+  return loopback.has(host) && host !== "localhost" ? host.replace(/^\[|\]$/g, "") : "127.0.0.1"
 }
+
+/** Where `serve` listens: the `hostname` asked for (a Tailscale address, 0.0.0.0), else `defaultHostname`. */
+export const listenHostname = (options: Pick<ServeOptions, "url" | "hostname">): string =>
+  options.hostname ?? defaultHostname(options.url)
 
 /** A connection string without its password, for logs: `postgres://user@host:5432/db`. */
 export const describeDatabase = (connectionString: string): string => {
@@ -232,7 +240,7 @@ export const serve = (options: ServeOptions): Effect.Effect<Serving, ServeError,
         }),
     })
     const fetch = logRequests((request) => team.fetch(request), log)
-    const hostname = options.hostname ?? defaultHostname(options.url)
+    const hostname = listenHostname(options)
     const server = yield* Effect.acquireRelease(
       Effect.try({
         // idleTimeout 0: long polls and the event stream stay open as long as the client wants.

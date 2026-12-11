@@ -55,6 +55,7 @@ token = "…"                                 # the board's one token, for the o
 [board]
 # databaseUrl = "postgres://you@localhost:5418/agent_board" # default: agent_board on the brew service, as you
 # port = 8788                               # default: the url's port
+# hostname = "127.0.0.1"                    # the address to listen on (the default, whatever the url)
 # files = "~/.local/state/agent-board/files" # attachments
 # ownerId = "token:user:pruett"             # who the token signs in as (the default)
 # ownerHandle = "pruett"                    # (the default)
@@ -72,8 +73,8 @@ start `board serve`. An explicit `databaseUrl` wins over the default; `up` start
 only for a database on this machine.
 
 `agent-board board serve` runs the server alone. It applies Board's schema on start
-(`autoMigrate`; Board needs no Postgres extension), listens on 127.0.0.1 when the url is loopback,
-and prints the backend, schema version, files folder and URL (the database URL without its
+(`autoMigrate`; Board needs no Postgres extension), listens on 127.0.0.1 whatever the url (set `[board] hostname` to listen wider: a Tailscale address,
+or `0.0.0.0` for every interface), and prints the backend, schema version, files folder and URL (the database URL without its
 password). When Postgres is not running it says so: `could not reach Postgres at
 postgres://you@localhost:5418/agent_board (connection refused): is it running? agent-board up starts
 it (brew services start postgresql@18)`; when the database is missing, that `agent-board up`

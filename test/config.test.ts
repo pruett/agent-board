@@ -14,7 +14,7 @@ import { defaultMachine, detectHost, hostSlug, MachineName, platformLayer, readS
 import { type MachineIdDeps, readMachineId } from "../packages/cli/src/machineId.ts"
 import { encodeToml, parseToml } from "../packages/cli/src/toml.ts"
 import { backupName, pgDumpTarget, toPrune } from "../packages/cli/src/backup.ts"
-import { databaseFailure, defaultHostname, describeDatabase, messageOf, serve } from "@agent-board/board-server"
+import { databaseFailure, defaultHostname, describeDatabase, listenHostname, messageOf, serve } from "@agent-board/board-server"
 import { sha256Hex } from "@board/auth-token"
 import { TestClock } from "effect/testing"
 import { clearOpCache, readOpRef } from "../packages/cli/src/opRef.ts"
@@ -660,10 +660,23 @@ describe("board-config", () => {
       expect(describeDatabase("host=db password=s3cret")).not.toContain("s3cret")
     })
 
-    test("listens on loopback when the url is loopback, else everywhere", () => {
+    test("listens on loopback whatever the url; wider only when [board] hostname says so", () => {
       expect(defaultHostname("http://localhost:8788/api/board")).toBe("127.0.0.1")
       expect(defaultHostname("http://127.0.0.1:8788/api/board")).toBe("127.0.0.1")
-      expect(defaultHostname("https://board.example/api/board")).toBe("0.0.0.0")
+      expect(defaultHostname("http://[::1]:8788/api/board")).toBe("::1")
+      expect(defaultHostname("https://board.example/api/board")).toBe("127.0.0.1")
+      expect(defaultHostname("http://vm.tailnet.ts.net:8788/api/board")).toBe("127.0.0.1")
+      expect(defaultHostname("http://203.0.113.7:8788/api/board")).toBe("127.0.0.1")
+
+      // From config.toml to the listener: no hostname is loopback, an explicit one is used as written.
+      const listening = (board: Record<string, unknown>) => {
+        const exit = decode({ url: "https://board.example/api/board", board: { databaseUrl: "postgres://localhost/board", ...board } })
+        return listenHostname(Option.getOrThrow(Exit.isSuccess(exit) ? exit.value : Option.none()))
+      }
+      expect(listening({})).toBe("127.0.0.1")
+      expect(listening({ hostname: "100.64.0.7" })).toBe("100.64.0.7")
+      expect(listening({ hostname: "0.0.0.0" })).toBe("0.0.0.0")
+      expect(refusal(decode({ url: "https://board.example/api/board", board: { hostname: "" } }))).toContain("hostname")
     })
   })
 
