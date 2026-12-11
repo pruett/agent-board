@@ -10,7 +10,7 @@ import { Refused } from "../errors.ts"
 import { planRoutes } from "./approve.ts"
 import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { expandHome, readBoardConfig, readGatewayConfig, readSettingsIfAny, settingsPath } from "../settings.ts"
+import { expandHome, readBoardConfig, readWorkday, readGatewayConfig, readSettingsIfAny, settingsPath } from "../settings.ts"
 import { phaseNames, skillLibrary } from "../skills.ts"
 
 /** Refuse unless the owner runs it: an agent session never serves the gateway. */
@@ -50,6 +50,8 @@ export const serve = Command.make(
     const plan = yield* planRoutes
     // get_skill: the phases' skills, then a project's checkout here (<defaultRoot>/<project>), if any.
     const settings = yield* readSettingsIfAny(path)
+    // ask's default: the owner's working day from [owner] workday here.
+    const workday = yield* readWorkday(path)
     const configDir = dirname(path)
     const skills = skillLibrary({
       configDir,
@@ -67,6 +69,7 @@ export const serve = Command.make(
           limits: config.limits,
           skills,
           planRoutes: plan,
+          workday,
         },
         layerPostgresUrl(board.value.databaseUrl),
       )

@@ -3,7 +3,7 @@
 export const label = {
   /** Task root: the role it is for. */
   for: "ab.for",
-  /** Task root: the role that made it. */
+  /** Task root: the role that made it. On a reply in main: `default`, when the board answered a question with its default. */
   from: "ab.from",
   /** Task root: request, assign, ask or failed. */
   kind: "ab.kind",
@@ -25,6 +25,13 @@ export const label = {
    * On an owner-call ask an agent answered: the message id of the owner's reply it passed on.
    */
   response: "ab.response",
+  /**
+   * Question (an ask's root, or the `❓` message in main): the answer it takes when nobody answers by
+   * `ab.due` (`ask --default`). The take-in sweep posts it in main as a reply labelled `ab.from` `default`.
+   */
+  default: "ab.default",
+  /** Question with `ab.default`: when it is answered with it, in milliseconds since the epoch (Workday.ts `dueAt`). */
+  due: "ab.due",
   /** Ask root (or the owner's question in main): only the owner can answer it (`ask --owner-call`). */
   ownerCall: "ab.owner-call",
   /** Request root: the intent the orchestrator recorded with `triage` (see Intent.ts). */

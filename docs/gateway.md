@@ -270,7 +270,7 @@ the table, the endpoints and the tools differ).
 | `renew` | `{task}` | `{ok}` | held by this token |
 | `done` | `{task, result}` | `{ok}` | held |
 | `fail` | `{task, reason}` | `{ok}` | held |
-| `ask` | `{task, question, ownerCall?, approval?}` | `TaskRef` | held; the claim ends until answered, then `claim` again. `approval` (an owner call) asks the owner to approve the project's PRD; only the plan phase (the orchestrator) may |
+| `ask` | `{task, question, ownerCall?, approval?, default?}` | `TaskRef` | held; the claim ends until answered, then `claim` again. `approval` (an owner call) asks the owner to approve the project's PRD; only the plan phase (the orchestrator) may. `default`: the answer a question waiting on the owner takes 2 hours after asking inside the owner's working day (`[owner] workday`, 09:00-18:00 local when unset), else at the next workday start; not with `approval` |
 | `wait` | `{task}` | `{ok}` | held; lead |
 | `assign` | `{task, to, brief, after?, project?}` | `TaskRef` | held; lead, only in its project |
 | `answer` | `{ask, text, response?}` | `{ok}` | a question for the role, in the project, not claimed by someone else |

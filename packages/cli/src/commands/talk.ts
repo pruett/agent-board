@@ -114,13 +114,21 @@ export const ask = Command.make(
       Flag.withDescription("Plan phase: ask the owner to approve the project's saved PRD (an owner call); the owner sees it in inbox and answers with agent-board approve <project>, which starts the build"),
       Flag.withDefault(false),
     ),
+    default: Flag.String("default").pipe(
+      Flag.withDescription("The answer to take if nobody answers in time (label ab.default): a question waiting on the owner is answered with it 2 hours after asking inside the owner's working day ([owner] workday in config.toml, 09:00-18:00 local when unset), else at the next workday start. Not with --approval"),
+      Flag.optional,
+    ),
     task,
     file,
     json,
   },
-  Effect.fn(function*({ question, ownerCall, approval, task, file, json }) {
+  Effect.fn(function*({ question, ownerCall, approval, default: byDefault, task, file, json }) {
     const body = yield* resolveText("question", question, file)
-    const options = { ...(ownerCall || approval ? { ownerCall: true } : {}), ...(approval ? { approval } : {}) }
+    const options = {
+      ...(ownerCall || approval ? { ownerCall: true } : {}),
+      ...(approval ? { approval } : {}),
+      ...(Option.isSome(byDefault) ? { default: byDefault.value } : {}),
+    }
     const ref = yield* onTask(
       "ask",
       task,

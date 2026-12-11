@@ -22,6 +22,8 @@ import {
   ReadLive,
   type PlanRoutes,
   TalkLive,
+  Workday,
+  type WorkdayHours,
   type TaskId,
 } from "@agent-board/protocol"
 import { BotTokenStore, isServedRole, type ResolvedBot, resolve, unservedReason } from "@agent-board/bot-tokens"
@@ -107,6 +109,8 @@ export interface GatewayOptions {
    * `gateway serve` reads them from this machine's config). Without one, both are refused.
    */
   readonly planRoutes?: PlanRoutes
+  /** The owner's working day, for a question's default (`ask`'s default); 09:00-18:00 local when absent. */
+  readonly workday?: WorkdayHours
   readonly limits?: Partial<RateLimits>
   /** Where a log line goes; stdout by default. */
   readonly log?: (line: string) => void
@@ -199,6 +203,7 @@ const signInWith = (options: GatewayOptions, store: BotTokenStore["Service"], cl
         as: (effect, task) =>
           effect.pipe(
             Effect.provide(protocolFor(options, bot, task, client)),
+            options.workday === undefined ? (e) => e : Effect.provideService(Workday, options.workday),
             Effect.mapError((e) => toVerbError(e as { readonly _tag: string }, bot)),
           ),
         note: (task) => Effect.sync(() => void (record.task = task)),

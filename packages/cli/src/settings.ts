@@ -14,7 +14,7 @@
 import { homedir, hostname, userInfo } from "node:os"
 import { BunServices } from "@effect/platform-bun"
 import { Effect, FileSystem, Layer, Option, Path, Redacted, Result, Schema } from "effect"
-import { Role } from "@agent-board/protocol"
+import { DEFAULT_WORKDAY, parseWorkday, Role, type WorkdayHours } from "@agent-board/protocol"
 import { Refused } from "./errors.ts"
 import { cachedOpValue, isOpReference, opAccountOf, readOpRef, tokenEnvName } from "./opRef.ts"
 import { primeOpRef } from "./opShare.ts"
@@ -600,6 +600,33 @@ export type GatewayConfig = {
   readonly ownerBoardToken: Option.Option<Redacted.Redacted<string>>
   readonly limits: { readonly perMinute: number; readonly burst: number; readonly postingPerMinute: number }
 }
+
+/**
+ * The `[owner]` table: the owner's working hours, local time, every day of the week. A question with
+ * a default (`ask --default`) waiting on the owner is answered with it 2 hours after asking inside
+ * them, else at the next workday start. Kept out of the board settings, so `init --force` leaves it.
+ */
+export const OwnerTable = Schema.Struct({
+  workday: Schema.optionalKey(Schema.String.check(
+    Schema.makeFilter((text: string) => Option.isSome(parseWorkday(text)) || `must be "HH:MM-HH:MM", start before end, like "${DEFAULT_WORKDAY}"`),
+  ).annotate({ description: `The owner's working day, "HH:MM-HH:MM" local time; "${DEFAULT_WORKDAY}" when unset.` })),
+})
+
+/** The owner's working day from the config file's `[owner] workday`, else 09:00-18:00. */
+export const decodeWorkday = (raw: Record<string, unknown>, path: string): Effect.Effect<WorkdayHours, Refused> => {
+  const table = Schema.decodeUnknownResult(OwnerTable)(raw.owner ?? {})
+  if (Result.isFailure(table)) {
+    return Effect.fail(new Refused({ message: `config file ${path}: [owner] ${describeIssue(table.failure)}` }))
+  }
+  return Effect.succeed(Option.getOrThrow(parseWorkday(table.success.workday ?? DEFAULT_WORKDAY)))
+}
+
+/** The config file's `[owner] workday` (see `decodeWorkday`); 09:00-18:00 without a file. */
+export const readWorkday = (at?: string): Effect.Effect<WorkdayHours, Refused, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function*() {
+    const path = yield* pathOr(at)
+    return yield* decodeWorkday(yield* readRawConfig(path), path)
+  })
 
 /**
  * The `[gateway]` table, or none when the file has none. `boardToken` is required, and read from the
