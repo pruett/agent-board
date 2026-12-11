@@ -5,9 +5,10 @@
  * label and recipient.
  */
 import { Effect, Layer, Option } from "effect"
-import { Board, type BoardTask, type Message, MessageId, TaskId } from "./Board.ts"
+import { Board, type BoardTask, type Labels, type Message, MessageId, TaskId } from "./Board.ts"
 import { Caller } from "./Caller.ts"
-import { channelAbove, channelBelow, childrenOf, mainChannel, parentOf, refusal, type Verb } from "./chain.ts"
+import { channelAbove, channelBelow, childrenOf, mainChannel, parentOf, projectChannel, refusal, type Verb } from "./chain.ts"
+import { nextValue, parseNext, phaseRole } from "./Release.ts"
 import { type BoardError, NoCurrentTask, NotAllowed } from "./errors.ts"
 import {
   aboutOf,
@@ -18,6 +19,7 @@ import {
   finishWait,
   fits,
   label,
+  MESSAGE_MAX,
   protocolTasks,
   resultReply,
   sourceOf,
@@ -46,7 +48,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
     const a = role === "lead" ? "a lead" : "the orchestrator"
 
     const allowed = (verb: Verb) =>
-      Option.match(refusal(role, verb), {
+      Option.match(refusal(role, verb, caller.strict ?? true), {
         onNone: () => Effect.void,
         onSome: (reason) => Effect.fail(new NotAllowed({ role, verb, reason })),
       })
@@ -125,6 +127,10 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
 
     const assign = Effect.fn("Talk.assign")(function*(input: Assignment) {
       yield* allowed("assign")
+      // Who is below whom holds whatever `strict` says: a role with none below it has no one to assign to.
+      if (childrenOf(role).length === 0) {
+        return yield* refuse("assign", `${/^[aeiou]/.test(role) ? "an" : "a"} ${role} has no role below it`)
+      }
       const parentId = yield* current("assign")
       if (!childrenOf(role).includes(input.to)) {
         return yield* refuse("assign", `${a} assigns to ${childrenOf(role).join(", ")}, not ${input.to}`)
@@ -154,21 +160,81 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       return ref(made)
     })
 
-    const ask = Effect.fn("Talk.ask")(function*(question: string, options: { readonly ownerCall?: boolean } = {}) {
+    /**
+     * The project an approval ask is for: the caller's, else the task's, else the one project its
+     * request was triaged for; refused when none or several.
+     */
+    const approvalProject = (id: TaskId, mine: BoardTask) => {
+      const named = Option.getOrUndefined(caller.project) ?? mine.labels[label.project]
+      if (named !== undefined) return Effect.succeed(named)
+      const triaged = askingIds(mine.labels[label.intentProjects])
+      return triaged.length === 1
+        ? Effect.succeed(triaged[0]!)
+        : refuse(
+          "ask",
+          triaged.length === 0
+            ? `--approval asks the owner to approve one project's PRD, and #${id} names no project: triage it as work in that project first`
+            : `--approval asks about one project, and #${id} is triaged for ${triaged.join(", ")}: ask once per project from its own task`,
+        )
+    }
+
+    /**
+     * A question from a phase task (build, verify, review) goes to a short intake run with intent
+     * `change`, in the project: a task for the orchestrator (which runs intake) about this one, that
+     * updates the PRD and answers. This task waits, blocked, until then.
+     */
+    const askIntake = (id: TaskId, mine: BoardTask, question: string, kind: "ask" | "failed", ownerCall: Labels) =>
+      Effect.gen(function*() {
+        const project = Option.fromNullishOr(mine.labels[label.project]).pipe(Option.orElse(() => caller.project))
+        if (Option.isNone(project)) return yield* refuse("ask", `#${id} is a ${mine.labels[label.phase]} task in no project`)
+        const made = yield* board.createTask({
+          channel: projectChannel(project.value),
+          text: question,
+          labels: {
+            ...taskLabels({ for: "orchestrator", from: phaseRole(mine.labels[label.phase]!), kind, project, parent: Option.some(id), about: id }),
+            [label.phase]: "intake",
+            [label.intent]: "change",
+            ...(mine.labels[label.row] === undefined ? {} : { [label.row]: mine.labels[label.row]! }),
+            ...ownerCall,
+          },
+        })
+        return made
+      })
+
+    const ask = Effect.fn("Talk.ask")(function*(question: string, options: { readonly ownerCall?: boolean; readonly approval?: boolean } = {}) {
       yield* allowed("ask")
       const id = yield* current("ask")
       yield* fits("ask", question)
       const mine = yield* board.task(id)
       const task = yield* toTask("ask", mine)
       const parent = Option.getOrThrow(parentOf(role))
-      const ownerCall = options.ownerCall === true ? { [label.ownerCall]: "true" } : {}
+      const approval = options.approval === true
+      const ownerCall: Labels = options.ownerCall === true || approval ? { [label.ownerCall]: "true" } : {}
+      const phase = mine.labels[label.phase]
+      if (phase !== undefined && phase !== "intake" && !approval) {
+        // A builder's question changes the plan: it starts an intake `change` run, not a lead's answer.
+        const made = yield* askIntake(id, mine, question, "ask", ownerCall)
+        yield* orUndo(board.block(id, summary(question)), board.cancel(made.id, "the question could not be raised"))
+        yield* board.reply(id, `ask #${made.id} → intake (change): ${summary(question)}`)
+        return ref(made)
+      }
+      if (approval && parent !== "owner") {
+        return yield* refuse("ask", `--approval asks the owner, and ${a} asks the ${parent}: the intake (the orchestrator) asks for approval`)
+      }
       if (parent === "owner") {
         // The owner hears it in the thread the work came from (for the orchestrator, its own task's
         // thread); this task waits, blocked, until the owner replies there and the runner lets it go.
         const root = yield* ownerThread("ask", id)
+        const project = approval ? yield* approvalProject(id, mine) : undefined
+        const text = project === undefined
+          ? question
+          : `approval for ${project}: ${question}\n\nRead it with \`agent-board release show ${project}\`; approve with \`agent-board approve ${project}\` (\`--agent T2=<agent>\` to change a task's agent).`
+        yield* fits("ask", text, "❓ ")
         yield* board.block(id, summary(question))
+        const approvalLabel: Labels = project === undefined ? {} : { [label.approval]: project }
         // Labelled with the task it is about, so the question in the owner's thread points back down the chain.
-        yield* board.reply(root, `❓ ${question}`, { [label.kind]: "ask", [label.about]: id, ...ownerCall })
+        yield* board.reply(root, `❓ ${text}`, { [label.kind]: "ask", [label.about]: id, ...ownerCall, ...approvalLabel })
+        if (project !== undefined) yield* board.addLabels(root, approvalLabel)
         // One entry per question: several can wait in one thread (two leads' questions passed up).
         const pending = yield* board.thread(root).pipe(Effect.map((t) => askingIds(t.root.labels[label.asking])))
         yield* board.addLabels(root, { [label.asking]: askingValue([...pending.filter((p) => p !== id), id]) })
@@ -314,12 +380,70 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       yield* board.complete(task, summary(result))
       // The orchestrator's task is the owner's thread, so the owner reads the result there.
       yield* resultReply(board, task, "done", result)
+      yield* nextPhase(task, result)
     })
+
+    /**
+     * A phase task done: the board makes the next phase's task for its row, per `ab.next` (written
+     * at approval from pipeline.toml and [routes]): build → verify → review. It is assigned from the
+     * one done, carries the row and the PRD version (and the branch and workspace, when set), and
+     * opens with the row, then the result it takes.
+     */
+    const nextPhase = (id: TaskId, result: string) =>
+      Effect.gen(function*() {
+        const root = yield* board.task(id)
+        const phase = root.labels[label.phase]
+        const [next, ...rest] = parseNext(root.labels[label.next])
+        if (phase === undefined || next === undefined) return
+        const carried = [label.row, label.prdVersion, label.branch, label.workspace, label.project].flatMap((k) =>
+          root.labels[k] === undefined ? [] : [[k, root.labels[k]!] as const]
+        )
+        const row = root.text.split("\n")[0]!.trim()
+        const brief = `${row}\n\n${phase} #${id} done: ${result}`
+        const made = yield* board.createTask({
+          channel: root.channel,
+          text: brief.length <= MESSAGE_MAX ? brief : `${brief.slice(0, MESSAGE_MAX - 1)}…`,
+          labels: {
+            ...taskLabels({
+              for: phaseRole(next.phase),
+              from: role,
+              kind: "assign",
+              project: Option.fromNullishOr(root.labels[label.project]),
+              parent: Option.some(id),
+            }),
+            ...Object.fromEntries(carried),
+            [label.phase]: next.phase,
+            ...(next.agent === undefined ? {} : { [label.agent]: next.agent }),
+            ...(rest.length === 0 ? {} : { [label.next]: nextValue(rest) }),
+          },
+        })
+        yield* board.reply(id, `${next.phase} #${made.id} → ${next.agent ?? "open"}`)
+      })
+
+    /** How many failures a phase task gets before its plan goes back to intake; the first is retried. */
+    const FAILURES_TO_INTAKE = 2
 
     const fail = Effect.fn("Talk.fail")(function*(reason: string) {
       yield* allowed("fail")
       const task = yield* current("fail")
-      yield* failAndRaise(board, task, reason)
+      const root = yield* board.task(task)
+      const phase = root.labels[label.phase]
+      if (phase === undefined || phase === "intake") return yield* failAndRaise(board, task, reason)
+      // A phase task fails, then runs again; failing a second time starts an intake `change` with
+      // the reason, which reopens it once the PRD is updated.
+      yield* fits("fail", reason, "failed: ")
+      const failures = (Number(root.labels[label.failures]) || 0) + 1
+      yield* board.addLabels(task, { [label.failures]: String(failures) })
+      yield* board.fail(task, summary(reason))
+      yield* resultReply(board, task, "failed", reason)
+      if (failures < FAILURES_TO_INTAKE) {
+        yield* board.reopen(task)
+        yield* board.reply(task, `failed ${failures} time; it runs again (a second failure goes to intake as a change)`)
+        return
+      }
+      const row = root.labels[label.row]
+      const made = yield* askIntake(task, root, `#${task}${row === undefined ? "" : ` (${row}, ${phase})`} failed ${failures} times: ${reason}`, "failed", {})
+      yield* board.reply(task, `failed ${failures} times: intake #${made.id} (change) updates the PRD, then reopens it`)
     })
 
     const wait = Effect.fn("Talk.wait")(function*() {

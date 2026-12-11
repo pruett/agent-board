@@ -1,7 +1,7 @@
 /** The reading verbs: inbox, tree, thread. Read only, open to every role. */
 import { Console, DateTime, Effect, Option, Schema } from "effect"
 import { Argument, Command } from "effect/cli"
-import { Read, TaskId, type TaskTree, Thread } from "@agent-board/protocol"
+import { Approval, Read, TaskId, type TaskTree, Thread } from "@agent-board/protocol"
 import { refused } from "../errors.ts"
 import { json, printJson, taskJson, taskLine, treeJson } from "../io.ts"
 import { asCaller } from "../who.ts"
@@ -13,13 +13,26 @@ export const inbox = Command.make(
   "inbox",
   { json },
   Effect.fn(function*({ json }) {
-    const tasks = yield* remoteOr(
-      (remote) => callGateway(remote, "inbox", {}),
-      asCaller(() => Read.use((r) => r.inbox()).pipe(Effect.mapError(refused))),
+    const { tasks, approvals } = yield* remoteOr(
+      (remote) => callGateway(remote, "inbox", {}).pipe(Effect.map((tasks) => ({ tasks, approvals: [] }))),
+      asCaller(() =>
+        Effect.all({
+          tasks: Read.use((r) => r.inbox()),
+          // The owner's: the projects whose PRD waits for approval (ask --approval).
+          approvals: Approval.use((a) => a.pending()),
+        }).pipe(Effect.mapError(refused))
+      ),
     )
     if (json) return yield* printJson(tasks.map(taskJson))
     if (tasks.length === 0) return yield* Console.log("nothing waits for you")
-    for (const t of tasks) yield* Console.log(taskLine(t))
+    for (const t of tasks) {
+      const waiting = approvals.find((p) => p.ask === t.id)
+      yield* Console.log(
+        waiting === undefined
+          ? taskLine(t)
+          : `${taskLine(t)}\n  awaiting approval: ${waiting.project} (agent-board release show ${waiting.project}; agent-board approve ${waiting.project})`,
+      )
+    }
   }),
 ).pipe(Command.withDescription("The ready tasks addressed to your role"))
 

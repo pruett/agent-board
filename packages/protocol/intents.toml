@@ -26,7 +26,9 @@ update the project's PRD, Tasks included, with `agent-board prd update`. A build
 [rule]
 meaning = "The owner states a standing instruction for later work, such as how to name branches or what always needs a review."
 goes_to = "the org rules doc (rules update)"
-do = "update the org rules with `agent-board rules update`."
+do = """
+add it to the org rules doc's Log with `agent-board remember <rule>` and tell the owner;
+  only the owner rewrites the rules doc (`agent-board rules update`)."""
 
 [close]
 meaning = "The owner says a project is finished or should be shut down."

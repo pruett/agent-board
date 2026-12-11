@@ -5,7 +5,7 @@
  */
 import { Console, Effect, Option, Result } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
-import { Entries, type Note, Read, type Role, type Thread, TaskId } from "@agent-board/protocol"
+import { Entries, type Note, type PhaseDocs, phaseDocs, Read, type Role, type Thread, TaskId } from "@agent-board/protocol"
 import { type AgentsConfig, agentPhasePrompt, buildPrompt, sessionEnv } from "@agent-board/runner"
 import { manual } from "../assets.ts"
 import { agentRoles, agentTexts, loadMachineAgents, rolePrompt, sessionAgent } from "../agentsConfig.ts"
@@ -19,7 +19,7 @@ const isRole = (name: string): name is (typeof agentRoles)[number] => (agentRole
 const phasePrompt = (
   agents: AgentsConfig,
   phase: string,
-  context: { readonly role?: Role; readonly notes?: ReadonlyArray<Note>; readonly thread?: Thread } = {},
+  context: { readonly role?: Role; readonly notes?: ReadonlyArray<Note>; readonly thread?: Thread } & Partial<PhaseDocs> = {},
 ): Effect.Effect<string, Refused> => {
   const built = agentPhasePrompt(agents, { phase, ...context })
   return Result.isFailure(built) ? Effect.fail(new Refused({ message: built.failure.reason })) : Effect.succeed(built.success)
@@ -50,9 +50,13 @@ export const show = Command.make(
       const prompt = yield* Option.match(task, {
         onNone: () => phasePrompt(agents, name),
         onSome: (id) =>
-          asCaller(() => Read.use((r) => r.thread(id)).pipe(Effect.mapError(refused))).pipe(
-            Effect.flatMap((thread) => phasePrompt(agents, name, { thread })),
-          ),
+          // The task's thread, and the PRD, rules doc and open projects its prompt is filled from.
+          asCaller(() =>
+            Read.use((r) => r.thread(id)).pipe(
+              Effect.mapError(refused),
+              Effect.flatMap((thread) => phaseDocs(thread.task.project).pipe(Effect.map((docs) => ({ thread, ...docs })))),
+            )
+          ).pipe(Effect.flatMap((context) => phasePrompt(agents, name, context))),
       })
       const phase = agents.phases!.phases[name]!.config
       yield* Console.log(

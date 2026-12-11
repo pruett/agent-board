@@ -6,7 +6,17 @@
  */
 import { Cause, Effect, flow, Layer, Option, Redacted, Schedule, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { Classifier, Entries, IntentKind, intentKinds, intentMeaning, type OpenProject, openProject, projectLine, type Proposal } from "@agent-board/protocol"
+import {
+  Classifier,
+  Entries,
+  IntentKind,
+  intentKinds,
+  intentMeaning,
+  type OpenProject,
+  openProject,
+  projectLine,
+  type Proposal,
+} from "@agent-board/protocol"
 
 /** Pinned, so a new Jev release changes answers only when we choose it. */
 export const model = "jev-1.14.0"
@@ -23,10 +33,15 @@ const organization =
 
 /**
  * The request body: the state Jev reads and the questions it answers. All wording lives here and in
- * `intentMeaning`. Each open project is a line, `name: <PRD goal> · <ticket id>` (the name alone
- * without a PRD); a bare name is a project without one.
+ * the intents' meanings: `meanings`, from the loaded intents.toml (the machine's over the shipped
+ * one; `meaningsOf`), the shipped ones when left out. Each open project is a line, `name: <PRD goal>
+ * · <ticket id>` (the name alone without a PRD); a bare name is a project without one.
  */
-export const request = (text: string, open: ReadonlyArray<OpenProject | string>) => {
+export const request = (
+  text: string,
+  open: ReadonlyArray<OpenProject | string>,
+  meanings: Readonly<Record<IntentKind, string>> = intentMeaning,
+) => {
   const all = open.map((p): OpenProject => (typeof p === "string" ? { name: p } : p))
   const projects = all.map((p) => p.name)
   return {
@@ -40,7 +55,7 @@ export const request = (text: string, open: ReadonlyArray<OpenProject | string>)
       intent: {
         type: "choice",
         instructions: "What does the owner want from `message`?",
-        criteria: Object.fromEntries(intentKinds.map((k) => [k, intentMeaning[k]])),
+        criteria: Object.fromEntries(intentKinds.map((k) => [k, meanings[k]])),
       },
       // Asked speculatively; code reads `project` only when this says yes.
       ...(projects.length > 0
@@ -95,12 +110,15 @@ const isOverloaded = (error: unknown) =>
 
 /**
  * Jev as the intake's classifier. `projects` lists the open projects when a request comes in, each
- * with its PRD's goal and ticket id when it has a PRD (`openProjects`).
+ * with its PRD's goal and ticket id when it has a PRD (`openProjects`). `meanings` gives the intents'
+ * meanings for each call, read again each time so an edit to intents.toml applies to the next
+ * request; the shipped meanings when left out.
  * A failed call proposes nothing and is logged: it is never read as an answer.
  */
 export const jevClassifier = (options: {
   readonly key: Redacted.Redacted<string>
   readonly projects: Effect.Effect<ReadonlyArray<OpenProject | string>>
+  readonly meanings?: Effect.Effect<Readonly<Record<IntentKind, string>>>
 }): Layer.Layer<Classifier> =>
   Layer.effect(
     Classifier,
@@ -117,8 +135,9 @@ export const jevClassifier = (options: {
       const propose = (text: string) =>
         Effect.gen(function*() {
           const projects = yield* options.projects
+          const meanings = options.meanings === undefined ? intentMeaning : yield* options.meanings
           const response = yield* HttpClientRequest.post("/v1/systemone").pipe(
-            HttpClientRequest.bodyJsonUnsafe(request(text, projects)),
+            HttpClientRequest.bodyJsonUnsafe(request(text, projects, meanings)),
             client.execute,
             Effect.flatMap(HttpClientResponse.schemaBodyJson(Response)),
           )

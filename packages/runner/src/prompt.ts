@@ -20,7 +20,9 @@ import {
   intentKinds,
   type IntentsFile,
   type Note,
+  type OpenProject,
   parseProposalLine,
+  projectLine,
   type Role,
   type Thread,
   type Verb,
@@ -221,11 +223,17 @@ export interface PhasePromptInput {
   readonly file: AgentsFile
   /** The role the session runs as; notes aimed at another role are left out. */
   readonly role?: Role
-  /** Notes from context; until the org rules doc exists they fill `{{org_rules}}`. */
+  /** Notes from context; they fill `{{org_rules}}` only when no rules doc is given. */
   readonly notes?: ReadonlyArray<Note>
+  /** The project's current PRD and its version: `{{prd}}`, `{{prd_version}}` (protocol `phaseDocs`). */
+  readonly prd?: { readonly text: string; readonly version: number }
+  /** The org rules doc's text: `{{org_rules}}`, in place of the notes. */
+  readonly rules?: string
+  /** Every open project with its PRD's goal and ticket: `{{open_projects}}`. */
+  readonly openProjects?: ReadonlyArray<OpenProject>
   /** The task and its thread; without one (a preview) the task's placeholders stay as they are. */
   readonly thread?: Thread
-  /** Where the session runs. */
+  /** Where the session runs; the task's own `ab.workspace` label, when set, wins. */
   readonly workspace?: string
   /** The agent the session is for, a key of `[agents]`; else the task row's agent, else the phase's route. */
   readonly agent?: string
@@ -290,13 +298,16 @@ export const uniqueSkills = (skills: ReadonlyArray<Skill>): ReadonlyArray<Skill>
  *
  * Filled: `{{phase}}`; `{{routes}}` (from `[routes]` and `[agents]`); `{{other_intents}}` (each
  * intent's `do` from intents.toml, those with one); `{{<stem>_template}}` for each other Markdown file
- * in the phase's folder (`{{prd_template}}` from prd.md); `{{org_rules}}` (the board's notes for the
- * role, until the org rules doc exists; nothing when there are none); `{{skills}}` (`skillsText` for the
+ * in the phase's folder (`{{prd_template}}` from prd.md); `{{org_rules}}` (the org rules doc under
+ * `## Org rules`; without one, the board's notes for the role; nothing when there are neither);
+ * `{{prd}}` and `{{prd_version}}` (the project's current PRD); `{{open_projects}}` (an `## Open
+ * projects` section, one `name: goal · ticket` line each); `{{skills}}` (`skillsText` for the
  * session agent's `skills` setting, `sessionSkillsMode`; nothing when there are none). With a task: `{{task_row}}`
  * (its brief), `{{task_id}}` (when the brief is a PRD Tasks row, its first cell), `{{project}}`,
  * `{{request}}` (the owner's words, for a request the owner
  * filed), and from the classifier's line in its thread `{{intent}}`, `{{probability}}`,
- * `{{jev_project}}` and `{{intent_meaning}}`. With a workspace: `{{workspace}}`.
+ * `{{jev_project}}` and `{{intent_meaning}}`, and from its labels `{{branch}}` and `{{workspace}}`
+ * (over the workspace given). A placeholder whose data isn't given stays as it is.
  */
 export const buildPhasePrompt = (input: PhasePromptInput): Result.Result<string, AgentsError> => {
   const phase = input.phases.phases[input.phase]
@@ -311,11 +322,23 @@ export const buildPhasePrompt = (input: PhasePromptInput): Result.Result<string,
     phase: input.phase,
     routes: routesText(input.file, input.phases.order),
     other_intents: otherIntents(input.phases.intents),
-    org_rules: notes.length === 0 ? "" : section("Notes", notes.map((note) => `- ${note.text.trim()}`).join("\n")),
+    org_rules: input.rules !== undefined && input.rules.trim() !== ""
+      ? section("Org rules", input.rules)
+      : notes.length === 0
+      ? ""
+      : section("Notes", notes.map((note) => `- ${note.text.trim()}`).join("\n")),
+    ...(input.prd === undefined ? {} : { prd: input.prd.text.trim(), prd_version: String(input.prd.version) }),
+    ...(input.openProjects === undefined ? {} : {
+      open_projects: input.openProjects.length === 0
+        ? ""
+        : section("Open projects", input.openProjects.map((p) => `- ${projectLine(p)}`).join("\n")),
+    }),
     skills: skillsText(sessionSkillsMode(input), uniqueSkills(input.skills ?? phase.skills ?? [])),
     ...Object.fromEntries(Object.entries(phase.files).map(([stem, text]) => [`${stem}_template`, text.trim()])),
     ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
     ...(input.thread === undefined ? {} : taskValues(input.thread, input.phases.intents)),
+    ...(input.thread?.branch === undefined ? {} : { branch: input.thread.branch }),
+    ...(input.thread?.workspace === undefined ? {} : { workspace: input.thread.workspace }),
   }
   return Result.succeed(fill(phase.prompt, values).replace(/\n{3,}/g, "\n\n").trim() + "\n")
 }

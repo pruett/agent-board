@@ -70,7 +70,8 @@ Log            Dated notes from any phase.
 - question: research and answer it. No PRD.
 - change: update the project's PRD, Tasks included, with `agent-board prd update`. A builder's
   question or a task that keeps failing arrives here too.
-- rule: update the org rules with `agent-board rules update`.
+- rule: add it to the org rules doc's Log with `agent-board remember <rule>` and tell the owner;
+  only the owner rewrites the rules doc (`agent-board rules update`).
 - close: hand the project to ship with `agent-board assign ship`.
 - unclear: ask the owner one question, with your best guess.
 

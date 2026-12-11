@@ -42,6 +42,16 @@ export const intentMeaning: Record<IntentKind, string> = Object.fromEntries(
   intentKinds.map((k) => [k, builtInIntents[k].meaning]),
 ) as Record<IntentKind, string>
 
+/**
+ * What each intent means in these intents (the machine's `intents.toml` over the shipped one, as the
+ * CLI loads it); the shipped meanings when none are given. Jev's criteria and `triage --schema` read
+ * this, so a machine's intents.toml changes both.
+ */
+export const meaningsOf = (intents: IntentsFile | undefined): Record<IntentKind, string> =>
+  intents === undefined
+    ? intentMeaning
+    : Object.fromEntries(intentKinds.map((k) => [k, intents[k].meaning])) as Record<IntentKind, string>
+
 /** The intents the orchestrator may assign a lead from, in a project the intent names. */
 export const assignable: ReadonlyArray<IntentKind> = ["work", "change"]
 

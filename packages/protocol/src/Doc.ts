@@ -26,7 +26,7 @@ const heading = /^(#{1,6})\s+(.*?)\s*$/
 const sectionName = (raw: string): string => raw.replace(/[*:]/g, "").trim().toLowerCase()
 
 /** The lines of a section's body (between its heading and the next heading at its level or above), or none. */
-const sectionRange = (lines: ReadonlyArray<string>, name: string): { start: number; end: number } | undefined => {
+export const sectionRange = (lines: ReadonlyArray<string>, name: string): { start: number; end: number } | undefined => {
   const want = sectionName(name)
   for (let i = 0; i < lines.length; i++) {
     const h = heading.exec(lines[i]!)
