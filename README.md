@@ -262,6 +262,33 @@ folder there adds a phase, and `~/.config/agent-board/pipeline.toml` and `intent
 the shipped ones key by key. `agent-board prompt show <phase> [--task <id>]` prints a phase's
 prompt with what the runner can fill filled; placeholders it cannot fill yet stay as written.
 
+**What the runner does per phase, in code** (docs/design/phases.md, "Code, not prompts";
+`packages/runner/src/worktree.ts`). A session's phase is the one the board records on its task (a
+`phase` field, or the label `ab.phase`, read defensively until the protocol declares it), else its
+role's `roles.<role>.phase`; a role with no phase runs as before.
+
+- *Build worktrees.* Before a build session the runner makes sure the project's checkout exists
+  (`working_directory.<machine>`, else `<root>/<project>`): kept when it is a git checkout, cloned
+  from the `repo` setting when missing, and the task fails with why when there is neither. It then
+  runs `git worktree add -b <branch> <worktree> origin/HEAD` (HEAD with no remote) and starts the
+  session there. The worktree is `<checkout's parent>/.worktrees/<checkout's name>/ab-<task id>`;
+  a later session of the task gets the same one back. Branch rule (no org rule is read yet): a
+  ticket in the brief (`LIN-123`, `#123`, or the task's `ticket`/`ab.ticket`) gives
+  `<ticket>-<slug>-<task id>`, the slug from the PRD Tasks row's "what" cell (else the brief's first
+  line), at most 48 characters; otherwise `ab-<task id>`. The task id keeps every task on its own
+  branch, even two of one ticket. The worktree and branch reach the session in its
+  environment, `AGENT_BOARD_WORKSPACE` and `AGENT_BOARD_BRANCH`, and fill the phase prompt's
+  `{{workspace}}` and `{{branch}}`. Every other session keeps the checkout as its working directory.
+  Ship removes a task's worktree after merge with `agent-board worktree remove <task>`
+  (`--checkout <path>` to name the checkout; default the one the runner uses here), which wraps
+  `removeWorktree(checkout, taskId)` from `@agent-board/runner`: it removes only that worktree
+  (never the main checkout) and keeps the branch.
+- *Time boxes.* Each phase's `time_box` is a clock started with the session (an adopted session
+  keeps what it had left). At the limit the runner stops the session through the host and fails the
+  task with the reason `time box: the <phase> phase's time box of <time_box> ran out…` and the label
+  `ab.timed-out` = the time box. A session that closes its task in time is unaffected; `--session-limit`
+  still applies to every session.
+
 **3. Talk to it as the owner** (outside a session the caller is the owner). You talk in threads in
 `main`; the orchestrator's runner reacts 👀 and makes the thread itself the orchestrator's task,
 and results and questions come back as replies. Watch it in VB's inspector: `bunx vb inspect`.

@@ -57,6 +57,12 @@ export interface NextOptions {
   readonly exclude?: ReadonlyArray<string>
 }
 
+/** How a task failed, beyond its reason. */
+export interface FailOptions {
+  /** The session ran out its phase's time box (`45m`): the task is labelled `ab.timed-out` with it. */
+  readonly timedOut?: string
+}
+
 /** The runner's verbs: next, renew, release, state, fail, restart, resetRestarts, started, orphans, reclaim. */
 export class Claims extends Context.Service<Claims, {
   /** The oldest ready task for any of these roles; waits a while, then none. */
@@ -68,7 +74,7 @@ export class Claims extends Context.Service<Claims, {
   /** The task's current state and whether this claim still holds it. */
   state(claim: Claim): Effect.Effect<ClaimState, BoardError>
   /** Give up a task whose session died; its parent hears of it. */
-  fail(claim: Claim, reason: string): Effect.Effect<void, BoardError>
+  fail(claim: Claim, reason: string, options?: FailOptions): Effect.Effect<void, BoardError>
   /**
    * Give back a task whose session ran past the session limit, so the next session takes it: post
    * `line` in its thread, count one more restart in a row, and release it (ready again). Tried

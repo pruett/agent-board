@@ -72,7 +72,7 @@ export class FakeBoard {
     nextProjects: [] as Array<ReadonlyArray<string> | undefined>,
     renew: [] as Array<string>,
     release: [] as Array<string>,
-    fail: [] as Array<{ task: string; reason: string }>,
+    fail: [] as Array<{ task: string; reason: string; timedOut?: string }>,
     restart: [] as Array<{ task: string; line: string }>,
     resetRestarts: [] as Array<string>,
     started: [] as Array<{ task: string; where: string }>,
@@ -180,9 +180,9 @@ export class FakeBoard {
           }),
         )
       }),
-    fail: (claim, reason) =>
+    fail: (claim, reason, options) =>
       Effect.sync(() => {
-        this.calls.fail.push({ task: claim.task.id, reason })
+        this.calls.fail.push({ task: claim.task.id, reason, ...(options?.timedOut === undefined ? {} : { timedOut: options.timedOut }) })
         this.set(claim.task.id, "failed")
       }),
     restart: (claim, line) =>

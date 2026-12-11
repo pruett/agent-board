@@ -3,7 +3,7 @@ import { Duration, Effect, Layer, Option } from "effect"
 import { Board, BoardClaim } from "./Board.ts"
 import { Caller } from "./Caller.ts"
 import type { Role } from "./chain.ts"
-import { Claim, Claims, ClaimState, type NextOptions, Orphan, RecordedSession } from "./Claims.ts"
+import { Claim, Claims, ClaimState, type FailOptions, type NextOptions, Orphan, RecordedSession } from "./Claims.ts"
 import { addressedIn, failAndRaise, finishWait, label, readyFor, toTask } from "./internal.ts"
 import type { Task } from "./Read.ts"
 
@@ -79,7 +79,8 @@ export const ClaimsLive = (options: ClaimsOptions = {}): Layer.Layer<Claims, nev
         })
       })
 
-      const fail = Effect.fn("Claims.fail")(function*(claim: Claim, reason: string) {
+      const fail = Effect.fn("Claims.fail")(function*(claim: Claim, reason: string, options?: FailOptions) {
+        if (options?.timedOut !== undefined) yield* board.addLabels(claim.task.id, { [label.timedOut]: options.timedOut })
         yield* failAndRaise(board, claim.task.id, reason)
       })
 
