@@ -74,35 +74,36 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
     const CLAIM_STALE_MS = 10 * 60_000
 
     /**
-     * Claim approving `version` of the project's PRD, atomically: one message posted under an id
-     * derived from the project and version, labelled with this call's nonce. A second approve of the
-     * same version gets that message back with another's nonce and is refused, unless the claim was
-     * given up (an approve that failed midway retires it) or is stale (one that crashed).
+     * Claim approving the project, atomically: one approve at a time per project, whatever PRD
+     * version each read. Each claim is a message in `context/<project>` (`ab.approval = <project>
+     * claim`) posted under the id `ab:approve:<project>:<n>`, n the number of claims before it, and
+     * labelled with this call's nonce. Two calls that saw the same n post under one id: the board
+     * keeps the first, and the other is refused. A call that sees a claim still held (not retired by
+     * a failed approve, not stale from a crashed one) is refused too.
      */
-    const claimApproval = (project: string, version: number) =>
+    const claimApproval = (project: string) =>
       Effect.gen(function*() {
         const nonce = crypto.randomUUID()
         const channel = projectContextChannel(project)
-        const which = { [label.approval]: `${project} v${version}` }
-        // Another call's claim (a different write under the same id) is refused as duplicate_id: read it.
-        const posted = yield* board.post(channel, `approve ${project} PRD v${version}`, { ...which, [label.approvalClaim]: nonce }, `ab:approve:${project}:v${version}`).pipe(
-          Effect.catchIf((e) => e.code === "duplicate_id", (e) =>
-            board.threads(channel, which).pipe(
-              Effect.flatMap((ts) => (ts[0] === undefined ? Effect.fail(e) : Effect.succeed(ts[0].root))),
-            )),
+        const which = { [label.approval]: `${project} claim` }
+        const busy = () => refuse("approve", `another approve of ${project} is running now; if it failed, run approve again`)
+        const before = yield* board.threads(channel, which)
+        const held = before.find((t) =>
+          t.root.labels[label.retired] === undefined && Date.now() - t.root.at.epochMilliseconds <= CLAIM_STALE_MS
         )
-        if (posted.labels[label.approvalClaim] === nonce) return posted.id
-        const stale = Date.now() - posted.at.epochMilliseconds > CLAIM_STALE_MS
-        if (posted.labels[label.retired] === undefined && !stale) {
-          return yield* refuse("approve", `another approve of ${project} (PRD v${version}) is running now; if it failed, run approve again`)
+        if (held !== undefined) return yield* busy()
+        // A stale claim (its approve crashed) is retired before this one is made.
+        for (const t of before) {
+          if (t.root.labels[label.retired] === undefined) yield* board.addLabels(t.root.id, { [label.retired]: "stale" })
         }
-        // Given up or stale: take it over, then check no one else did at the same moment.
-        const { [label.retired]: _, ...rest } = posted.labels
-        yield* board.setLabels(posted.id, { ...rest, [label.approvalClaim]: nonce })
-        const now = yield* board.thread(posted.id)
-        if (now.root.labels[label.approvalClaim] !== nonce) {
-          return yield* refuse("approve", `another approve of ${project} (PRD v${version}) is running now`)
-        }
+        const posted = yield* board.post(
+          channel,
+          `approve ${project} (claim ${before.length + 1})`,
+          { ...which, [label.approvalClaim]: nonce },
+          `ab:approve:${project}:${before.length}`,
+        ).pipe(Effect.catchIf((e) => e.code === "duplicate_id", () => busy()))
+        // The same principal posting under a taken id gets the first message back: someone else's.
+        if (posted.labels[label.approvalClaim] !== nonce) return yield* busy()
         return posted.id
       })
 
@@ -127,38 +128,43 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
       const ownerOnly = ownerOnlyRefusal(role, "approve")
       if (Option.isSome(ownerOnly)) return yield* refuse("approve", ownerOnly.value)
       const noteId = yield* projectNoteOf("approve", project)
-      const note = yield* board.thread(noteId)
-      const already = note.root.labels[label.approved]
-      if (already !== undefined) return yield* refuse("approve", `${project} is approved already (PRD v${already}); its build tasks exist`)
+      const approvedAlready = (version: string) =>
+        refuse("approve", `${project} is approved already (PRD v${version}); its build tasks exist`)
+      const already = (yield* board.thread(noteId)).root.labels[label.approved]
+      if (already !== undefined) return yield* approvedAlready(already)
 
-      let prd = yield* entries.doc({ project })
-      if (prd.version === 0) return yield* refuse("approve", `${project} has no PRD yet: the intake saves one, then asks for approval`)
-      let text = prd.text
-      for (const o of overrides) {
-        const changed = setRowAgent(text, o.row, o.agent)
-        if (changed === undefined) {
-          const rows = parseTasks(text).rows.map((r) => r.id)
-          return yield* refuse("approve", `--agent ${o.row}=${o.agent}: the PRD's Tasks has no row ${o.row} (it has: ${rows.join(", ") || "none"})`)
-        }
-        text = changed
-      }
-      // Checked before anything is written: a refused approve leaves the PRD as it was.
-      const edited = text !== prd.text
-      const checked = releaseRequest(project, edited ? prd.version + 1 : prd.version, text, plan)
-      if (checked.problems.length > 0) {
-        return yield* refuse("approve", `the PRD of ${project} (v${prd.version}) is not ready: ${checked.problems.join("; ")}`)
-      }
-      // The owner's changes go into the PRD, as a new version, so the PRD says who builds what.
-      if (edited) {
-        const reason = `approved with ${overrides.map((o) => `${o.row} → ${o.agent}`).join(", ")}`
-        yield* entries.docUpdate({ project }, text, prd.version, reason)
-        prd = yield* entries.doc({ project })
-      }
-      const version = prd.version
-      const request = releaseRequest(project, version, prd.text, plan)
-
-      const claim = yield* claimApproval(project, version)
+      // One approve per project at a time, from before any --agent write to the last build task.
+      const claim = yield* claimApproval(project)
       const work = Effect.gen(function*() {
+        // An approve that finished while this one waited to claim.
+        const now = (yield* board.thread(noteId)).root.labels[label.approved]
+        if (now !== undefined) return yield* approvedAlready(now)
+        let prd = yield* entries.doc({ project })
+        if (prd.version === 0) return yield* refuse("approve", `${project} has no PRD yet: the intake saves one, then asks for approval`)
+        let text = prd.text
+        for (const o of overrides) {
+          const changed = setRowAgent(text, o.row, o.agent)
+          if (changed === undefined) {
+            const rows = parseTasks(text).rows.map((r) => r.id)
+            return yield* refuse("approve", `--agent ${o.row}=${o.agent}: the PRD's Tasks has no row ${o.row} (it has: ${rows.join(", ") || "none"})`)
+          }
+          text = changed
+        }
+        // Checked before anything is written: a refused approve leaves the PRD as it was.
+        const edited = text !== prd.text
+        const checked = releaseRequest(project, edited ? prd.version + 1 : prd.version, text, plan)
+        if (checked.problems.length > 0) {
+          return yield* refuse("approve", `the PRD of ${project} (v${prd.version}) is not ready: ${checked.problems.join("; ")}`)
+        }
+        // The owner's changes go into the PRD, as a new version, so the PRD says who builds what.
+        if (edited) {
+          const reason = `approved with ${overrides.map((o) => `${o.row} → ${o.agent}`).join(", ")}`
+          yield* entries.docUpdate({ project }, text, prd.version, reason)
+          prd = yield* entries.doc({ project })
+        }
+        const version = prd.version
+        const request = releaseRequest(project, version, prd.text, plan)
+
         // Tasks an earlier, failed approve made from another version: never started, so withdrawn.
         const stale = yield* board.listTasks(workChannel(project), { state: "open", labels: { [label.phase]: request.phases[0]! } })
         for (const t of stale) {
@@ -187,10 +193,12 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
         }
         // Approved only once every row has its task: a failure before this can be run again.
         yield* board.addLabels(noteId, { [label.approved]: String(version) })
-        return tasks
+        return { version, tasks }
       })
-      // A failure gives the claim up, so approve can run again and finish what this one started.
-      const tasks = yield* work.pipe(Effect.tapError(() => Effect.ignore(board.addLabels(claim, { [label.retired]: "yes" }))))
+      // A failure or refusal gives the claim up, so approve can run again and finish what this one started.
+      const { version, tasks } = yield* work.pipe(
+        Effect.tapError(() => Effect.ignore(board.addLabels(claim, { [label.retired]: "yes" }))),
+      )
 
       // The owner's reply to each approval ask, naming it: the intake's watch wakes the task that asked.
       const answered: Array<TaskId> = []

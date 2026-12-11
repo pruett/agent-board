@@ -119,9 +119,12 @@ Six phases, in this default order (`pipeline.toml`):
 - `approve` refuses any role but the owner (strict or not), a PRD with problems (no Goal, no Tasks
   rows, an unknown or circular `after`, a blocking decision without a default), and a second
   approval. It checks the PRD with any `--agent` edits before writing anything, so a refused
-  approve writes no PRD version. It claims the approval of that PRD version atomically (one
-  message in `context/<project>` posted under an id derived from the version, `ab.approval.claim`
-  = the call's nonce), so of two approves at once one is refused. Each build task's message is
+  approve writes no PRD version. One approve runs at a time per project: before reading the PRD
+  it claims the project atomically (a message in `context/<project>`, `ab.approval = <project>
+  claim`, posted under `ab:approve:<project>:<n>`, n the claims before it, `ab.approval.claim` =
+  the call's nonce) and holds it through the `--agent` write and every build task, so of two
+  approves at once, whatever PRD version each would write, one is refused and creates nothing. A
+  failed approve retires its claim; one older than 10 minutes (a crash) is taken over. Each build task's message is
   posted under an id derived from project, version and row, so an approve that failed midway
   (its claim retired) can run again and makes only the missing rows. A build task's `needs` are
   the build tasks of the rows in its `after`. Once every row has its task, approve labels the

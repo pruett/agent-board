@@ -112,8 +112,9 @@ export const label = {
    */
   approval: "ab.approval",
   /**
-   * The approve claim in `context/<project>` (one message per PRD version, posted under an id
-   * derived from it): the nonce of the approve call that holds it. Retired when that call failed.
+   * The approve claim in `context/<project>` (one approve at a time per project; each claim is a
+   * message posted under `ab:approve:<project>:<n>`): the nonce of the approve call that holds it.
+   * Retired when that call failed, or taken over when stale.
    */
   approvalClaim: "ab.approval.claim",
   /** Project note root (org context): the PRD version the owner approved (`approve`). */

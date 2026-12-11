@@ -341,6 +341,8 @@ describe("approve holds under races, failures and malformed tables", () => {
 | T3 | three | docs/c.md | T1, T2 | codex |`)
   // Every task the board makes is a POST to /tasks; after `failAfter` of them, the board answers 500.
   let failAfter = Infinity
+  // When on, every request waits 0-5 ms, so concurrent approves interleave differently each run.
+  let jitter = false
   let made = 0
   let tb: TestBoard
   beforeAll(async () => {
@@ -349,6 +351,7 @@ describe("approve holds under races, failures and malformed tables", () => {
         if (req.method === "POST" && new URL(req.url).pathname.endsWith("/tasks") && ++made > failAfter) {
           return new Response(JSON.stringify({ error: { code: "internal", message: "injected" } }), { status: 500 })
         }
+        if (jitter) await new Promise((r) => setTimeout(r, Math.random() * 5))
         return direct(req)
       },
     })
@@ -369,6 +372,34 @@ describe("approve holds under races, failures and malformed tables", () => {
   const all = (p: string) => as("owner", Board.use((b) => b.listTasks(`p/${p}/work`, { state: "all" })))
   const why = (e: Exit.Exit<unknown, unknown>) => JSON.stringify(e)
 
+  test("approve and approve --agent at once (two PRD versions): one lands, the other creates nothing", async () => {
+    for (let i = 0; i < 8; i++) {
+      const p = `versions-${i}`
+      await setup(p, GOOD)
+      jitter = true
+      const [plainApprove, withAgent] = await Promise.all([
+        exit("owner", Approval.use((x) => x.approve(p, plan))),
+        exit("owner", Approval.use((x) => x.approve(p, plan, [{ row: "T2", agent: "grok" }]))),
+      ])
+      jitter = false
+      expect([Exit.isSuccess(plainApprove), Exit.isSuccess(withAgent)].sort()).toEqual([false, true])
+      expect(why(Exit.isFailure(plainApprove) ? plainApprove : withAgent)).toContain(`another approve of ${p} is running now`)
+      const won = (Exit.isSuccess(plainApprove) ? plainApprove : withAgent) as Exit.Success<{ version: number; tasks: ReadonlyArray<{ id: TaskId }> }, unknown>
+      // The --agent write happens inside the claim: the PRD has a v2 only when --agent won.
+      const doc = await as("owner", Entries.use((e) => e.doc({ project: p })))
+      expect(doc.version).toBe(Exit.isSuccess(withAgent) ? 2 : 1)
+      expect(won.value.version).toBe(doc.version)
+      const live = (await all(p)).filter((t) => t.state !== "canceled")
+      expect(live.map((t) => t.labels["ab.row"]).sort()).toEqual(["T1", "T2", "T3"])
+      expect(live.map((t) => t.id).sort()).toEqual(won.value.tasks.map((t) => t.id).sort())
+      for (const t of live) {
+        expect(t.labels["ab.prd"]).toBe(String(doc.version))
+        expect(t.labels["ab.for"]).toBe("implementer")
+      }
+      expect(live.find((t) => t.labels["ab.row"] === "T2")!.labels["ab.agent"]).toBe(Exit.isSuccess(withAgent) ? "grok" : "devin-cloud")
+    }
+  })
+
   test("two approves at once: one lands, the other is refused; one build task per row", async () => {
     await setup("race", GOOD)
     const [a, b] = await Promise.all([
@@ -376,7 +407,7 @@ describe("approve holds under races, failures and malformed tables", () => {
       exit("owner", Approval.use((x) => x.approve("race", plan))),
     ])
     expect([Exit.isSuccess(a), Exit.isSuccess(b)].sort()).toEqual([false, true])
-    expect(why(Exit.isFailure(a) ? a : b)).toMatch(/another approve of race|approved already/)
+    expect(why(Exit.isFailure(a) ? a : b)).toContain("another approve of race is running now")
     expect((await all("race")).map((t) => t.labels["ab.row"]).sort()).toEqual(["T1", "T2", "T3"])
   })
 
