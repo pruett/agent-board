@@ -4,8 +4,8 @@
  * with their defaults, and a swarm table with one line per row of the PRD's Tasks, each with its
  * files and its build, verify and review agent. Pure functions; ApprovalLive reads and writes the board.
  *
- * Tasks rows: `id | what | files | after | agent`, as a Markdown table (a header row naming the
- * columns, then a `---` row) or bare lines. A table may add a `repo` (or `area`) column, which picks
+ * Tasks rows: a Markdown table whose header row names its columns, in any order: `id`, `what` and
+ * `files` are required, `after` and `agent` optional. A table may add a `repo` (or `area`) column, which picks
  * the `build.<repo>` route. Without one, a row's area is the `<area>:` prefix of a file
  * (`web:src/app.ts`), else the first folder of a file when a `build.<folder>` route exists.
  *
@@ -79,7 +79,8 @@ export const rowPhases = (order: ReadonlyArray<string>): ReadonlyArray<string> =
   return order.slice(start, ship > start ? ship : undefined).filter((p) => p !== "learn" && p !== "intake")
 }
 
-const defaultColumns = ["id", "what", "files", "after", "agent"]
+/** The columns a Tasks table must name in its header row; `after`, `agent` and `repo` are optional. */
+const requiredColumns = ["id", "what", "files"]
 
 const none = (cell: string) => /^(|-+|—|none|open|n\/a)$/i.test(cell.trim())
 
@@ -94,50 +95,76 @@ const isSeparator = (cells: ReadonlyArray<string>) => cells.every((c) => /^:?-+:
 const list = (cell: string | undefined, split: RegExp): ReadonlyArray<string> =>
   cell === undefined || none(cell) ? [] : cell.split(split).map((s) => s.trim().replace(/^`|`$/g, "")).filter((s) => s !== "" && !none(s))
 
-/** The Tasks section's lines, each with its index in the whole document, and the columns they use. */
+/**
+ * The Tasks table: its header's columns (by name, in any order), each row's cells with its line
+ * index in the whole document, and what is wrong with it. The first table line must be the header,
+ * naming at least id, what and files; without one no row is read. A row with an empty id is a problem.
+ */
 const tableOf = (prd: string) => {
   const lines = prd.split("\n")
   const range = sectionRange(lines, "Tasks")
-  const out: Array<{ readonly at: number; readonly cells: ReadonlyArray<string> }> = []
-  let columns = defaultColumns
+  const rows: Array<{ readonly at: number; readonly cells: ReadonlyArray<string> }> = []
+  const problems: Array<string> = []
+  let columns: ReadonlyArray<string> | undefined
   let leadingPipe = true
-  if (range === undefined) return { lines, rows: out, columns, leadingPipe }
+  if (range === undefined) return { lines, rows, columns: [], leadingPipe, problems }
   for (let at = range.start; at < range.end; at++) {
     const cells = cellsOf(lines[at]!)
     if (cells === undefined || isSeparator(cells)) continue
-    if (cells[0]!.toLowerCase() === "id") {
-      columns = cells.map((c) => c.toLowerCase())
+    if (columns === undefined) {
+      const names = cells.map((c) => c.toLowerCase())
+      const missing = requiredColumns.filter((c) => !names.includes(c))
+      if (missing.length > 0) {
+        problems.push(
+          names.includes("id")
+            ? `the Tasks table's header has no ${missing.join(", ")} column`
+            : "the Tasks table needs a header row naming its columns: | id | what | files | after | agent |",
+        )
+        return { lines, rows: [], columns: names, leadingPipe, problems }
+      }
+      columns = names
       leadingPipe = lines[at]!.trim().startsWith("|")
       continue
     }
-    if (cells[0] === "") continue
-    out.push({ at, cells })
+    if (cells.every((c) => c === "")) continue
+    const id = cells[columns.indexOf("id")] ?? ""
+    if (id === "") {
+      problems.push(`a Tasks row has no id: ${lines[at]!.trim()}`)
+      continue
+    }
+    rows.push({ at, cells })
   }
-  return { lines, rows: out, columns, leadingPipe }
+  return { lines, rows, columns: columns ?? [], leadingPipe, problems }
 }
 
-/** The PRD's Tasks rows, in order. */
-export const parseTasks = (prd: string, routes: Routes = {}): ReadonlyArray<TaskRow> => {
-  const { rows, columns } = tableOf(prd)
+/** The PRD's Tasks rows, in order, and what is wrong with the table (no header, a row without an id). */
+export const parseTasks = (
+  prd: string,
+  routes: Routes = {},
+): { readonly rows: ReadonlyArray<TaskRow>; readonly problems: ReadonlyArray<string> } => {
+  const { rows, columns, problems } = tableOf(prd)
   const col = (name: string) => columns.indexOf(name)
   const buildAreas = typeof routes.build === "object" ? Object.keys(routes.build) : []
-  return rows.map(({ cells }) => {
-    const get = (name: string) => (col(name) === -1 ? undefined : cells[col(name)])
-    const rawFiles = list(get("files"), /\s*,\s*|\s+/)
-    const named = get("repo") ?? get("area")
-    const prefixed = rawFiles.map((f) => /^([a-z0-9][a-z0-9-]*):(?!\/)/i.exec(f)?.[1]).find((a) => a !== undefined)
-    const folder = rawFiles.map((f) => f.split("/")[0]!).find((first) => buildAreas.includes(first))
-    const area = named !== undefined && !none(named) ? named : prefixed ?? folder
-    const agent = get("agent")
-    return {
-      id: cells[col("id") === -1 ? 0 : col("id")]!,
-      what: get("what") ?? "",
-      files: rawFiles,
-      after: list(get("after"), /[,\s]+/),
-      ...(agent === undefined || none(agent) ? {} : { agent }),
-      ...(area === undefined ? {} : { area }),
-    }
-  })
+  return {
+    problems,
+    rows: rows.map(({ cells }) => {
+      const get = (name: string) => (col(name) === -1 ? undefined : cells[col(name)])
+      const rawFiles = list(get("files"), /\s*,\s*|\s+/)
+      const named = get("repo") ?? get("area")
+      const prefixed = rawFiles.map((f) => /^([a-z0-9][a-z0-9-]*):(?!\/)/i.exec(f)?.[1]).find((a) => a !== undefined)
+      const folder = rawFiles.map((f) => f.split("/")[0]!).find((first) => buildAreas.includes(first))
+      const area = named !== undefined && !none(named) ? named : prefixed ?? folder
+      const agent = get("agent")
+      return {
+        id: get("id")!,
+        what: get("what") ?? "",
+        files: rawFiles,
+        after: list(get("after"), /[,\s]+/),
+        ...(agent === undefined || none(agent) ? {} : { agent }),
+        ...(area === undefined ? {} : { area }),
+      }
+    }),
+  }
 }
 
 /** The route for a phase (and area): `build.<area>`, else a plain `build`; none when no route says. */
@@ -158,8 +185,9 @@ export const agentFor = (row: TaskRow, phase: string, routes: Routes): string | 
  */
 export const setRowAgent = (prd: string, id: string, agent: string): string | undefined => {
   const { lines, rows, columns, leadingPipe } = tableOf(prd)
+  if (columns.length === 0) return undefined
   const col = columns.indexOf("agent") === -1 ? columns.length : columns.indexOf("agent")
-  const row = rows.find((r) => r.cells[0] === id)
+  const row = rows.find((r) => r.cells[columns.indexOf("id")] === id)
   if (row === undefined) return undefined
   const cells = [...row.cells]
   while (cells.length <= col) cells.push("")
@@ -221,7 +249,7 @@ export const buildOrder = (rows: ReadonlyArray<TaskRow>): { readonly order: Read
 
 /** The release request for a project's PRD at a version. */
 export const releaseRequest = (project: string, version: number, prd: string, plan: ReleasePlan): ReleaseRequest => {
-  const rows = parseTasks(prd, plan.routes)
+  const { rows, problems: tableProblems } = parseTasks(prd, plan.routes)
   const phases = rowPhases(plan.order)
   const { problems } = buildOrder(rows)
   const decisions = openDecisions(prd)
@@ -236,7 +264,8 @@ export const releaseRequest = (project: string, version: number, prd: string, pl
     problems: [
       ...(version === 0 ? [`${project} has no PRD yet: the intake saves one with prd update`] : []),
       ...(version > 0 && goal === undefined ? ["the PRD has no Goal"] : []),
-      ...(version > 0 && rows.length === 0 ? ["the PRD's Tasks has no rows (id | what | files | after | agent)"] : []),
+      ...(version > 0 ? tableProblems : []),
+      ...(version > 0 && rows.length === 0 && tableProblems.length === 0 ? ["the PRD's Tasks has no rows (id | what | files | after | agent)"] : []),
       ...decisions.filter((d) => d.blocking && d.default === undefined).map((d) => `a blocking decision has no default: ${d.text}`),
       ...problems,
     ],

@@ -111,6 +111,11 @@ export const label = {
    * (`ask --approval`). Cleared from the root once the owner approves.
    */
   approval: "ab.approval",
+  /**
+   * The approve claim in `context/<project>` (one message per PRD version, posted under an id
+   * derived from it): the nonce of the approve call that holds it. Retired when that call failed.
+   */
+  approvalClaim: "ab.approval.claim",
   /** Project note root (org context): the PRD version the owner approved (`approve`). */
   approved: "ab.approved",
 } as const

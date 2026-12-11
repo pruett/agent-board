@@ -107,7 +107,9 @@ Six phases, in this default order (`pipeline.toml`):
 - `ask --approval` (an owner call) labels the owner's thread in main and its `❓` reply
   `ab.approval = <project>`; the project is the caller's, the task's, or the one its request was
   triaged for. The owner's `inbox` marks that task "awaiting approval".
-- Tasks rows: `id | what | files | after | agent`, a Markdown table or bare lines; an optional
+- Tasks rows: a Markdown table whose header row names its columns, in any order (`id`, `what`,
+  `files` required; `after`, `agent` optional). No header, or a row with an empty id, is a
+  problem that refuses approval. An optional
   `repo` (or `area`) column picks `build.<repo>`, else a file's `<area>:` prefix, else its first
   folder when a `build.<folder>` route exists. The row's agent counts for build only; verify and
   review come from `[routes]` (`verify`, `review`, or `verify.<area>`); no route: open.
@@ -116,8 +118,14 @@ Six phases, in this default order (`pipeline.toml`):
   phase task is in `p/<project>/work`, kind `assign`.
 - `approve` refuses any role but the owner (strict or not), a PRD with problems (no Goal, no Tasks
   rows, an unknown or circular `after`, a blocking decision without a default), and a second
-  approval. It labels the project's note in `context/org` `ab.approved = <PRD version>`, makes the
-  build tasks (`needs` = the build tasks of the rows in `after`) and replies as the owner in each
+  approval. It checks the PRD with any `--agent` edits before writing anything, so a refused
+  approve writes no PRD version. It claims the approval of that PRD version atomically (one
+  message in `context/<project>` posted under an id derived from the version, `ab.approval.claim`
+  = the call's nonce), so of two approves at once one is refused. Each build task's message is
+  posted under an id derived from project, version and row, so an approve that failed midway
+  (its claim retired) can run again and makes only the missing rows. A build task's `needs` are
+  the build tasks of the rows in its `after`. Once every row has its task, approve labels the
+  project's note in `context/org` `ab.approved = <PRD version>` and replies as the owner in each
   waiting approval thread, naming the ask, so the intake's watch wakes the intake task.
 - `done` on a phase task makes the next phase's task from `ab.next`, assigned from it. `ask` on a
   phase task (build, verify, review) makes a task for the orchestrator in `p/<project>`, kind

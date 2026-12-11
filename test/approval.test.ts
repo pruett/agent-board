@@ -69,18 +69,19 @@ const plan: ReleasePlan = {
 
 describe("release request: from the PRD", () => {
   test("Tasks rows: id, what, files, after, agent; the area from the file's folder when a build route names it", () => {
-    const rows = parseTasks(PRD, plan.routes)
+    const { rows, problems } = parseTasks(PRD, plan.routes)
+    expect(problems).toEqual([])
     expect(rows.map((r) => r.id)).toEqual(["T1", "T2", "T3"])
     expect(rows[1]).toEqual({ id: "T2", what: "Export button", files: ["web/button.tsx", "web/page.tsx"], after: ["T1"], area: "web" })
     expect(rows[2]!.after).toEqual(["T1", "T2"])
     expect(rows[2]!.agent).toBe("codex")
-    expect(parseTasks("## Tasks\n\nT1 | do it | web:src/a.ts | - | claude\n")[0]).toMatchObject({ id: "T1", area: "web", agent: "claude" })
-    expect(parseTasks("## Tasks\n\n| id | what | files | after | agent | repo |\n|-|-|-|-|-|-|\n| T9 | x | a.ts | | | backend |\n")[0]!.area)
+    expect(parseTasks("## Tasks\n\n| id | what | files | after | agent |\n|-|-|-|-|-|\n| T1 | do it | web:src/a.ts | - | claude |\n").rows[0]).toMatchObject({ id: "T1", area: "web", agent: "claude" })
+    expect(parseTasks("## Tasks\n\n| id | what | files | after | agent | repo |\n|-|-|-|-|-|-|\n| T9 | x | a.ts | | | backend |\n").rows[0]!.area)
       .toBe("backend")
   })
 
   test("precedence: the row's agent > the route (build.<repo>, verify, review) > open", () => {
-    const [t1, t2, t3] = parseTasks(PRD, plan.routes)
+    const [t1, t2, t3] = parseTasks(PRD, plan.routes).rows
     expect(agentFor(t1!, "build", plan.routes)).toBe("claude")
     expect(agentFor(t2!, "build", plan.routes)).toBe("devin-cloud")
     expect(agentFor(t3!, "build", plan.routes)).toBe("codex")
@@ -104,10 +105,10 @@ describe("release request: from the PRD", () => {
   })
 
   test("after: an unknown row or a circle is a problem; otherwise rows come after what they name", () => {
-    const rows = parseTasks(PRD)
+    const { rows } = parseTasks(PRD)
     expect(buildOrder(rows).order.map((r) => r.id)).toEqual(["T1", "T2", "T3"])
-    expect(buildOrder(parseTasks("## Tasks\n\nA | x | f | B | \nB | y | g | A | \n")).problems[0]).toContain("circle")
-    expect(buildOrder(parseTasks("## Tasks\n\nA | x | f | Z | \n")).problems).toEqual(["A runs after Z, which is not a row of Tasks"])
+    expect(buildOrder(parseTasks("## Tasks\n\n| id | what | files | after | agent |\n|-|-|-|-|-|\n| A | x | f | B | |\n| B | y | g | A | |\n").rows).problems[0]).toContain("circle")
+    expect(buildOrder(parseTasks("## Tasks\n\n| id | what | files | after | agent |\n|-|-|-|-|-|\n| A | x | f | Z | |\n").rows).problems).toEqual(["A runs after Z, which is not a row of Tasks"])
   })
 
   test("the release request text: goal, open decisions, the swarm table with each phase's agent", () => {
@@ -124,7 +125,7 @@ describe("release request: from the PRD", () => {
 
   test("--agent edits that row's agent cell, and only that row", () => {
     const edited = setRowAgent(PRD, "T2", "grok-cloud")!
-    expect(parseTasks(edited).map((r) => r.agent)).toEqual([undefined, "grok-cloud", "codex"])
+    expect(parseTasks(edited).rows.map((r) => r.agent)).toEqual([undefined, "grok-cloud", "codex"])
     const changed = edited.split("\n").filter((line, i) => line !== PRD.split("\n")[i])
     expect(changed).toEqual(["| T2 | Export button | web/button.tsx, web/page.tsx | T1 | grok-cloud |"])
     expect(setRowAgent(PRD, "T9", "x")).toBeUndefined()
@@ -210,7 +211,7 @@ describe("the gate on the board", () => {
     const done = await as("owner", Approval.use((a) => a.approve(P, plan, [{ row: "T2", agent: "grok-cloud" }])))
     expect(done.version).toBe(before.version + 1)
     const after = await as("owner", Entries.use((e) => e.doc({ project: P })))
-    expect(parseTasks(after.text).find((r) => r.id === "T2")!.agent).toBe("grok-cloud")
+    expect(parseTasks(after.text).rows.find((r) => r.id === "T2")!.agent).toBe("grok-cloud")
     expect(done.tasks.map((t) => [t.row, t.agent])).toEqual([["T1", "claude"], ["T2", "grok-cloud"], ["T3", "codex"]])
     for (const t of done.tasks) build[t.row] = t.id
 
@@ -328,6 +329,103 @@ describe("the gate on the board", () => {
       expect(reason(refused)).toContain("only the owner rewrites the org rules doc")
     }
     expect(Exit.isSuccess(await exit("owner", Entries.use((e) => e.docUpdate("org", "## Rules\n\n- one\n", rules.version, "x"))))).toBe(true)
+  })
+})
+
+describe("approve holds under races, failures and malformed tables", () => {
+  const prd = (tasks: string) => `## Goal *\n\nDo x.\n\n## Decisions *\n\n- none\n\n## Tasks *\n\n${tasks}\n\n## Log\n`
+  const GOOD = prd(`| id | what | files | after | agent |
+|----|------|-------|-------|-------|
+| T1 | one | backend/a.ts | - | |
+| T2 | two | web/b.tsx | T1 | |
+| T3 | three | docs/c.md | T1, T2 | codex |`)
+  // Every task the board makes is a POST to /tasks; after `failAfter` of them, the board answers 500.
+  let failAfter = Infinity
+  let made = 0
+  let tb: TestBoard
+  beforeAll(async () => {
+    tb = await startBoard([], {
+      fetch: async (req, direct) => {
+        if (req.method === "POST" && new URL(req.url).pathname.endsWith("/tasks") && ++made > failAfter) {
+          return new Response(JSON.stringify({ error: { code: "internal", message: "injected" } }), { status: 500 })
+        }
+        return direct(req)
+      },
+    })
+  })
+  afterAll(() => tb.close())
+
+  const layer = (role: Role) =>
+    ApprovalLive.pipe(Layer.provideMerge(tb.as(role)))
+  const exit = <A, E>(role: Role, effect: Effect.Effect<A, E, any>) =>
+    Effect.runPromise(Effect.exit(effect.pipe(Effect.provide(layer(role)))) as Effect.Effect<Exit.Exit<A, E>>)
+  const as = <A, E>(role: Role, effect: Effect.Effect<A, E, any>) =>
+    Effect.runPromise(effect.pipe(Effect.provide(layer(role))) as Effect.Effect<A, E>)
+  const setup = async (p: string, text: string) => {
+    await as("owner", Entries.use((e) => e.makeProject(p)))
+    await as("owner", Entries.use((e) => e.docUpdate({ project: p }, text, 0, "draft")))
+  }
+  const open = (p: string) => as("owner", Board.use((b) => b.listTasks(`p/${p}/work`, { state: "open" })))
+  const all = (p: string) => as("owner", Board.use((b) => b.listTasks(`p/${p}/work`, { state: "all" })))
+  const why = (e: Exit.Exit<unknown, unknown>) => JSON.stringify(e)
+
+  test("two approves at once: one lands, the other is refused; one build task per row", async () => {
+    await setup("race", GOOD)
+    const [a, b] = await Promise.all([
+      exit("owner", Approval.use((x) => x.approve("race", plan))),
+      exit("owner", Approval.use((x) => x.approve("race", plan))),
+    ])
+    expect([Exit.isSuccess(a), Exit.isSuccess(b)].sort()).toEqual([false, true])
+    expect(why(Exit.isFailure(a) ? a : b)).toMatch(/another approve of race|approved already/)
+    expect((await all("race")).map((t) => t.labels["ab.row"]).sort()).toEqual(["T1", "T2", "T3"])
+  })
+
+  test("a failure midway leaves the project unapproved; approve again makes only the missing rows", async () => {
+    await setup("partial", GOOD)
+    made = 0
+    failAfter = 1
+    const first = await exit("owner", Approval.use((x) => x.approve("partial", plan)))
+    failAfter = Infinity
+    expect(Exit.isFailure(first)).toBe(true)
+    expect((await all("partial")).map((t) => t.labels["ab.row"])).toEqual(["T1"])
+    const again = await as("owner", Approval.use((x) => x.approve("partial", plan)))
+    expect(again.tasks.map((t) => t.row)).toEqual(["T1", "T2", "T3"])
+    const tasks = await open("partial")
+    expect(tasks.map((t) => t.labels["ab.row"]).sort()).toEqual(["T1", "T2", "T3"])
+    expect(tasks.find((t) => t.labels["ab.row"] === "T1")!.id).toBe(again.tasks[0]!.id)
+    for (const t of tasks) expect(t.labels["ab.for"]).toBe("implementer")
+    expect(tasks.find((t) => t.labels["ab.row"] === "T2")!.needs).toEqual([again.tasks[0]!.id])
+    expect(why(await exit("owner", Approval.use((x) => x.approve("partial", plan))))).toContain("approved already")
+  })
+
+  test("a refused approve --agent writes no PRD version", async () => {
+    await setup("dup", prd("| id | what | files | after | agent |\n|-|-|-|-|-|\n| T1 | a | a.ts | - | |\n| T1 | b | b.ts | - | |"))
+    const r = await exit("owner", Approval.use((x) => x.approve("dup", plan, [{ row: "T1", agent: "claude" }])))
+    expect(why(r)).toContain("two rows T1")
+    expect((await as("owner", Entries.use((e) => e.doc({ project: "dup" })))).version).toBe(1)
+  })
+
+  test("malformed Tasks tables are refused and make no task; columns are found by name", async () => {
+    const refused: Record<string, [string, string]> = {
+      emptyId: ["| id | what | files | after | agent |\n|-|-|-|-|-|\n| T1 | a | a.ts | - | |\n|  | b | b.ts | T1 | |", "a Tasks row has no id"],
+      noHeader: ["| T1 | a | a.ts | - | |\n| T2 | b | b.ts | T1 | |", "needs a header row"],
+      noIdColumn: ["| name | what | files |\n|-|-|-|\n| T1 | a | a.ts |", "needs a header row"],
+      missingFiles: ["| id | what |\n|-|-|\n| T1 | a |", "header has no files column"],
+      unknownAfter: ["| id | what | files | after | agent |\n|-|-|-|-|-|\n| T1 | a | a.ts | T9 | |", "T1 runs after T9"],
+      cycle: ["| id | what | files | after | agent |\n|-|-|-|-|-|\n| T1 | a | a.ts | T2 | |\n| T2 | b | b.ts | T1 | |", "circle"],
+    }
+    for (const [name, [table, reason]] of Object.entries(refused)) {
+      const p = `m-${name.toLowerCase()}`
+      await setup(p, prd(table))
+      expect(why(await exit("owner", Approval.use((x) => x.approve(p, plan))))).toContain(reason)
+      expect(await all(p)).toEqual([])
+    }
+    const reordered = prd("| what | id | files | after | agent |\n|-|-|-|-|-|\n| a | T1 | a.ts | - | |\n| b | T2 | b.ts | T1 | claude |")
+    expect(parseTasks(reordered).rows).toEqual([
+      { id: "T1", what: "a", files: ["a.ts"], after: [] },
+      { id: "T2", what: "b", files: ["b.ts"], after: ["T1"], agent: "claude" },
+    ])
+    expect(parseTasks(setRowAgent(reordered, "T1", "codex")!).rows[0]!.agent).toBe("codex")
   })
 })
 
