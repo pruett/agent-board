@@ -285,6 +285,11 @@ export interface LogsPane {
   readonly name: string
   readonly cwd: string
   readonly argv: ReadonlyArray<string>
+  /**
+   * Whether the pane's program answers (a server: its port). A running process that does not is
+   * restarted. Without it, a running process is enough.
+   */
+  readonly serving?: Effect.Effect<boolean>
 }
 
 /** What `up` needs beyond the host: find HQ's panes, open the map beside the orchestrator and the logs tab's panes. */
@@ -335,8 +340,9 @@ export const hq = Effect.gen(function*() {
    * that order. The tab is the window titled "logs" (the one holding our panes, when several are),
    * else the window holding any of them; only when there is neither is a new tab opened. A pane
    * live anywhere in HQ is left where it is; a missing one is split above the next pane of its tab
-   * below its slot, else below the one above it. Returns each wanted pane's block and whether it
-   * was started.
+   * below its slot, else below the one above it. A pane whose process has exited, or runs but fails
+   * its `serving` check, is closed and started again in its slot. Returns each wanted pane's block,
+   * whether it was started, and `restarted` when a running program that was not serving was replaced.
    */
   const logs = (anchor: string, wanted: ReadonlyArray<LogsPane>) =>
     Effect.gen(function*() {
@@ -349,10 +355,14 @@ export const hq = Effect.gen(function*() {
       // Our live panes anywhere in HQ (the first of each label); dead ones are closed.
       const live = new Map<string, PlacedBlock>()
       const closed = new Set<string>()
+      const notServing = new Set<string>()
       for (const b of blocksOf(view)) {
         if (slot(b.label) === -1 || live.has(b.label)) continue
-        if (yield* rex.isAlive(b.blockId)) live.set(b.label, b)
+        const serving = wanted.find((w) => w.name === b.label)?.serving
+        const alive = yield* rex.isAlive(b.blockId)
+        if (alive && (serving === undefined || (yield* serving))) live.set(b.label, b)
         else {
+          if (alive) notServing.add(b.label)
           yield* rex.rex(["block", "close", "-s", b.blockId, b.blockId]).pipe(Effect.ignore)
           closed.add(b.blockId)
         }
@@ -368,7 +378,7 @@ export const hq = Effect.gen(function*() {
       column.sort((a, b) => slot(a.name) - slot(b.name))
       let other = blocksOf(view).find((b) => b.windowId === windowId && !closed.has(b.blockId))?.blockId
 
-      const out: Array<{ readonly name: string; readonly blockId: string; readonly started: boolean }> = []
+      const out: Array<{ readonly name: string; readonly blockId: string; readonly started: boolean; readonly restarted?: true }> = []
       for (const pane of [...wanted].sort((a, b) => slot(a.name) - slot(b.name))) {
         const found = live.get(pane.name)
         if (found !== undefined) {
@@ -388,7 +398,7 @@ export const hq = Effect.gen(function*() {
         other ??= blockId
         column.push({ name: pane.name, blockId })
         column.sort((a, b) => slot(a.name) - slot(b.name))
-        out.push({ name: pane.name, blockId, started: true })
+        out.push({ name: pane.name, blockId, started: true, ...(notServing.has(pane.name) ? { restarted: true as const } : {}) })
       }
       return out
     })

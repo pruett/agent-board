@@ -11,7 +11,9 @@
  * `[gateway]` table, and the brew Postgres log tailed (`ab-postgres`) when
  * config.toml has a `[board]` table, after `up` has the board's Postgres running (brew services
  * start postgresql@18) with its database (createdb), and the runner (`ab-runner`). `up` adds only
- * the missing panes, in their slots, and never opens a second logs tab. The runner opens each
+ * the missing panes, in their slots, and never opens a second logs tab. A pane counts as running when its
+ * program does: an exited one is started again, and so is a board or gateway whose process runs
+ * without listening on its port. The runner opens each
  * project as its own Rex session after HQ.
  */
 import { mkdirSync } from "node:fs"
@@ -27,7 +29,7 @@ import { Refused, refused } from "../errors.ts"
 import { agentTexts, loadMachineAgents, rolePrompt, sessionAgent, sessionSecretEnv } from "../agentsConfig.ts"
 import { brewLogPath, describeCheck, ensurePostgres } from "../postgres.ts"
 import { writeHqRecord } from "../hqWatch.ts"
-import { detectHost, readBoardConfig, readRawConfig, readSettings, type Settings } from "../settings.ts"
+import { defaultGatewayPort, detectHost, readBoardConfig, readRawConfig, readSettings, type Settings } from "../settings.ts"
 import { sessionBinDir } from "../sessionBin.ts"
 import { asCaller } from "../who.ts"
 
@@ -130,6 +132,54 @@ export const gatewayPane = (
   return { pane: { name: Rex.gatewayName, cwd, argv: [...program, "gateway", "serve"] } }
 }
 
+/** The address to reach a server listening on `hostname`: itself, or loopback when it listens on every address. */
+const reachable = (hostname: string | undefined): string =>
+  hostname === undefined || hostname === "0.0.0.0" || hostname === "::" ? "127.0.0.1" : hostname
+
+/** Whether something accepts a TCP connection on `hostname:port` now. */
+const connects = (hostname: string, port: number): Promise<boolean> =>
+  new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), 1000)
+    const done = (ok: boolean) => {
+      clearTimeout(timer)
+      resolve(ok)
+    }
+    Bun.connect({
+      hostname,
+      port,
+      socket: {
+        open(socket) {
+          socket.end()
+          done(true)
+        },
+        data() {},
+        error: () => done(false),
+        connectError: () => done(false),
+      },
+    }).catch(() => done(false))
+  })
+
+/**
+ * Whether a server listens on `hostname:port`, looking for up to `waitMs` (a program `up` started a
+ * moment ago is still opening its port). What `up` asks of a board or gateway pane whose process
+ * runs: a process that runs without listening (stuck before `serve`) is not "running".
+ */
+export const listening = (hostname: string | undefined, port: number, waitMs = 5000): Effect.Effect<boolean> =>
+  Effect.promise(async () => {
+    const until = Date.now() + waitMs
+    for (;;) {
+      if (await connects(reachable(hostname), port)) return true
+      if (Date.now() >= until) return false
+      await Bun.sleep(250)
+    }
+  })
+
+/** `[gateway]`'s address as written, with `gateway serve`'s defaults; no token is read. */
+export const gatewayAddress = (table: unknown): { readonly hostname: string | undefined; readonly port: number } => {
+  const t = typeof table === "object" && table !== null ? (table as { hostname?: unknown; port?: unknown }) : {}
+  return { hostname: typeof t.hostname === "string" ? t.hostname : undefined, port: typeof t.port === "number" ? t.port : defaultGatewayPort }
+}
+
 /** HQ in Rex: the orchestrator on the left, the HQ map on the right, the service panes in one logs tab. */
 const upRex = Effect.fn(function*(settings: Settings) {
   if (!Bun.which("rex")) return yield* new Refused({ message: "rex is not on the PATH; agent-board up --host rex needs Rex" })
@@ -183,13 +233,19 @@ const upRex = Effect.fn(function*(settings: Settings) {
       postgresFailed = check.reason
       yield* Console.log("board: not started (Postgres is not ready)")
     } else {
-      wanted.push({ name: Rex.boardName, cwd: homedir(), argv: [...self(), "board", "serve"] })
+      wanted.push({
+        name: Rex.boardName,
+        cwd: homedir(),
+        argv: [...self(), "board", "serve"],
+        serving: listening(board.value.hostname, board.value.port),
+      })
     }
     const log = brewLogPath()
     if (log !== undefined) wanted.push({ name: Rex.postgresName, cwd: homedir(), argv: ["tail", "-n", "50", "-F", log] })
   }
   // Only whether the table is there: `gateway serve` reads and checks it (and its tokens) itself.
-  const hasGateway = (yield* readRawConfig()).gateway !== undefined
+  const gatewayTable = (yield* readRawConfig()).gateway
+  const hasGateway = gatewayTable !== undefined
   const gatewayUp = hasGateway ? yield* run(hq.live(Rex.gatewayName)).pipe(Effect.mapError(toRefused)) : Option.none<string>()
   const gateway = gatewayPane(
     { gateway: hasGateway, board: Option.isSome(board) },
@@ -197,7 +253,8 @@ const upRex = Effect.fn(function*(settings: Settings) {
     self(),
     homedir(),
   )
-  if (gateway.pane !== undefined) wanted.push(gateway.pane)
+  const at = gatewayAddress(gatewayTable)
+  if (gateway.pane !== undefined) wanted.push({ ...gateway.pane, serving: listening(at.hostname, at.port) })
   if (gateway.line !== undefined) yield* Console.log(gateway.line)
   const what: Record<string, string> = {
     [Rex.runnerName]: "runner",
@@ -206,7 +263,8 @@ const upRex = Effect.fn(function*(settings: Settings) {
     [Rex.postgresName]: "postgres log",
   }
   for (const pane of yield* run(hq.logs(orchestrator.value, wanted)).pipe(Effect.mapError(toRefused))) {
-    yield* Console.log(`${what[pane.name]}: ${pane.started ? "started in the logs tab" : "running"} (${pane.blockId})`)
+    const did = pane.restarted ? "restarted in the logs tab (its program was running but not listening on its port)" : pane.started ? "started in the logs tab" : "running"
+    yield* Console.log(`${what[pane.name]}: ${did} (${pane.blockId})`)
   }
 
   yield* run(hq.select).pipe(Effect.ignore)

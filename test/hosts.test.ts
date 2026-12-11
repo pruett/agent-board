@@ -880,6 +880,73 @@ describe("host-rex", () => {
       expect(out.every((p) => p.started)).toBe(true)
     })
 
+    describe("a pane whose program is not serving (task 17075)", () => {
+      const live = () => fakeRex([{ id: "session:hq", label: hqLabel, blocks: [
+        { ...orchestrator },
+        { id: "block:b", label: boardName, window: "logs", exit: null },
+        { id: "block:g", label: gatewayName, window: "logs", exit: null },
+        { id: "block:p", label: postgresName, window: "logs", exit: null },
+        { id: "block:r", label: runnerName, window: "logs", exit: null },
+      ] }])
+      const logsServing = (fake: ReturnType<typeof fakeRex>, serving: Record<string, boolean>) =>
+        Effect.runPromise(Effect.gen(function*() {
+          const h = yield* hq
+          const wanted = [runnerName, boardName, gatewayName, postgresName].map((name) => ({
+            name,
+            cwd: "/home",
+            argv: ["run", name],
+            ...(name in serving ? { serving: Effect.succeed(serving[name]!) } : {}),
+          }))
+          return yield* h.logs("block:o", wanted)
+        }).pipe(Effect.provide(fake.layer)))
+
+      test("ab-gateway's process runs but nothing listens: its block is closed and started again in its slot", async () => {
+        const fake = live()
+        const out = await logsServing(fake, { [boardName]: true, [gatewayName]: false })
+        expect(fake.sessions[0]!.blocks.some((b) => b.id === "block:g")).toBe(false)
+        expect(tabOf(fake, "logs")).toEqual([boardName, gatewayName, postgresName, runnerName])
+        expect(creates(fake)).toHaveLength(1)
+        const gateway = out.find((p) => p.name === gatewayName)!
+        expect(gateway).toMatchObject({ started: true, restarted: true })
+        expect(gateway.blockId).not.toBe("block:g")
+        expect(out.filter((p) => p.name !== gatewayName).map((p) => p.started)).toEqual([false, false, false])
+      })
+
+      test("serving panes are left alone, and up again changes nothing", async () => {
+        const fake = live()
+        for (let i = 0; i < 2; i++) {
+          const out = await logsServing(fake, { [boardName]: true, [gatewayName]: true })
+          expect(out.map((p) => p.started)).toEqual([false, false, false, false])
+        }
+        expect(creates(fake)).toEqual([])
+        expect(fake.calls.some((c) => c[1] === "block" && c[2] === "close")).toBe(false)
+      })
+
+      test("an exited ab-gateway is started again, without the not-listening note", async () => {
+        const fake = live()
+        fake.sessions[0]!.blocks.find((b) => b.id === "block:g")!.exit = 1
+        const out = await logsServing(fake, { [boardName]: true, [gatewayName]: false })
+        expect(out.find((p) => p.name === gatewayName)).toMatchObject({ started: true })
+        expect(out.find((p) => p.name === gatewayName)?.restarted).toBeUndefined()
+        expect(tabOf(fake, "logs")).toEqual([boardName, gatewayName, postgresName, runnerName])
+      })
+
+      test("up's check: a port with a listener is serving, one without is not, [gateway]'s address has serve's defaults", async () => {
+        const { gatewayAddress, listening } = await import("../packages/cli/src/commands/up.ts")
+        const server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } })
+        const port = server.port
+        try {
+          expect(await Effect.runPromise(listening(undefined, port, 0))).toBe(true)
+          expect(await Effect.runPromise(listening("0.0.0.0", port, 0))).toBe(true)
+        } finally {
+          server.stop(true)
+        }
+        expect(await Effect.runPromise(listening(undefined, port, 300))).toBe(false)
+        expect(gatewayAddress({ boardToken: "op://v/i/f" })).toEqual({ hostname: undefined, port: 8790 })
+        expect(gatewayAddress({ hostname: "100.64.0.1", port: 9000 })).toEqual({ hostname: "100.64.0.1", port: 9000 })
+      })
+    })
+
     describe("with the gateway (#16776)", () => {
       const withGateway = [...panes, { name: gatewayName, cwd: "/home", argv: ["agent-board", "gateway", "serve"] }]
       const logsWith = (fake: ReturnType<typeof fakeRex>) =>
