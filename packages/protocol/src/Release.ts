@@ -64,19 +64,25 @@ export interface ReleaseRequest {
   readonly problems: ReadonlyArray<string>
 }
 
+/**
+ * A phase as a task records it (`ab.phase`): `intake`, the plan phase's name before it was renamed,
+ * reads as `plan`, so tasks made before the rename still get the plan prompt and role.
+ */
+export const phaseName = <P extends string | undefined>(recorded: P): P => (recorded === "intake" ? "plan" : recorded) as P
+
 /** The role whose runner takes a phase's task. */
 export const phaseRole = (phase: string): Exclude<Role, "owner"> =>
-  phase === "intake" ? "orchestrator" : phase === "verify" || phase === "review" ? "reviewer" : "implementer"
+  phase === "plan" ? "orchestrator" : phase === "verify" || phase === "review" ? "reviewer" : "implementer"
 
 /**
  * The phases each Tasks row goes through, in the pipeline's order: from build up to (not including)
- * ship, which takes the project whole; learn and intake are never per row.
+ * ship, which takes the project whole; learn and plan are never per row.
  */
 export const rowPhases = (order: ReadonlyArray<string>): ReadonlyArray<string> => {
   const start = order.indexOf("build")
   if (start === -1) return ["build"]
   const ship = order.indexOf("ship")
-  return order.slice(start, ship > start ? ship : undefined).filter((p) => p !== "learn" && p !== "intake")
+  return order.slice(start, ship > start ? ship : undefined).filter((p) => p !== "learn" && p !== "plan")
 }
 
 /** The columns a Tasks table must name in its header row; `after`, `agent` and `repo` are optional. */
@@ -262,7 +268,7 @@ export const releaseRequest = (project: string, version: number, prd: string, pl
     phases,
     swarm: rows.map((row) => ({ row, agents: Object.fromEntries(phases.map((p) => [p, agentFor(row, p, plan.routes)])) })),
     problems: [
-      ...(version === 0 ? [`${project} has no PRD yet: the intake saves one with prd update`] : []),
+      ...(version === 0 ? [`${project} has no PRD yet: the plan saves one with prd update`] : []),
       ...(version > 0 && goal === undefined ? ["the PRD has no Goal"] : []),
       ...(version > 0 ? tableProblems : []),
       ...(version > 0 && rows.length === 0 && tableProblems.length === 0 ? ["the PRD's Tasks has no rows (id | what | files | after | agent)"] : []),

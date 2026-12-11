@@ -13,8 +13,8 @@ import {
   Caller,
   ClaimsLive,
   EntriesLive,
-  Intake,
-  IntakeLive,
+  TakeIn,
+  TakeInLive,
   type MessageId,
   ReadLive,
   type Role,
@@ -40,12 +40,12 @@ export interface TestBoard {
   /** The raw Board as the web app (or Rex) writes for the owner: the owner's principal itself, no profile and no \`ab.from\`. */
   readonly web: Layer.Layer<Board>
   /**
-   * The owner starts a thread in main and the orchestrator's intake takes it in, as its runner
+   * The owner starts a thread in main and the orchestrator's take-in watch takes it in, as its runner
    * would: the thread itself becomes the orchestrator's task.
    */
   readonly request: (text: string) => Promise<TaskRef & { readonly thread: MessageId }>
-  /** Run the orchestrator's intake on one thread of main, as its runner would on the feed. */
-  readonly intake: (thread: MessageId) => Promise<void>
+  /** Run the orchestrator's take-in watch on one thread of main, as its runner would on the feed. */
+  readonly takeIn: (thread: MessageId) => Promise<void>
   readonly run: <A, E>(effect: Effect.Effect<A, E, never>) => Promise<A>
   /** The board's URL, and an HttpClient that reaches it (for a client with its own token, like the gateway). */
   readonly url: string
@@ -93,11 +93,11 @@ export async function startBoard(
       )),
     )
   const runAs = <A, E>(effect: Effect.Effect<A, E, never>) => Effect.runPromise(effect)
-  const intake = (thread: MessageId) =>
-    runAs(Intake.use((i) => i.thread(thread)).pipe(Effect.provide(IntakeLive.pipe(Layer.provide(boardAs("orchestrator"))))))
+  const takeIn = (thread: MessageId) =>
+    runAs(TakeIn.use((i) => i.thread(thread)).pipe(Effect.provide(TakeInLive.pipe(Layer.provide(boardAs("orchestrator"))))))
   const request = async (text: string) => {
     const posted = await runAs(Talk.use((t) => t.request(text)).pipe(Effect.provide(as("owner"))))
-    await intake(posted.id)
+    await takeIn(posted.id)
     return Object.assign(new TaskRef({ id: TaskId.make(posted.id), channel: "main" }), { thread: posted.id })
   }
   return {
@@ -105,7 +105,7 @@ export async function startBoard(
     boardAs,
     web,
     request,
-    intake,
+    takeIn,
     run: (effect) => Effect.runPromise(effect),
     url: URL,
     httpClient: fetchLayer,

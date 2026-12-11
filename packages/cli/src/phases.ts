@@ -1,6 +1,6 @@
 /**
  * The phases (docs/design/phases.md, "Phases"): each a folder with `phase.toml`, `prompt.md` and any
- * other Markdown files its prompt names (intake's `prd.md`), the pipeline's order in
+ * other Markdown files its prompt names (plan's `prd.md`), the pipeline's order in
  * `pipeline.toml`, and the intents in `intents.toml`. Shipped in the binary from `packages/cli/phases/`
  * (and `packages/protocol/intents.toml`); the machine's files in `~/.config/agent-board/` win over
  * them:
@@ -20,9 +20,9 @@ import { Effect, FileSystem, Path, Result, Schema } from "effect"
 import { builtInIntents, IntentsFile } from "@agent-board/protocol"
 import { AgentsError, mergeLayers, type Phase, PhaseFile, type PhaseSet, PipelineFile } from "@agent-board/runner"
 import pipelineToml from "../phases/pipeline.toml" with { type: "toml" }
-import intakeToml from "../phases/intake/phase.toml" with { type: "toml" }
-import intakePrompt from "../phases/intake/prompt.md" with { type: "text" }
-import intakePrd from "../phases/intake/prd.md" with { type: "text" }
+import planToml from "../phases/plan/phase.toml" with { type: "toml" }
+import planPrompt from "../phases/plan/prompt.md" with { type: "text" }
+import planPrd from "../phases/plan/prd.md" with { type: "text" }
 import buildToml from "../phases/build/phase.toml" with { type: "toml" }
 import buildPrompt from "../phases/build/prompt.md" with { type: "text" }
 import verifyToml from "../phases/verify/phase.toml" with { type: "toml" }
@@ -44,7 +44,7 @@ interface Shipped {
 
 /** The shipped phases, by name. */
 export const shippedPhases: Readonly<Record<string, Shipped>> = {
-  intake: { toml: intakeToml, md: { "prompt.md": intakePrompt, "prd.md": intakePrd } },
+  plan: { toml: planToml, md: { "prompt.md": planPrompt, "prd.md": planPrd } },
   build: { toml: buildToml, md: { "prompt.md": buildPrompt } },
   verify: { toml: verifyToml, md: { "prompt.md": verifyPrompt } },
   review: { toml: reviewToml, md: { "prompt.md": reviewPrompt } },

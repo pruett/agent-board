@@ -1,5 +1,5 @@
 /**
- * The intake's classifier: TypeSafe's Jev proposes what the owner wants from a new request. Jev
+ * The take-in classifier: TypeSafe's Jev proposes what the owner wants from a new request. Jev
  * makes the judgments (which intent, whether the request is about a known project, which one);
  * `decide` turns them into a proposal. The orchestrator confirms or corrects it with `triage`, so a
  * wrong guess costs a line in the thread, never an action.
@@ -109,7 +109,7 @@ const isOverloaded = (error: unknown) =>
   HttpClientError.isHttpClientError(error) && error.reason._tag === "StatusCodeError" && error.reason.response.status === 529
 
 /**
- * Jev as the intake's classifier. `projects` lists the open projects when a request comes in, each
+ * Jev as the take-in classifier. `projects` lists the open projects when a request comes in, each
  * with its PRD's goal and ticket id when it has a PRD (`openProjects`). `meanings` gives the intents'
  * meanings for each call, read again each time so an edit to intents.toml applies to the next
  * request; the shipped meanings when left out.

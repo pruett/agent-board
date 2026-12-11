@@ -2,7 +2,7 @@
  * The one human gate and phase routing (docs/design/phases.md, "The one human gate"): the release
  * request made from the PRD, `ask --approval`, `approve` (owner only, --agent edits the PRD), one build
  * task per Tasks row honoring `after`, build → verify → review on done, a builder's ask and a second
- * failure starting an intake `change`, and `strict` on and off.
+ * failure starting a plan `change`, and `strict` on and off.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
@@ -21,6 +21,8 @@ import {
   EntriesLive,
   openDecisions,
   parseTasks,
+  phaseName,
+  phaseRole,
   Read,
   type ReleasePlan,
   releaseRequest,
@@ -64,7 +66,7 @@ Add a CSV export to the reports page.
 
 const plan: ReleasePlan = {
   routes: { build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" },
-  order: ["intake", "build", "verify", "review", "ship", "learn"],
+  order: ["plan", "build", "verify", "review", "ship", "learn"],
 }
 
 describe("release request: from the PRD", () => {
@@ -94,7 +96,15 @@ describe("release request: from the PRD", () => {
 
   test("per-row phases follow pipeline.toml, from build up to ship", () => {
     expect(rowPhases(plan.order)).toEqual(["build", "verify", "review"])
-    expect(rowPhases(["intake", "build", "review", "ship"])).toEqual(["build", "review"])
+    expect(rowPhases(["plan", "build", "review", "ship"])).toEqual(["build", "review"])
+  })
+
+  test("an old task's ab.phase = intake reads as plan", () => {
+    expect(phaseName("intake")).toBe("plan")
+    expect(phaseName("plan")).toBe("plan")
+    expect(phaseName("build")).toBe("build")
+    expect(phaseName(undefined)).toBeUndefined()
+    expect(phaseRole(phaseName("intake"))).toBe("orchestrator")
   })
 
   test("open decisions with defaults; decided ones left out", () => {
@@ -164,33 +174,33 @@ describe("the gate on the board", () => {
     return got.value.task.id
   }
 
-  let intakeTask: TaskId
+  let planTask: TaskId
   let thread: TaskId
   const build: Record<string, TaskId> = {}
 
-  test("the intake saves the PRD and asks once with --approval: the owner sees the project awaiting approval in inbox", async () => {
+  test("the plan saves the PRD and asks once with --approval: the owner sees the project awaiting approval in inbox", async () => {
     await as("owner", Entries.use((e) => e.makeProject(P)))
     const request = await tb.request("add a CSV export")
     thread = request.id
     const orch = await as("orchestrator", Claims.use((c) => c.next(["orchestrator"])))
-    intakeTask = Option.getOrThrow(orch).task.id
-    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: "CSV export", projects: [P] })), { task: intakeTask })
+    planTask = Option.getOrThrow(orch).task.id
+    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: "CSV export", projects: [P] })), { task: planTask })
     const prd = await as("orchestrator", Entries.use((e) => e.doc({ project: P })))
     await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P }, PRD, prd.version, "first draft")))
     // Approval before the PRD is approved builds nothing.
     expect(await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all" })))).toEqual([])
 
-    const ref = await as("orchestrator", Talk.use((t) => t.ask("Approve the CSV export plan?", { approval: true })), { task: intakeTask })
+    const ref = await as("orchestrator", Talk.use((t) => t.ask("Approve the CSV export plan?", { approval: true })), { task: planTask })
     expect(ref.channel).toBe("main")
     const root = await as("owner", Board.use((b) => b.thread(thread)))
     const asked = root.replies.find((r) => r.labels["ab.approval"] === P)!
     expect(asked.text).toContain(`approval for ${P}:`)
     expect(asked.labels["ab.owner-call"]).toBe("true")
     expect(root.root.labels["ab.approval"]).toBe(P)
-    expect((await as("owner", Approval.use((a) => a.pending())))).toEqual([{ project: P, thread, ask: intakeTask }])
+    expect((await as("owner", Approval.use((a) => a.pending())))).toEqual([{ project: P, thread, ask: planTask }])
     const inbox = await as("owner", Read.use((r) => r.inbox()))
-    expect(inbox.map((t) => t.id)).toContain(intakeTask)
-    // Only the intake asks the owner for approval: a lead asks the orchestrator.
+    expect(inbox.map((t) => t.id)).toContain(planTask)
+    // Only the plan asks the owner for approval: a lead asks the orchestrator.
     expect((await as("orchestrator", Approval.use((a) => a.pending())))).toEqual([])
   })
 
@@ -233,13 +243,13 @@ describe("the gate on the board", () => {
     expect(t2.state).toBe("waiting")
     expect([...(await task(build.T3!)).needs].sort()).toEqual([build.T1!, build.T2!].sort())
 
-    // The owner's reply names the ask; the intake's watch lets the intake task go.
-    expect(done.answered).toEqual([intakeTask])
+    // The owner's reply names the ask; the take-in watch lets the plan task go.
+    expect(done.answered).toEqual([planTask])
     const root = await as("owner", Board.use((b) => b.thread(thread)))
-    expect(root.replies.at(-1)!.labels["ab.answers"]).toBe(intakeTask)
+    expect(root.replies.at(-1)!.labels["ab.answers"]).toBe(planTask)
     expect(root.root.labels["ab.approval"]).toBeUndefined()
-    await tb.intake(thread)
-    expect((await task(intakeTask)).state).not.toBe("blocked")
+    await tb.takeIn(thread)
+    expect((await task(planTask)).state).not.toBe("blocked")
     expect(await as("owner", Approval.use((a) => a.pending()))).toEqual([])
 
     const again = await exit("owner", Approval.use((a) => a.approve(P, plan)))
@@ -274,29 +284,35 @@ describe("the gate on the board", () => {
     expect(all).toHaveLength(3)
   })
 
-  test("a builder's ask starts an intake task with intent change in the project; its answer wakes the builder", async () => {
+  test("a builder's ask starts a plan task with intent change in the project; its answer wakes the builder", async () => {
     const id = await claim("implementer", P)
     expect(id).toBe(build.T2!)
     const ref = await as("implementer", Talk.use((t) => t.ask("Should the button live in the toolbar? I'd put it there.")), { project: P, task: id })
     expect(ref.channel).toBe(`p/${P}`)
-    const intake = await task(ref.id)
-    expect(intake.labels).toMatchObject({
+    const plan = await task(ref.id)
+    expect(plan.labels).toMatchObject({
       "ab.for": "orchestrator",
       "ab.kind": "ask",
-      "ab.phase": "intake",
+      "ab.phase": "plan",
       "ab.intent": "change",
       "ab.about": id,
       "ab.row": "T2",
       "ab.project": P,
     })
-    expect(intake.text).toContain("toolbar")
+    expect(plan.text).toContain("toolbar")
     expect((await task(id)).state).toBe("blocked")
     await as("orchestrator", Talk.use((t) => t.answer(ref.id, "Toolbar; the PRD says so now (v3).")))
     expect((await task(id)).state).toBe("ready")
     expect(await claim("implementer", P)).toBe(id)
   })
 
-  test("a build task failing once runs again; failing twice starts an intake change about it", async () => {
+  test("a task made before the rename (ab.phase = intake) reads as the plan phase in its thread", async () => {
+    const made = await as("owner", Board.use((b) => b.createTask({ channel: `p/${P}`, text: "old plan task", labels: { "ab.for": "orchestrator", "ab.from": "lead", "ab.kind": "ask", "ab.project": P, "ab.phase": "intake" } })))
+    const thread = await as("owner", Read.use((r) => r.thread(made.id)))
+    expect(thread.phase).toBe("plan")
+  })
+
+  test("a build task failing once runs again; failing twice starts a plan change about it", async () => {
     const id = build.T2!
     await as("implementer", Talk.use((t) => t.fail("tests flake")), { project: P, task: id })
     expect((await task(id)).state).toBe("ready")
@@ -306,12 +322,12 @@ describe("the gate on the board", () => {
     await as("implementer", Talk.use((t) => t.fail("the API has no CSV route")), { project: P, task: id })
     const failed = await task(id)
     expect(failed.state).toBe("failed")
-    const intakes = await as("owner", Board.use((b) => b.listTasks(`p/${P}`, { state: "open", labels: { "ab.about": id, "ab.kind": "failed" } })))
-    expect(intakes).toHaveLength(1)
-    expect(intakes[0]!.labels).toMatchObject({ "ab.for": "orchestrator", "ab.phase": "intake", "ab.intent": "change" })
-    expect(intakes[0]!.text).toContain("failed 2 times: the API has no CSV route")
-    // The intake updates the PRD and answers: the task opens again.
-    await as("orchestrator", Talk.use((t) => t.answer(intakes[0]!.id, "Added T1b for the route; retry after it.")))
+    const plans = await as("owner", Board.use((b) => b.listTasks(`p/${P}`, { state: "open", labels: { "ab.about": id, "ab.kind": "failed" } })))
+    expect(plans).toHaveLength(1)
+    expect(plans[0]!.labels).toMatchObject({ "ab.for": "orchestrator", "ab.phase": "plan", "ab.intent": "change" })
+    expect(plans[0]!.text).toContain("failed 2 times: the API has no CSV route")
+    // The plan updates the PRD and answers: the task opens again.
+    await as("orchestrator", Talk.use((t) => t.answer(plans[0]!.id, "Added T1b for the route; retry after it.")))
     expect((await task(id)).state).toBe("ready")
   })
 

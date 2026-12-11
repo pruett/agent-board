@@ -50,7 +50,7 @@ harness = "codex"
 
 # The agents a phase's task may go to (docs/design/phases.md, "Agents and routes"): reach is local
 # (a runner here starts it), push (a cloud host starts it) or pull (it claims through the gateway);
-# skills is cli, mcp or inline; about is shown beside it in the intake prompt.
+# skills is cli, mcp or inline; about is shown beside it in the plan prompt.
 [agents.claude]
 reach = "local"
 skills = "cli"
@@ -67,7 +67,7 @@ skills = "mcp"
 about = "Devin, cloud"
 
 # The default agent per kind of task: <phase> = "<agent>", or <phase>.<area> for a phase whose tasks
-# differ by area. Intake fills each Tasks row's agent from these; the owner can change any at
+# differ by area. The plan phase fills each Tasks row's agent from these; the owner can change any at
 # approval. A kind with no route is open for any bot to claim.
 [routes]
 build.web = "devin-cloud"

@@ -8,7 +8,7 @@ import { Effect, Layer, Option } from "effect"
 import { Board, type BoardTask, type Labels, type Message, MessageId, TaskId } from "./Board.ts"
 import { Caller } from "./Caller.ts"
 import { channelAbove, channelBelow, childrenOf, mainChannel, parentOf, projectChannel, refusal, type Verb } from "./chain.ts"
-import { nextValue, parseNext, phaseRole } from "./Release.ts"
+import { nextValue, parseNext, phaseName, phaseRole } from "./Release.ts"
 import { type BoardError, NoCurrentTask, NotAllowed } from "./errors.ts"
 import {
   aboutOf,
@@ -179,11 +179,11 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
     }
 
     /**
-     * A question from a phase task (build, verify, review) goes to a short intake run with intent
-     * `change`, in the project: a task for the orchestrator (which runs intake) about this one, that
+     * A question from a phase task (build, verify, review) goes to a short plan run with intent
+     * `change`, in the project: a task for the orchestrator (which runs the plan phase) about this one, that
      * updates the PRD and answers. This task waits, blocked, until then.
      */
-    const askIntake = (id: TaskId, mine: BoardTask, question: string, kind: "ask" | "failed", ownerCall: Labels) =>
+    const askPlan = (id: TaskId, mine: BoardTask, question: string, kind: "ask" | "failed", ownerCall: Labels) =>
       Effect.gen(function*() {
         const project = Option.fromNullishOr(mine.labels[label.project]).pipe(Option.orElse(() => caller.project))
         if (Option.isNone(project)) return yield* refuse("ask", `#${id} is a ${mine.labels[label.phase]} task in no project`)
@@ -191,8 +191,8 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
           channel: projectChannel(project.value),
           text: question,
           labels: {
-            ...taskLabels({ for: "orchestrator", from: phaseRole(mine.labels[label.phase]!), kind, project, parent: Option.some(id), about: id }),
-            [label.phase]: "intake",
+            ...taskLabels({ for: "orchestrator", from: phaseRole(phaseName(mine.labels[label.phase]!)), kind, project, parent: Option.some(id), about: id }),
+            [label.phase]: "plan",
             [label.intent]: "change",
             ...(mine.labels[label.row] === undefined ? {} : { [label.row]: mine.labels[label.row]! }),
             ...ownerCall,
@@ -210,16 +210,16 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       const parent = Option.getOrThrow(parentOf(role))
       const approval = options.approval === true
       const ownerCall: Labels = options.ownerCall === true || approval ? { [label.ownerCall]: "true" } : {}
-      const phase = mine.labels[label.phase]
-      if (phase !== undefined && phase !== "intake" && !approval) {
-        // A builder's question changes the plan: it starts an intake `change` run, not a lead's answer.
-        const made = yield* askIntake(id, mine, question, "ask", ownerCall)
+      const phase = phaseName(mine.labels[label.phase])
+      if (phase !== undefined && phase !== "plan" && !approval) {
+        // A builder's question changes the plan: it starts a plan `change` run, not a lead's answer.
+        const made = yield* askPlan(id, mine, question, "ask", ownerCall)
         yield* orUndo(board.block(id, summary(question)), board.cancel(made.id, "the question could not be raised"))
-        yield* board.reply(id, `ask #${made.id} → intake (change): ${summary(question)}`)
+        yield* board.reply(id, `ask #${made.id} → plan (change): ${summary(question)}`)
         return ref(made)
       }
       if (approval && parent !== "owner") {
-        return yield* refuse("ask", `--approval asks the owner, and ${a} asks the ${parent}: the intake (the orchestrator) asks for approval`)
+        return yield* refuse("ask", `--approval asks the owner, and ${a} asks the ${parent}: the plan phase (the orchestrator) asks for approval`)
       }
       if (parent === "owner") {
         // The owner hears it in the thread the work came from (for the orchestrator, its own task's
@@ -273,13 +273,13 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       const root = yield* ownerThread("relay", id)
       const pending = yield* board.thread(root).pipe(Effect.map((t) => askingIds(t.root.labels[label.asking])))
       if (!pending.includes(id)) return yield* refuse("relay", `#${id} is not waiting on the owner`)
-      // The owner's words, as the owner's reply naming the question: the intake lets the task go, as for any reply.
+      // The owner's words, as the owner's reply naming the question: the take-in watch lets the task go, as for any reply.
       yield* board.reply(root, text, { [label.from]: "owner", [label.answers]: id, [label.via]: "orchestrator" })
     })
 
     /**
      * Whether an owner's reply in main answers this question: the question it names (`ab.answers`)
-     * or the one the intake woke with it (`ab.relayed`) is this one, or a question raised about it
+     * or the one the take-in watch woke with it (`ab.relayed`) is this one, or a question raised about it
      * on the way up (the orchestrator's own ask to the owner, about a lead's), a few levels deep.
      */
     const answers = (reply: Message, question: TaskId) =>
@@ -392,7 +392,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
     const nextPhase = (id: TaskId, result: string) =>
       Effect.gen(function*() {
         const root = yield* board.task(id)
-        const phase = root.labels[label.phase]
+        const phase = phaseName(root.labels[label.phase])
         const [next, ...rest] = parseNext(root.labels[label.next])
         if (phase === undefined || next === undefined) return
         const carried = [label.row, label.prdVersion, label.branch, label.workspace, label.project].flatMap((k) =>
@@ -420,30 +420,30 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         yield* board.reply(id, `${next.phase} #${made.id} → ${next.agent ?? "open"}`)
       })
 
-    /** How many failures a phase task gets before its plan goes back to intake; the first is retried. */
-    const FAILURES_TO_INTAKE = 2
+    /** How many failures a phase task gets before it goes to a plan `change` run; the first is retried. */
+    const FAILURES_TO_PLAN = 2
 
     const fail = Effect.fn("Talk.fail")(function*(reason: string) {
       yield* allowed("fail")
       const task = yield* current("fail")
       const root = yield* board.task(task)
-      const phase = root.labels[label.phase]
-      if (phase === undefined || phase === "intake") return yield* failAndRaise(board, task, reason)
-      // A phase task fails, then runs again; failing a second time starts an intake `change` with
+      const phase = phaseName(root.labels[label.phase])
+      if (phase === undefined || phase === "plan") return yield* failAndRaise(board, task, reason)
+      // A phase task fails, then runs again; failing a second time starts a plan `change` with
       // the reason, which reopens it once the PRD is updated.
       yield* fits("fail", reason, "failed: ")
       const failures = (Number(root.labels[label.failures]) || 0) + 1
       yield* board.addLabels(task, { [label.failures]: String(failures) })
       yield* board.fail(task, summary(reason))
       yield* resultReply(board, task, "failed", reason)
-      if (failures < FAILURES_TO_INTAKE) {
+      if (failures < FAILURES_TO_PLAN) {
         yield* board.reopen(task)
-        yield* board.reply(task, `failed ${failures} time; it runs again (a second failure goes to intake as a change)`)
+        yield* board.reply(task, `failed ${failures} time; it runs again (a second failure goes to plan as a change)`)
         return
       }
       const row = root.labels[label.row]
-      const made = yield* askIntake(task, root, `#${task}${row === undefined ? "" : ` (${row}, ${phase})`} failed ${failures} times: ${reason}`, "failed", {})
-      yield* board.reply(task, `failed ${failures} times: intake #${made.id} (change) updates the PRD, then reopens it`)
+      const made = yield* askPlan(task, root, `#${task}${row === undefined ? "" : ` (${row}, ${phase})`} failed ${failures} times: ${reason}`, "failed", {})
+      yield* board.reply(task, `failed ${failures} times: plan #${made.id} (change) updates the PRD, then reopens it`)
     })
 
     const wait = Effect.fn("Talk.wait")(function*() {

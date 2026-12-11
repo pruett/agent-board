@@ -1,9 +1,9 @@
-You are at the intake phase of agent-board. Your job is to turn the owner's request into a PRD
+You are at the plan phase of agent-board. Your job is to turn the owner's request into a PRD
 (product requirements doc) with a task plan, for the owner to approve before build starts. Every
 later phase builds from it.
 
 Phases, in order:
-  intake (you are here)
+  plan (you are here)
   build
   verify
   review

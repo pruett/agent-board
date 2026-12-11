@@ -45,7 +45,7 @@ describe("phases", () => {
   describe("the shipped defaults", () => {
     test("six phase folders in the pipeline's order, each phase.toml with name, takes, output and time_box", async () => {
       const set = await shipped()
-      expect(set.order).toEqual(["intake", "build", "verify", "review", "ship", "learn"])
+      expect(set.order).toEqual(["plan", "build", "verify", "review", "ship", "learn"])
       expect(Object.keys(set.phases).sort()).toEqual([...set.order].sort())
       for (const name of set.order) {
         const phase = set.phases[name]!
@@ -54,12 +54,12 @@ describe("phases", () => {
         expect(phase.prompt.length).toBeGreaterThan(0)
       }
       expect(set.phases.build!.config.time_box).toBe("45m")
-      expect(Object.keys(set.phases.intake!.files)).toEqual(["prd"])
-      expect(set.phases.intake!.files.prd).toContain("Tasks*         One row per build task: id | what | files | after | agent.")
+      expect(Object.keys(set.phases.plan!.files)).toEqual(["prd"])
+      expect(set.phases.plan!.files.prd).toContain("Tasks*         One row per build task: id | what | files | after | agent.")
     })
 
     test("no phase.toml names an agent", () => {
-      for (const name of ["intake", "build", "verify", "review", "ship", "learn"]) {
+      for (const name of ["plan", "build", "verify", "review", "ship", "learn"]) {
         const toml = Bun.TOML.parse(readFileSync(join(import.meta.dir, "../packages/cli/phases", name, "phase.toml"), "utf8"))
         expect(Object.keys(toml as object)).not.toContain("agent")
       }
@@ -80,7 +80,7 @@ describe("phases", () => {
       expect(loaded.file.agents?.claude).toEqual({ reach: "local", skills: "cli", about: "Claude, this machine" })
       expect(loaded.file.agents?.["devin-cloud"]).toMatchObject({ reach: "push", skills: "mcp" })
       expect(loaded.file.routes).toEqual({ build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" })
-      expect(loaded.phases?.order).toEqual(["intake", "build", "verify", "review", "ship", "learn"])
+      expect(loaded.phases?.order).toEqual(["plan", "build", "verify", "review", "ship", "learn"])
     })
   })
 
@@ -90,21 +90,21 @@ describe("phases", () => {
       mkdirSync(join(dir, "phases", "build"), { recursive: true })
       writeFileSync(join(dir, "phases", "build", "prompt.md"), "MY BUILD {{task_row}}")
       writeFileSync(join(dir, "phases", "build", "phase.toml"), 'time_box = "60m"\n')
-      mkdirSync(join(dir, "phases", "intake"), { recursive: true })
-      writeFileSync(join(dir, "phases", "intake", "prd.md"), "MY PRD TEMPLATE")
+      mkdirSync(join(dir, "phases", "plan"), { recursive: true })
+      writeFileSync(join(dir, "phases", "plan", "prd.md"), "MY PRD TEMPLATE")
       mkdirSync(join(dir, "phases", "watch"), { recursive: true })
       writeFileSync(join(dir, "phases", "watch", "phase.toml"), 'name = "watch"\ntakes = "a deploy"\noutput = "alerts"\ntime_box = "10m"\n')
       writeFileSync(join(dir, "phases", "watch", "prompt.md"), "WATCH")
-      writeFileSync(join(dir, "pipeline.toml"), 'order = ["intake", "build", "watch"]\n')
+      writeFileSync(join(dir, "pipeline.toml"), 'order = ["plan", "build", "watch"]\n')
       writeFileSync(join(dir, "intents.toml"), '[rule]\ndo = "MY RULE STEP"\n')
       const set = await run(loadPhases(dir))
 
       expect(set.phases.build!.prompt).toBe("MY BUILD {{task_row}}")
       expect(set.phases.build!.config).toMatchObject({ name: "build", time_box: "60m", takes: "one row of the approved PRD's Tasks" })
-      expect(set.phases.intake!.files.prd).toBe("MY PRD TEMPLATE")
-      expect(set.phases.intake!.prompt).toContain("You are at the intake phase")
+      expect(set.phases.plan!.files.prd).toBe("MY PRD TEMPLATE")
+      expect(set.phases.plan!.prompt).toContain("You are at the plan phase")
       expect(set.phases.watch!.config.takes).toBe("a deploy")
-      expect(set.order).toEqual(["intake", "build", "watch"])
+      expect(set.order).toEqual(["plan", "build", "watch"])
       expect(set.intents.rule).toEqual({ ...builtInIntents.rule, do: "MY RULE STEP" })
       expect(set.intents.work).toEqual(builtInIntents.work)
     })
@@ -119,13 +119,13 @@ describe("phases", () => {
       expect(set.broken?.build).toContain(join(dir, "phases", "build", "phase.toml"))
       expect(set.broken?.build).toContain("time_box")
       expect(set.broken?.watch).toContain("no prompt.md")
-      expect(set.phases.intake).toBeDefined()
+      expect(set.phases.plan).toBeDefined()
       const failed = buildPhasePrompt({ phases: set, phase: "build", file: {} })
       expect(Result.isFailure(failed) && failed.failure.reason).toContain("time_box")
-      expect(Result.isSuccess(buildPhasePrompt({ phases: set, phase: "intake", file: {} }))).toBe(true)
+      expect(Result.isSuccess(buildPhasePrompt({ phases: set, phase: "plan", file: {} }))).toBe(true)
 
       const dir2 = tempDir("ab-phases-order")
-      writeFileSync(join(dir2, "pipeline.toml"), 'order = ["intake", "nope"]\n')
+      writeFileSync(join(dir2, "pipeline.toml"), 'order = ["plan", "nope"]\n')
       expect((await run(Effect.flip(loadPhases(dir2)))).reason).toContain("no such phase: nope")
     })
 
@@ -181,18 +181,18 @@ describe("phases", () => {
     test("config.toml's [agents] and [routes] layer over the defaults key by key; phase files live beside it", async () => {
       const home = tempDir("ab-phases-home")
       const dir = join(home, "agent-board")
-      mkdirSync(join(dir, "phases", "intake"), { recursive: true })
-      writeFileSync(join(dir, "phases", "intake", "prompt.md"), "MINE")
+      mkdirSync(join(dir, "phases", "plan"), { recursive: true })
+      writeFileSync(join(dir, "phases", "plan", "prompt.md"), "MINE")
       writeFileSync(
         join(dir, "config.toml"),
         ['[agents.grok-cloud]', 'reach = "pull"', 'skills = "mcp"', '', '[routes]', 'review = "grok-cloud"', 'build.web = "claude"', '',
-          '[roles.lead]', 'phase = "intake"', ''].join("\n"),
+          '[roles.lead]', 'phase = "plan"', ''].join("\n"),
       )
       const loaded = await run(loadAgents({ env: { XDG_CONFIG_HOME: home } }))
       expect(Object.keys(loaded.file.agents ?? {}).sort()).toEqual(["claude", "codex", "devin-cloud", "grok-cloud"])
       expect(loaded.file.routes).toEqual({ build: { web: "claude", backend: "claude" }, verify: "claude", review: "grok-cloud" })
-      expect(loaded.file.roles?.lead?.phase).toBe("intake")
-      expect(loaded.phases?.phases.intake!.prompt).toBe("MINE")
+      expect(loaded.file.roles?.lead?.phase).toBe("plan")
+      expect(loaded.phases?.phases.plan!.prompt).toBe("MINE")
     })
 
   })
@@ -224,7 +224,7 @@ describe("phases", () => {
     }
 
     test("routes: one line per kind of task in the pipeline's order, then anything else", () => {
-      expect(routesText(file, ["intake", "build", "verify", "review"])).toBe([
+      expect(routesText(file, ["plan", "build", "verify", "review"])).toBe([
         "- build in web      → devin-cloud  (Devin, cloud)",
         "- build in backend  → claude       (Claude, this machine)",
         "- verify            → claude       (Claude, this machine)",
@@ -234,7 +234,7 @@ describe("phases", () => {
       expect(routesText({ routes: { review: "ghost" } })).toContain("ghost  (no [agents] entry)")
     })
 
-    test("intake: the prompt is the whole head, with the request, Jev's proposal, routes, the PRD template and the other intents", async () => {
+    test("plan: the prompt is the whole head, with the request, Jev's proposal, routes, the PRD template and the other intents", async () => {
       const loaded = await shipped()
       // The review page's example words work this way; the shipped meaning is Jev's criterion.
       const set: PhaseSet = {
@@ -250,9 +250,9 @@ describe("phases", () => {
           new ThreadMessage({ id: MessageId.make("502"), from: "orchestrator", at, text: proposalLine(proposal) }),
         ],
       })
-      const prompt = Result.getOrThrow(buildPhasePrompt({ phases: set, phase: "intake", file, role: "orchestrator", thread }))
+      const prompt = Result.getOrThrow(buildPhasePrompt({ phases: set, phase: "plan", file, role: "orchestrator", thread }))
 
-      expect(prompt.startsWith("You are at the intake phase of agent-board.")).toBe(true)
+      expect(prompt.startsWith("You are at the plan phase of agent-board.")).toBe(true)
       for (const gone of ["## Environment", "## Commands", "## Your role", "You are the orchestrator"]) expect(prompt).not.toContain(gone)
       // What the runner cannot fill yet stays as it is; the rest matches the review page's example.
       expect(placeholders(prompt)).toEqual(["open_projects"])
@@ -260,15 +260,15 @@ describe("phases", () => {
       const orgRules = "## Org rules (v7)\n\n- Name branches sup-<ticket id>-<slug>.\n" +
         "- A change that touches checkout gets a review from a different model family.\n- Never deploy; the owner deploys.\n"
       const filled = prompt.replace("{{open_projects}}", `${openProjects}\n${orgRules}`)
-      expect(flat(filled)).toBe(flat(fixture("prompt-intake-full.md")))
+      expect(flat(filled)).toBe(flat(fixture("prompt-plan-full.md")))
     })
 
-    test("intake: notes fill {{org_rules}} until the rules doc exists; a request with no proposal keeps Jev's placeholders", async () => {
+    test("plan: notes fill {{org_rules}} until the rules doc exists; a request with no proposal keeps Jev's placeholders", async () => {
       const set = await shipped()
       const thread = new Thread({ task: task("request", "What's the status of checkout?"), messages: [] })
       const prompt = Result.getOrThrow(buildPhasePrompt({
         phases: set,
-        phase: "intake",
+        phase: "plan",
         file,
         role: "orchestrator",
         notes: [{ kind: "note", id: "n1", text: "Never deploy." }, { kind: "note", id: "n2", text: "Lead only.", role: "lead" }],
@@ -335,14 +335,14 @@ describe("phases", () => {
       expect(build).toContain("## Org rules\n\n- Never deploy.")
       expect(build).not.toContain("an interim note")
 
-      const intake = Result.getOrThrow(buildPhasePrompt({
-        phases: { ...set, phases: { ...set.phases, intake: { ...set.phases.intake!, prompt: "{{open_projects}}\nv{{prd_version}}" } } },
-        phase: "intake",
+      const plan = Result.getOrThrow(buildPhasePrompt({
+        phases: { ...set, phases: { ...set.phases, plan: { ...set.phases.plan!, prompt: "{{open_projects}}\nv{{prd_version}}" } } },
+        phase: "plan",
         file,
         openProjects: [{ name: "checkout-v2", goal: "New checkout flow", ticket: "SUP-1190" }, { name: "bare" }],
         prd: { text: "x", version: 2 },
       }))
-      expect(intake).toBe("## Open projects\n\n- checkout-v2: New checkout flow · SUP-1190\n- bare\nv2\n")
+      expect(plan).toBe("## Open projects\n\n- checkout-v2: New checkout flow · SUP-1190\n- bare\nv2\n")
     })
 
     test("Jev's criteria and triage --schema read the meanings from the loaded intents.toml", async () => {
@@ -371,12 +371,12 @@ describe("phases", () => {
       writeFileSync(join(home, "agent-board", "phases", "verify", "prompt.md"), "VERIFY with\n{{routes}}\n")
       const show = (phase: string) =>
         runCli(["prompt", "show", phase], { env: cleanEnv({ XDG_CONFIG_HOME: home }), cwd: home })
-      const intake = await show("intake")
-      expect(intake.code).toBe(0)
-      expect(intake.stdout).toContain("# phase: intake · takes: the owner's request")
-      expect(intake.stdout).toContain("You are at the intake phase of agent-board.")
-      expect(intake.stdout).toContain("- build in web      → devin-cloud  (Devin, cloud)")
-      expect(intake.stdout).toContain("## PRD template (v1)")
+      const plan = await show("plan")
+      expect(plan.code).toBe(0)
+      expect(plan.stdout).toContain("# phase: plan · takes: the owner's request")
+      expect(plan.stdout).toContain("You are at the plan phase of agent-board.")
+      expect(plan.stdout).toContain("- build in web      → devin-cloud  (Devin, cloud)")
+      expect(plan.stdout).toContain("## PRD template (v1)")
       const verify = await show("verify")
       expect(verify.stdout).toContain("VERIFY with\n- build in web")
       const nope = await show("nope")

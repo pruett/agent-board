@@ -8,11 +8,11 @@ import { Context, type Effect } from "effect"
 import type { MessageId } from "./Board.ts"
 import type { BoardError } from "./errors.ts"
 
-export class Intake extends Context.Service<Intake, {
+export class TakeIn extends Context.Service<TakeIn, {
   /** Take in one thread of the owner's and act on its new replies. Safe to repeat: labels record what is done. */
   thread(root: MessageId): Effect.Effect<void, BoardError>
   /** Every thread in main, once. */
   sweep(): Effect.Effect<void, BoardError>
   /** Sweep, then follow the board's feed, handling each thread in main that changes; never ends. */
   readonly run: Effect.Effect<never>
-}>()("@agent-board/protocol/Intake") {}
+}>()("@agent-board/protocol/TakeIn") {}

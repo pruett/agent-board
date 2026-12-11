@@ -5,6 +5,7 @@ import type { BoardError } from "./errors.ts"
 import { Caller } from "./Caller.ts"
 import { mainChannel, projectChannel, workChannel } from "./chain.ts"
 import { allProjects, askingIds, label, protocolTasks, readyFor, toTask } from "./internal.ts"
+import { phaseName } from "./Release.ts"
 import { BoardChange, OwnerQuestion, Read, Task, type TaskTree, Thread, ThreadMessage } from "./Read.ts"
 
 /** How long one poll of the feed waits for an event; VB answers by 25 s at most. */
@@ -98,6 +99,7 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
       const fromLabels = Object.fromEntries(
         (["phase", "branch", "workspace", "ticket"] as const).flatMap((k) => (root.labels[label[k]] === undefined ? [] : [[k, root.labels[label[k]]!]])),
       )
+      if (fromLabels.phase !== undefined) fromLabels.phase = phaseName(fromLabels.phase)
       return new Thread({ task: new Task({ ...task, result }), messages, assigned, ...fromLabels })
     })
 

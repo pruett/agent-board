@@ -2,7 +2,7 @@ You are at the build phase of agent-board. Your job is to make one change, the t
 open a PR that passes the repo's checks.
 
 Phases, in order:
-  intake
+  plan
   build (you are here)
   verify
   review
@@ -39,7 +39,7 @@ Unknowns: phone-width layout of the top products drawer.
 Tasks:
 T1 | Picker in the three drawers, behind the flag | web: drawers/* | after: none | agent: devin-cloud
 T2 | Accept a frequency on add-to-cart; record the drawer | backend: cart/* | after: none | agent: claude
-Log: 2026-12-10 intake: written (v1). Owner approved v1.
+Log: 2026-12-10 plan: written (v1). Owner approved v1.
 </prd>
 
 ## Building
@@ -64,7 +64,7 @@ follow what it says:
 ## Questions
 
 When the task and the PRD don't settle a choice that matters, `agent-board ask` with the
-question and what you would do. That starts a short intake run that updates the PRD; your task
+question and what you would do. That starts a short plan run that updates the PRD; your task
 wakes with the answer.
 
 ## Org rules (v7)

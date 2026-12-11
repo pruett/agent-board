@@ -111,7 +111,7 @@ export const ask = Command.make(
       Flag.withDefault(false),
     ),
     approval: Flag.Boolean("approval").pipe(
-      Flag.withDescription("Intake: ask the owner to approve the project's saved PRD (an owner call); the owner sees it in inbox and answers with agent-board approve <project>, which starts the build"),
+      Flag.withDescription("Plan phase: ask the owner to approve the project's saved PRD (an owner call); the owner sees it in inbox and answers with agent-board approve <project>, which starts the build"),
       Flag.withDefault(false),
     ),
     task,

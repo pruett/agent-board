@@ -399,7 +399,7 @@ export const otherIntents = (intents: IntentsFile): string =>
   intentKinds.filter((k) => intents[k].do.trim() !== "").map((k) => `- ${k}: ${intents[k].do.trim()}`).join("\n")
 
 /**
- * The routes as the intake reads them, one line per kind of task in the pipeline's order, then
+ * The routes as the plan reads them, one line per kind of task in the pipeline's order, then
  * "anything else → open for any bot to claim":
  *
  *     - build in web      → devin-cloud  (Devin, cloud)

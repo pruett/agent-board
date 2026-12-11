@@ -3,7 +3,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { Effect, Exit, Option, Layer } from "effect"
-import { Board, BoardError, type Claim, Claims, Entries, NotAllowed, Read, RecordedSession, type Role, Talk, TalkLive, TaskId, type TaskState, Caller, MessageId, Classifier, decodeIntentJson, Intake, IntakeLive, type Proposal, mainChannel, allowedVerbs, channelAbove, channelBelow, childrenOf, contributors, isContributor, mayUse, orgContextChannel, parentOf, projectChannel, projectContextChannel, refusal, roles, verbs, workChannel, contextRefusal } from "@agent-board/protocol"
+import { Board, BoardError, type Claim, Claims, Entries, NotAllowed, Read, RecordedSession, type Role, Talk, TalkLive, TaskId, type TaskState, Caller, MessageId, Classifier, decodeIntentJson, TakeIn, TakeInLive, type Proposal, mainChannel, allowedVerbs, channelAbove, channelBelow, childrenOf, contributors, isContributor, mayUse, orgContextChannel, parentOf, projectChannel, projectContextChannel, refusal, roles, verbs, workChannel, contextRefusal } from "@agent-board/protocol"
 import { startBoard, type TestBoard } from "./support/protocol-board.ts"
 import { decide, request as jevRequest } from "../packages/cli/src/jev.ts"
 
@@ -142,7 +142,7 @@ describe("protocol-flow", () => {
       const inbox = await as("owner", Read.use((r) => r.inbox()))
       expect(inbox.map((t) => t.id)).toEqual([request.id])
       await as("owner", Talk.use((t) => t.answer(ask.id, "staging")))
-      await tb.intake(request.thread)
+      await tb.takeIn(request.thread)
       expect(await stateOf(request.id)).toBe("ready")
       await claimed("orchestrator")
       await talk("orchestrator", request.id, (t) => t.done("used staging"))
@@ -163,7 +163,7 @@ describe("protocol-flow", () => {
       expect(thread.replies).toEqual([])
 
       // Taking it in again changes nothing.
-      await tb.intake(request.thread)
+      await tb.takeIn(request.thread)
       expect((await mainThread(request.thread)).replies).toEqual([])
 
       await claimed("orchestrator")
@@ -182,13 +182,13 @@ describe("protocol-flow", () => {
 
       // A reply posted straight in the thread, as from VB's inspector: no labels of ours.
       await as("owner", Board.use((b) => b.reply(request.thread, "eu-west")))
-      await tb.intake(request.thread)
+      await tb.takeIn(request.thread)
       expect(await stateOf(request.id)).toBe("ready")
       const read = await as("orchestrator", Read.use((r) => r.thread(request.id)))
       expect(read.messages.map((m) => m.text)).toContain("eu-west")
       // Acted on once: taking the thread in again leaves the task as it is.
       await claimed("orchestrator")
-      await tb.intake(request.thread)
+      await tb.takeIn(request.thread)
       expect(await stateOf(request.id)).toBe("claimed")
       await talk("orchestrator", request.id, (t) => t.done("eu-west it is"))
     })
@@ -218,14 +218,14 @@ describe("protocol-flow", () => {
 
       // The owner answers B by name: B goes, A still waits.
       await as("owner", Talk.use((t) => t.answer(askB, "use SQS")))
-      await tb.intake(request.thread)
+      await tb.takeIn(request.thread)
       expect(await stateOf(askB)).toBe("ready")
       expect(await stateOf(askA)).toBe("blocked")
       expect((await as("owner", Read.use((r) => r.questions()))).filter((q) => q.thread === request.thread).map((q) => q.task.id)).toEqual([askA])
 
       // A plain reply answers the oldest still waiting: A.
       await as("owner", Board.use((b) => b.reply(request.thread, "use postgres")))
-      await tb.intake(request.thread)
+      await tb.takeIn(request.thread)
       expect(await stateOf(askA)).toBe("ready")
       expect((await as("owner", Read.use((r) => r.questions()))).filter((q) => q.thread === request.thread)).toEqual([])
       const threadA = await as("orchestrator", Read.use((r) => r.thread(askA)))
@@ -254,7 +254,7 @@ describe("protocol-flow", () => {
       const reply = (await mainThread(request.thread)).replies.at(-1)!
       expect(reply.text).toBe("green")
       expect(reply.labels).toMatchObject({ "ab.from": "owner", "ab.answers": request.id, "ab.via": "orchestrator" })
-      await tb.intake(request.thread)
+      await tb.takeIn(request.thread)
       expect(await stateOf(request.id)).toBe("ready")
       expect((await as("owner", Read.use((r) => r.questions()))).filter((q) => q.thread === request.thread)).toEqual([])
       // Nothing waits now, so a second relay is refused.
@@ -265,7 +265,7 @@ describe("protocol-flow", () => {
       await talk("orchestrator", request.id, (t) => t.done("green it is"))
     })
 
-    test("a question whose task closed another way leaves the inbox at once, and the intake drops it", async () => {
+    test("a question whose task closed another way leaves the inbox at once, and the take-in watch drops it", async () => {
       const request = await tb.request("stale question")
       await claimed("orchestrator")
       await talk("orchestrator", request.id, (t) => t.ask("still there?"))
@@ -274,7 +274,7 @@ describe("protocol-flow", () => {
       await as("owner", Board.use((b) => b.unblock(request.id)))
       expect((await as("owner", Read.use((r) => r.inbox()))).map((t) => t.id)).not.toContain(request.id)
       expect((await as("owner", Read.use((r) => r.questions()))).filter((q) => q.thread === request.thread)).toEqual([])
-      await tb.intake(request.thread)
+      await tb.takeIn(request.thread)
       expect((await mainThread(request.thread)).root.labels["ab.asking"]).toBeUndefined()
       await claimed("orchestrator")
       await talk("orchestrator", request.id, (t) => t.done("ok"))
@@ -291,7 +291,7 @@ describe("protocol-flow", () => {
       expect((await mainThread(request.thread)).replies.at(-1)!.text).toBe("failed: no project fits")
       expect(await stateOf(request.id)).toBe("failed")
       await as("owner", Talk.use((t) => t.answer(request.thread, "use suppco")))
-      await tb.intake(request.thread)
+      await tb.takeIn(request.thread)
       expect(await stateOf(request.id)).toBe("ready")
       await claimed("orchestrator")
       await talk("orchestrator", request.id, (t) => t.done("used suppco"))
@@ -716,7 +716,7 @@ describe("protocol-checks", () => {
 
     // The owner answers in main only; the orchestrator's runner passes it on and the question is ready again.
     await s.run("owner", Talk.use((t) => t.answer(q3.id, "staging")))
-    await tb.intake(q3.id)
+    await tb.takeIn(q3.id)
     expect(await s.state(q2.id)).toBe("ready")
     expect(await s.run("owner", Read.use((r) => r.inbox()))).toEqual([])
     expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
@@ -752,7 +752,7 @@ describe("protocol-checks", () => {
     expect((await s.claim("orchestrator")).task.id).toBe(q1.id)
     const q1up = await s.talk("orchestrator", q1.id, (t) => t.ask("which region?"))
     await s.run("owner", Talk.use((t) => t.answer(q1up.id, "eu", "r-eu")))
-    await tb.intake(q1up.id)
+    await tb.takeIn(q1up.id)
     expect((await s.claim("orchestrator")).task.id).toBe(q1.id)
     await s.talk("orchestrator", q1.id, (t) => t.answer(q1.id, "eu"))
     const earlier = (await main()).replies.findLast((m) => m.text === "eu")!
@@ -771,7 +771,7 @@ describe("protocol-checks", () => {
     const q3 = await s.talk("orchestrator", q2.id, (t) => t.ask("ship to prod?"))
     expect(q3.channel).toBe("main")
     await s.run("owner", Talk.use((t) => t.answer(q3.id, "yes, ship it")))
-    await tb.intake(q3.id)
+    await tb.takeIn(q3.id)
     expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
     const reply = (await main()).replies.findLast((m) => m.text === "yes, ship it")!
     expect(reply.labels["ab.response"]).toBeUndefined()
@@ -808,7 +808,7 @@ describe("protocol-checks", () => {
     expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
     const q3 = await s.talk("orchestrator", q2.id, (t) => t.ask("ship to prod?"))
     await s.run("owner", Talk.use((t) => t.answer(q3.id, "yes, ship it", "r-owner-1")))
-    await tb.intake(q3.id)
+    await tb.takeIn(q3.id)
     expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
     await s.talk("orchestrator", q2.id, (t) => t.answer(q2.id, "yes, ship it (owner)", "r-owner-1"))
     expect(await s.state(q2.id)).toBe("completed")
@@ -823,16 +823,16 @@ describe("protocol-checks", () => {
     await s.talk("orchestrator", q2.id, (t) => t.ask("ship to prod?"))
     const thread = MessageId.make(root.id)
 
-    // The owner replies from the web app: their own principal, no ab.from. The intake links it to the question.
+    // The owner replies from the web app: their own principal, no ab.from. The take-in watch links it to the question.
     const reply = await tb.run(Board.use((b) => b.reply(thread, "yes, ship it")).pipe(Effect.provide(tb.web)))
     expect(reply.author).toBe("token:user:person")
     expect(reply.labels["ab.from"]).toBeUndefined()
-    await tb.intake(thread)
+    await tb.takeIn(thread)
     expect((await s.claim("orchestrator")).task.id).toBe(q2.id)
     const seen = await s.run("orchestrator", Read.use((r) => r.thread(q2.id)), { task: q2.id })
     expect(seen.messages.map((m) => m.text)).toContain(`answer: yes, ship it (owner's reply ${reply.id})`)
 
-    // Not the owner's (posted after the intake, which reads every unsigned reply as the owner's): a role's profile with no ab.from, and the owner's principal labelled as an agent.
+    // Not the owner's (posted after the take-in, which reads every unsigned reply as the owner's): a role's profile with no ab.from, and the owner's principal labelled as an agent.
     const profiled = await s.run("orchestrator", Board.use((b) =>
       b.reply(thread, "yes (orchestrator)").pipe(Effect.tap((m) => b.removeLabels(m.id, ["ab.from"])))))
     expect(profiled.author).toBe("token:user:person+orchestrator")
@@ -857,7 +857,7 @@ describe("protocol-checks", () => {
     expect(thread.replies.find((m) => m.text === "❓ which region?")?.labels["ab.owner-call"]).toBe("true")
     expect(await s.state(root.id)).toBe("blocked")
     await s.run("owner", Talk.use((t) => t.answer(root.id, "us-east")))
-    await tb.intake(root.id)
+    await tb.takeIn(root.id)
     expect(await s.state(root.id)).toBe("ready")
   })
 
@@ -1092,13 +1092,13 @@ describe("protocol-triage", () => {
 
   describe("a classifier's proposal", () => {
     const proposing = (proposal: Option.Option<Proposal>) =>
-      IntakeLive.pipe(
+      TakeInLive.pipe(
         Layer.provide(tb.boardAs("orchestrator")),
         Layer.provide(Layer.succeed(Classifier, Classifier.of({ propose: () => Effect.succeed(proposal) }))),
       )
     const requestWith = async (text: string, proposal: Option.Option<Proposal>) => {
       const posted = await as("owner", Talk.use((t) => t.request(text)))
-      await Effect.runPromise(Intake.use((i) => i.thread(posted.id)).pipe(Effect.provide(proposing(proposal))))
+      await Effect.runPromise(TakeIn.use((i) => i.thread(posted.id)).pipe(Effect.provide(proposing(proposal))))
       return TaskId.make(posted.id)
     }
 

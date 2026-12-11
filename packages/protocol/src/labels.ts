@@ -85,8 +85,8 @@ export const label = {
    */
   timedOut: "ab.timed-out",
   /**
-   * Phase task root: the phase it is a task of (`build`, `verify`, `review`; `intake` for the short
-   * intake run a builder's question or a failing task starts). docs/design/phases.md, "The one human gate".
+   * Phase task root: the phase it is a task of (`build`, `verify`, `review`; `plan` for the short
+   * plan run a builder's question or a failing task starts). docs/design/phases.md, "The one human gate".
    */
   phase: "ab.phase",
   /** Phase task root: the agent it is routed to (a name in `[agents]`); absent when open for any bot. */
@@ -100,7 +100,7 @@ export const label = {
   next: "ab.next",
   /** Phase task root: the PRD version the owner approved it from (`5`). */
   prdVersion: "ab.prd",
-  /** Phase task root: how many times it has failed; the second failure starts an intake `change`. */
+  /** Phase task root: how many times it has failed; the second failure starts a plan `change`. */
   failures: "ab.failures",
   /**
    * Build task root: the project's ticket (`LIN-42`, `#123`), from its PRD's Source at approval; the

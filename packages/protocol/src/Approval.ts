@@ -1,5 +1,5 @@
 /**
- * The one human gate (docs/design/phases.md, "The one human gate"): the intake saves a project's PRD
+ * The one human gate (docs/design/phases.md, "The one human gate"): the plan saves a project's PRD
  * and asks once for approval (`ask --owner-call --approval`); the owner reads the release request the
  * board makes from the PRD (`release show`) and approves it (`approve`), optionally changing a row's
  * agent. Approving labels the project approved and starts one build task per Tasks row; nothing
@@ -25,7 +25,7 @@ export interface Approved {
   readonly version: number
   /** The build task made for each row, in the order made. */
   readonly tasks: ReadonlyArray<{ readonly row: string; readonly id: TaskId; readonly agent: string | undefined }>
-  /** The approval asks the owner's approval answered (the intake's tasks, woken by the owner's reply). */
+  /** The approval asks the owner's approval answered (the plan's tasks, woken by the owner's reply). */
   readonly answered: ReadonlyArray<TaskId>
 }
 

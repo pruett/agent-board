@@ -4,7 +4,7 @@
  * ab.phase choosing the prompt with no role setting, the worktree written on the build task and
  * inherited by verify and review, and claims only for agents this machine runs. Then one owner
  * request on a real board in memory, with runners on a fake host and the test playing each agent:
- * intake → approval → two builds → verify → review.
+ * plan → approval → two builds → verify → review.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdirSync, realpathSync } from "node:fs"
@@ -18,8 +18,8 @@ import {
   Claims,
   Classifier,
   Entries,
-  Intake,
-  IntakeLive,
+  TakeIn,
+  TakeInLive,
   MessageId,
   type ReleasePlan,
   type Role,
@@ -165,13 +165,13 @@ describe("pipeline: what the runner gives each phase session", () => {
 })
 
 describe("pipeline: standing sessions (orchestrator, lead) and phase prompts", () => {
-  const orchestratorTask = (id: string, intake: boolean) => {
+  const orchestratorTask = (id: string, plan: boolean) => {
     // The owner's request, as take-in makes it: a request in main from the owner.
     const t = new Task({ ...makeTask(id, "orchestrator", undefined, `Owner request ${id}: add a dark mode`), kind: "request" })
-    return intake ? withLabels(t, { "ab.phase": "intake" }) : t
+    return plan ? withLabels(t, { "ab.phase": "plan" }) : t
   }
 
-  test("a standing orchestrator's intake tasks have no time box: held past 30 minutes, none is failed", async () => {
+  test("a standing orchestrator's plan tasks have no time box: held past 30 minutes, none is failed", async () => {
     const board = new FakeBoard()
     const host = new FakeHost()
     for (const id of ["1", "2", "3"]) board.add(orchestratorTask(id, true))
@@ -182,23 +182,23 @@ describe("pipeline: standing sessions (orchestrator, lead) and phase prompts", (
     expect(["1", "2", "3"].map((id) => board.state(id))).toEqual(["claimed", "claimed", "claimed"])
   })
 
-  test("an intake task's follow-up (what a running standing session is sent) is its filled intake prompt, with the standing text and its id", async () => {
+  test("a plan task's follow-up (what a running standing session is sent) is its filled plan prompt, with the standing text and its id", async () => {
     const board = new FakeBoard()
     const host = new FakeHost()
     board.add(orchestratorTask("7", true))
     board.add(orchestratorTask("8", false))
     await withRunner(board, host, TestClock.adjust("1 second"), { roles: ["orchestrator"], maxSessions: 5, agents: agentsWith(await phases()) })
     const by = (id: string) => host.starts.find((s) => s.env.AGENT_BOARD_TASK === id)!
-    const intake = by("7")
-    expect(intake.prompt.startsWith("You are at the intake phase of agent-board.")).toBe(true)
-    expect(intake.prompt).toContain("<owner_request>\nOwner request 7: add a dark mode\n</owner_request>")
-    expect(intake.followUp).toBe(intake.prompt)
-    expect(intake.prompt).toContain("Standing session (no AGENT_BOARD_TASK)")
-    expect(intake.prompt.trimEnd().endsWith("This is task #7: pass `--task 7` to assign, ask, wait, done and fail for it.")).toBe(true)
+    const plan = by("7")
+    expect(plan.prompt.startsWith("You are at the plan phase of agent-board.")).toBe(true)
+    expect(plan.prompt).toContain("<owner_request>\nOwner request 7: add a dark mode\n</owner_request>")
+    expect(plan.followUp).toBe(plan.prompt)
+    expect(plan.prompt).toContain("Standing session (no AGENT_BOARD_TASK)")
+    expect(plan.prompt.trimEnd().endsWith("This is task #7: pass `--task 7` to assign, ask, wait, done and fail for it.")).toBe(true)
     // A task without ab.phase keeps the role's prompt and its plain task message, standing text included.
     const plain = by("8")
     expect(plain.prompt).toContain("Standing session (no AGENT_BOARD_TASK)")
-    expect(plain.followUp).not.toContain("intake phase")
+    expect(plain.followUp).not.toContain("plan phase")
     expect(plain.followUp).toContain("pass `--task 8`")
   })
 
@@ -277,7 +277,7 @@ describe("pipeline: one owner request, end to end on the board", () => {
   ].join("\n")
   const plan: ReleasePlan = {
     routes: { build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" },
-    order: ["intake", "build", "verify", "review", "ship", "learn"],
+    order: ["plan", "build", "verify", "review", "ship", "learn"],
   }
 
   let tb: TestBoard
@@ -319,27 +319,27 @@ describe("pipeline: one owner request, end to end on the board", () => {
     tb.close()
   })
 
-  test("intake → approval → two builds in their own worktrees → verify → review, each session with its phase prompt", async () => {
+  test("plan → approval → two builds in their own worktrees → verify → review, each session with its phase prompt", async () => {
     // The owner's request; Jev's proposal goes in before the orchestrator's task is made.
     const posted = await as("owner", Talk.use((t) => t.request(REQUEST)))
     const jev = Layer.succeed(Classifier, Classifier.of({ propose: () => Effect.succeed(Option.some({ intent: "work" as const, probability: 0.93, project: Option.some(P) })) }))
-    await Effect.runPromise(Intake.use((i) => i.thread(MessageId.make(posted.id))).pipe(Effect.provide(IntakeLive.pipe(Layer.provide(Layer.merge(tb.boardAs("orchestrator"), jev))))))
-    const intakeTask = posted.id as TaskId
+    await Effect.runPromise(TakeIn.use((i) => i.thread(MessageId.make(posted.id))).pipe(Effect.provide(TakeInLive.pipe(Layer.provide(Layer.merge(tb.boardAs("orchestrator"), jev))))))
+    const planTask = posted.id as TaskId
 
-    // Take-in labels the request ab.phase = intake, so the orchestrator's session gets the intake
+    // Take-in labels the request ab.phase = plan, so the orchestrator's session gets the plan
     // prompt with the owner's words and Jev's line.
-    expect((await task(intakeTask)).labels).toMatchObject({ "ab.phase": "intake", "ab.intent.proposed": `work 0.93 ${P}` })
-    const intake = await waitFor("the intake session", () => sessions(intakeTask)[0])
-    expect(intake.prompt.startsWith("You are at the intake phase of agent-board.")).toBe(true)
-    expect(intake.prompt).toContain(`<owner_request>\n${REQUEST}\n</owner_request>`)
-    expect(intake.prompt).toContain(`Jev classified this request as work (p 0.93), project ${P}:`)
-    expect(intake.prompt).toContain(`- ${P}`)
+    expect((await task(planTask)).labels).toMatchObject({ "ab.phase": "plan", "ab.intent.proposed": `work 0.93 ${P}` })
+    const plan = await waitFor("the plan session", () => sessions(planTask)[0])
+    expect(plan.prompt.startsWith("You are at the plan phase of agent-board.")).toBe(true)
+    expect(plan.prompt).toContain(`<owner_request>\n${REQUEST}\n</owner_request>`)
+    expect(plan.prompt).toContain(`Jev classified this request as work (p 0.93), project ${P}:`)
+    expect(plan.prompt).toContain(`- ${P}`)
 
-    // The intake agent writes the PRD with two Tasks rows and asks once for approval.
-    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: "exports", projects: [P] })), { task: intakeTask })
+    // The plan agent writes the PRD with two Tasks rows and asks once for approval.
+    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: "exports", projects: [P] })), { task: planTask })
     const prd = await as("orchestrator", Entries.use((e) => e.doc({ project: P })))
     await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P }, PRD, prd.version, "first draft")))
-    await as("orchestrator", Talk.use((t) => t.ask("Approve the exports plan?", { approval: true })), { task: intakeTask })
+    await as("orchestrator", Talk.use((t) => t.ask("Approve the exports plan?", { approval: true })), { task: planTask })
     expect(await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all" })))).toEqual([])
 
     // The owner approves: one build task per row, each routed to claude (local).

@@ -1,9 +1,9 @@
-/** The orchestrator's watch on main, over Board. See Intake.ts. */
+/** The orchestrator's watch on main, over Board. See TakeIn.ts. */
 import { Duration, Effect, Layer, Option, Schedule } from "effect"
 import { Board, type Labels, type Message, type MessageId, TaskId } from "./Board.ts"
 import { mainChannel } from "./chain.ts"
 import type { BoardError } from "./errors.ts"
-import { Intake } from "./Intake.ts"
+import { TakeIn } from "./TakeIn.ts"
 import { Classifier, type Proposal, proposalLine, proposalValue } from "./Intent.ts"
 import { askingIds, askingValue, label, MESSAGE_MAX, taskLabels } from "./internal.ts"
 
@@ -34,8 +34,8 @@ const requestLabels: Labels = taskLabels({
   parent: Option.none(),
 })
 
-export const IntakeLive: Layer.Layer<Intake, never, Board> = Layer.effect(
-  Intake,
+export const TakeInLive: Layer.Layer<TakeIn, never, Board> = Layer.effect(
+  TakeIn,
   Effect.gen(function*() {
     const board = yield* Board
     const classifier = yield* Effect.serviceOption(Classifier)
@@ -57,9 +57,9 @@ export const IntakeLive: Layer.Layer<Intake, never, Board> = Layer.effect(
         const proposal = yield* propose(root.text)
         yield* board.addLabels(root.id, {
           ...requestLabels,
-          // Every new thread of the owner's is the intake phase (docs/design/phases.md): the
-          // orchestrator's session gets the intake prompt.
-          [label.phase]: "intake",
+          // Every new thread of the owner's is the plan phase (docs/design/phases.md): the
+          // orchestrator's session gets the plan prompt.
+          [label.phase]: "plan",
           ...Option.match(proposal, { onNone: () => ({}), onSome: (p) => ({ [label.proposed]: proposalValue(p) }) }),
         })
         if (Option.isSome(proposal)) {
@@ -106,7 +106,7 @@ export const IntakeLive: Layer.Layer<Intake, never, Board> = Layer.effect(
         return rest
       })
 
-    const thread = Effect.fn("Intake.thread")(function*(id: MessageId) {
+    const thread = Effect.fn("TakeIn.thread")(function*(id: MessageId) {
       const found = yield* board.thread(id)
       const root = found.root
       if (root.channel !== mainChannel || Option.isSome(root.re)) return
@@ -136,9 +136,9 @@ export const IntakeLive: Layer.Layer<Intake, never, Board> = Layer.effect(
 
     /** One thread, logging a failure instead of stopping the watch; the next sweep tries again. */
     const safely = (id: MessageId) =>
-      thread(id).pipe(Effect.catch((e: BoardError) => Effect.logWarning("intake failed", { thread: id, reason: e.reason })))
+      thread(id).pipe(Effect.catch((e: BoardError) => Effect.logWarning("take-in failed", { thread: id, reason: e.reason })))
 
-    const sweep = Effect.fn("Intake.sweep")(function*() {
+    const sweep = Effect.fn("TakeIn.sweep")(function*() {
       const threads = yield* board.threads(mainChannel)
       yield* Effect.forEach(threads, (t) => safely(t.root.id), { discard: true })
     })
@@ -165,6 +165,6 @@ export const IntakeLive: Layer.Layer<Intake, never, Board> = Layer.effect(
       return yield* follow(start.cursor)
     }).pipe(Effect.scoped, Effect.annotateLogs({ watching: mainChannel }), Effect.orDie)
 
-    return Intake.of({ thread, sweep, run })
+    return TakeIn.of({ thread, sweep, run })
   }),
 )

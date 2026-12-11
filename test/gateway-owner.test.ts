@@ -40,7 +40,7 @@ const token = async (role: string, project?: string) => {
 
 const plan: ReleasePlan = {
   routes: { build: { web: "devin-cloud", backend: "claude" }, verify: "claude", review: "codex" },
-  order: ["intake", "build", "verify", "review", "ship", "learn"],
+  order: ["plan", "build", "verify", "review", "ship", "learn"],
 }
 
 const gateway = (opts: { owner?: boolean; plan?: boolean } = {}): Gateway =>
@@ -95,7 +95,7 @@ const mcpTool = async (gw: Gateway, bearer: string, name: string, args: Record<s
 
 /** The orchestrator's runner takes a new thread in main as its task, as it does one `agent-board request` made; then the task. */
 const inMain = async (id: string) => {
-  await tb.intake(MessageId.make(id))
+  await tb.takeIn(MessageId.make(id))
   return Effect.runPromise(Board.use((b) => b.task(id as TaskId)).pipe(Effect.provide(tb.as("orchestrator", {}))) as Effect.Effect<BoardTask>)
 }
 
@@ -265,16 +265,16 @@ describe("gateway: the owner approves a PRD (release_show, approve; ask with app
   ].join("\n")
   const as = <A, E>(role: Role, effect: Effect.Effect<A, E, any>, opts: { task?: TaskId; project?: string } = {}) =>
     Effect.runPromise(effect.pipe(Effect.provide(tb.as(role, opts))) as Effect.Effect<A, E>)
-  let intakeTask: TaskId
+  let planTask: TaskId
 
   beforeAll(async () => {
     await as("owner", Entries.use((e) => e.makeProject(G)))
     const request = await tb.request("gate the export")
-    intakeTask = Option.getOrThrow(await as("orchestrator", Claims.use((c) => c.next(["orchestrator"])))).task.id
-    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: "gate", projects: [G] })), { task: intakeTask })
+    planTask = Option.getOrThrow(await as("orchestrator", Claims.use((c) => c.next(["orchestrator"])))).task.id
+    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: "gate", projects: [G] })), { task: planTask })
     const prd = await as("orchestrator", Entries.use((e) => e.doc({ project: G })))
     await as("orchestrator", Entries.use((e) => e.docUpdate({ project: G }, PRD, prd.version, "first draft")))
-    await as("orchestrator", Talk.use((t) => t.ask("Approve the gate plan?", { approval: true })), { task: intakeTask })
+    await as("orchestrator", Talk.use((t) => t.ask("Approve the gate plan?", { approval: true })), { task: planTask })
     expect(request.channel).toBe("main")
   })
 
@@ -310,7 +310,7 @@ describe("gateway: the owner approves a PRD (release_show, approve; ask with app
     await gw.dispose()
   })
 
-  test("approve: the owner approves with an agent override; one build task per row, and the intake's ask is answered", async () => {
+  test("approve: the owner approves with an agent override; one build task per row, and the plan's ask is answered", async () => {
     const gw = gateway()
     const owner = await token("owner")
     const bad = await call(gw, "approve", owner.plaintext, { project: G, agents: ["T2 grok"] })
@@ -318,7 +318,7 @@ describe("gateway: the owner approves a PRD (release_show, approve; ask with app
     const r = await call(gw, "approve", owner.plaintext, { project: G, agents: ["T2=grok-cloud"] })
     expect(r.status).toBe(200)
     expect(r.body.tasks.map((t: { row: string; agent: string }) => [t.row, t.agent])).toEqual([["T1", "claude"], ["T2", "grok-cloud"]])
-    expect(r.body.answered).toEqual([intakeTask])
+    expect(r.body.answered).toEqual([planTask])
     const t1 = await as("owner", Board.use((b) => b.task(r.body.tasks[0].id)))
     expect(t1.labels).toMatchObject({ "ab.phase": "build", "ab.agent": "claude", "ab.row": "T1", "ab.next": "verify:claude review:codex" })
     const again = await call(gw, "approve", owner.plaintext, { project: G })
@@ -327,7 +327,7 @@ describe("gateway: the owner approves a PRD (release_show, approve; ask with app
     await gw.dispose()
   })
 
-  test("ask takes approval: it reaches the protocol, which keeps approval asks for the intake", async () => {
+  test("ask takes approval: it reaches the protocol, which keeps approval asks for the plan", async () => {
     const gw = gateway()
     const request = await tb.request("lead work in gate")
     const orch = request.id
@@ -339,7 +339,7 @@ describe("gateway: the owner approves a PRD (release_show, approve; ask with app
     const task = claimed.body.task.id
     const r = await call(gw, "ask", lead.plaintext, { task, question: "Approve?", approval: true })
     expect(r).toMatchObject({ status: 403, body: { reason: "NotAllowed" } })
-    expect(r.body.message).toContain("the intake (the orchestrator) asks for approval")
+    expect(r.body.message).toContain("the plan phase (the orchestrator) asks for approval")
     // Without approval, the same ask goes up to the orchestrator as before.
     expect((await call(gw, "ask", lead.plaintext, { task, question: "Which file?" })).status).toBe(200)
     await gw.dispose()

@@ -25,9 +25,10 @@ import {
   type Claim,
   Claims,
   Entries,
-  Intake,
+  TakeIn,
   type Orphan,
   phaseDocs,
+  phaseName,
   Read,
   RecordedSession,
   type Role,
@@ -153,7 +154,7 @@ const buildPhase = "build"
  * runs as before (the role's prompt, no worktree, no time box).
  */
 const phaseOf = (task: Claim["task"], agents: AgentsConfig, labelled?: string): string | undefined =>
-  labelled ?? taskExtra(task, "phase") ?? (task.for === "owner" ? undefined : agents.file.roles?.[task.for]?.phase)
+  phaseName(labelled ?? taskExtra(task, "phase") ?? (task.for === "owner" ? undefined : agents.file.roles?.[task.for]?.phase))
 
 /**
  * The agents a runner here starts: those `[agents]` gives `reach = "local"`. A task routed to any
@@ -645,8 +646,8 @@ export const run: Effect.Effect<never, never, Runner | Claims | Read | Entries |
   yield* adoptOrphans(config, supervising, slots, sessions)
   // The orchestrator's runner also watches main: 👀, a task per thread of the owner's, replies passed on.
   if (config.roles.includes("orchestrator")) {
-    const intake = yield* Effect.serviceOption(Intake)
-    if (Option.isSome(intake)) yield* Effect.forkScoped(intake.value.run)
+    const takeIn = yield* Effect.serviceOption(TakeIn)
+    if (Option.isSome(takeIn)) yield* Effect.forkScoped(takeIn.value.run)
   }
 
   // Close what the host keeps open for a project the board no longer has (`project close`).

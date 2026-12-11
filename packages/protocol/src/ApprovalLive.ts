@@ -141,7 +141,7 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
         const now = (yield* board.thread(noteId)).root.labels[label.approved]
         if (now !== undefined) return yield* approvedAlready(now)
         let prd = yield* entries.doc({ project })
-        if (prd.version === 0) return yield* refuse("approve", `${project} has no PRD yet: the intake saves one, then asks for approval`)
+        if (prd.version === 0) return yield* refuse("approve", `${project} has no PRD yet: the plan saves one, then asks for approval`)
         let text = prd.text
         for (const o of overrides) {
           const changed = setRowAgent(text, o.row, o.agent)
@@ -205,7 +205,7 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
         Effect.tapError(() => Effect.ignore(board.addLabels(claim, { [label.retired]: "yes" }))),
       )
 
-      // The owner's reply to each approval ask, naming it: the intake's watch wakes the task that asked.
+      // The owner's reply to each approval ask, naming it: the take-in watch (TakeIn) wakes the task that asked.
       const answered: Array<TaskId> = []
       const list = tasks.map((t) => `${t.row} #${t.id} (${t.agent ?? "open"})`).join(", ")
       for (const p of yield* waiting(project)) {

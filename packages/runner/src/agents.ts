@@ -151,8 +151,8 @@ export const AgentEntry = Schema.Struct({
   skills: Schema.Literals(["cli", "mcp", "inline"]).annotate({
     description: "How it gets skills: cli (agent-board skill show), mcp (the get_skill tool) or inline (in its prompt).",
   }),
-  /** A few words on what it is, shown beside its name in the intake prompt's Agents section. */
-  about: Schema.optionalKey(Schema.String.annotate({ description: "A few words on what it is, shown beside its name in the intake prompt." })),
+  /** A few words on what it is, shown beside its name in the plan prompt's Agents section. */
+  about: Schema.optionalKey(Schema.String.annotate({ description: "A few words on what it is, shown beside its name in the plan prompt." })),
 })
 export type AgentEntry = typeof AgentEntry.Type
 

@@ -14,13 +14,13 @@ export const intentKinds = ["question", "work", "change", "rule", "close", "uncl
 export const IntentKind = Schema.Literals(intentKinds)
 export type IntentKind = typeof IntentKind.Type
 
-/** One intent's entry in `intents.toml`: what it means, where it goes, what the intake does with it. */
+/** One intent's entry in `intents.toml`: what it means, where it goes, what the plan does with it. */
 export const IntentEntry = Schema.Struct({
   /** What the intent means: Jev's criteria and the CLI's help. */
   meaning: Schema.String,
   /** Where a request with this intent goes. */
   goes_to: Schema.String,
-  /** What the intake session does with it; empty when the intake prompt itself says. */
+  /** What the plan session does with it; empty when the plan prompt itself says. */
   do: Schema.String,
 })
 export type IntentEntry = typeof IntentEntry.Type
@@ -99,7 +99,7 @@ export interface Proposal {
 export const proposalValue = (p: Proposal): string =>
   [p.intent, p.probability.toFixed(2), ...(p.project._tag === "Some" ? [p.project.value] : [])].join(" ")
 
-/** The line the intake posts in the owner's thread, which the orchestrator reads in its prompt. */
+/** The line the take-in watch posts in the owner's thread, which the orchestrator reads in its prompt. */
 export const proposalLine = (p: Proposal): string =>
   `proposed intent: ${p.intent} (p ${p.probability.toFixed(2)})${p.project._tag === "Some" ? `, project ${p.project.value}` : ""}. ` +
   "A classifier's guess: confirm or correct it with `agent-board triage`."
@@ -117,7 +117,7 @@ export const parseProposalLine = (text: string): Option.Option<Proposal> => {
 
 /**
  * Proposes an intent for a new request of the owner's, before the orchestrator reads it. Optional:
- * without one, the intake takes requests in as before. Never fails: a classifier that cannot answer
+ * without one, the take-in watch takes requests in as before. Never fails: a classifier that cannot answer
  * proposes nothing, and the orchestrator triages unaided.
  */
 export class Classifier extends Context.Service<Classifier, {
