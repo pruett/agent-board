@@ -329,7 +329,7 @@ describe("phases", () => {
         rules: "- Never deploy.",
         notes: [{ kind: "note", id: "n1", text: "an interim note" }],
       }))
-      expect(placeholders(build)).toEqual(["skills"])
+      expect(placeholders(build)).toEqual([])
       expect(build).toContain("You are in /w/picker, on branch sup-1-picker")
       expect(build).toContain("<prd>\n## Goal\n\nPick a frequency.\n</prd>")
       expect(build).toContain("## Org rules\n\n- Never deploy.")
