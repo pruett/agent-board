@@ -47,7 +47,8 @@ export const SessionView = Schema.Struct({
   session_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
   label: Schema.String,
   active_window_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  windows: Schema.NullOr(Schema.Array(Schema.Struct({
+  // Rex leaves windows out for a session with none (every tab closed).
+  windows: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Struct({
     window_id: Schema.String,
     label: Schema.String,
     layers: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Struct({
@@ -56,7 +57,7 @@ export const SessionView = Schema.Struct({
       state: Schema.optionalKey(Schema.String),
       blocks: Schema.NullOr(Schema.Array(Block)),
     })))),
-  }))),
+  })))),
 })
 export type SessionView = typeof SessionView.Type
 

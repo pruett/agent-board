@@ -486,6 +486,13 @@ describe("host-herdr", () => {
  * exits in memory. No test prints an env value.
  */
 describe("host-rex", () => {
+  test("session.view of a session with every tab closed (Rex leaves windows out) decodes", async () => {
+    const { decodeJson } = await import("@agent-board/runner")
+    const { SessionView } = await import("../packages/host-rex/src/rex.ts")
+    const out = decodeJson(SessionView, `{"revision":7,"session_id":"session:1","label":"📁 agent-board"}`)
+    expect(out._tag).toBe("Some")
+  })
+
   const { boardName, gatewayName, hq, hqLabel, layerNoDeps, postgresName, runnerName, projectLabel, RexCommands } = Rex
   type CommandResult = Rex.CommandResult
   interface FakeBlock { id: string; label: string; window: string; exit: number | null; status?: string }
