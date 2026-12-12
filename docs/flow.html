@@ -1,0 +1,857 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Board flow</title>
+<meta name="description" content="The agent-board flow traced from main at f7e120823: spawning, one request end to end, questions and failures, the channel map and the task states.">
+<style>
+:root{--bg:#f7f6f3;--fg:#1b1c20;--muted:#5d5f66;--line:#dcd8d0;--card:#fff;--accent:#3b5bdb;--code:#efece6;--chip:#eef0f6;
+  --stage:#0b1020;--stage2:#141b33;--stagefg:#e7ebf7;--stagemuted:#94a0c0;
+  --owner:#f5b942;--orch:#a78bfa;--lead:#2dd4bf;--impl:#60a5fa;--rev:#f472b6;--res:#fb923c;--svc:#94a3b8;--jev:#facc15;
+  --c-main:#fbbf24;--c-proj:#34d399;--c-work:#38bdf8;--c-ctx:#c084fc;
+  --s-ready:#3b82f6;--s-claimed:#8b5cf6;--s-waiting:#64748b;--s-blocked:#f59e0b;--s-completed:#10b981;--s-failed:#ef4444;--s-canceled:#9ca3af}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#0e0f13;--fg:#e6e7ec;--muted:#9a9ca8;--line:#2c2e36;--card:#16171d;--accent:#8aa4ff;--code:#22242c;--chip:#1f2230}}
+:root[data-theme="dark"]{--bg:#0e0f13;--fg:#e6e7ec;--muted:#9a9ca8;--line:#2c2e36;--card:#16171d;--accent:#8aa4ff;--code:#22242c;--chip:#1f2230}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1280px;margin:0 auto;padding:20px 16px 80px}
+h1{font-size:28px;margin:6px 0 2px;letter-spacing:-.01em}
+h2{font-size:21px;margin:44px 0 6px;padding-top:10px;border-top:1px solid var(--line)}
+h3{font-size:14px;margin:14px 0 4px}
+p.lede{color:var(--muted);margin:0 0 10px;max-width:900px}
+a{color:var(--accent)}
+code,.mono{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace}
+code{background:var(--code);padding:1px 4px;border-radius:4px;word-break:break-word}
+nav.top{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 14px}
+nav.top a{padding:4px 11px;border:1px solid var(--line);border-radius:999px;color:var(--fg);text-decoration:none;font-size:13px;background:var(--card)}
+.stagewrap{display:grid;grid-template-columns:minmax(0,1fr) 380px;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--stage)}
+@media (max-width:960px){.stagewrap{grid-template-columns:minmax(0,1fr)}}
+.panel,.pbody,.kv dd{min-width:0;overflow-wrap:anywhere}
+.stage{position:relative;min-height:560px;height:66vh;max-height:780px;background:radial-gradient(ellipse at 50% 30%,var(--stage2),var(--stage) 70%);overflow:hidden;touch-action:pan-y;cursor:grab}
+.stage:active{cursor:grabbing}
+@media (max-width:960px){.stage{height:58vh;min-height:420px}}
+.stage canvas,.stage svg.s2d{position:absolute;inset:0;width:100%;height:100%;display:block}
+.labels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.nl{position:absolute;transform:translate(-50%,0);text-align:center;color:var(--stagefg);font:600 12.5px ui-sans-serif,-apple-system,sans-serif;white-space:nowrap;text-shadow:0 1px 3px #000c}
+.nl small{display:block;font:500 10.5px ui-monospace,Menlo,monospace;color:var(--stagemuted)}
+.cl{position:absolute;transform:translate(-50%,-50%);font:600 11.5px ui-monospace,Menlo,monospace;padding:2px 8px;border-radius:999px;border:1px solid currentColor;background:#0b1020cc;white-space:nowrap}
+.cl.on span{color:#0b1020}
+.cmdtag{position:absolute;transform:translate(-50%,-100%);max-width:320px;white-space:normal;font:11.5px/1.35 ui-monospace,Menlo,monospace;color:#0b1020;background:#e7ebf7;padding:5px 8px;border-radius:8px;box-shadow:0 6px 24px #0008}
+.cmdtag::after{content:"";position:absolute;left:50%;bottom:-6px;margin-left:-6px;border:6px solid transparent;border-bottom:0;border-top-color:#e7ebf7}
+.msgtag{position:absolute;transform:translate(-50%,-140%);font:600 11px ui-monospace,Menlo,monospace;color:#0b1020;padding:1px 6px;border-radius:5px;white-space:nowrap}
+.hint{position:absolute;left:12px;bottom:10px;color:var(--stagemuted);font-size:11.5px;pointer-events:none}
+.badge3d{position:absolute;right:12px;bottom:10px;color:var(--stagemuted);font:11px ui-monospace,monospace;pointer-events:none}
+.chapters{position:absolute;left:12px;top:12px;right:12px;display:flex;flex-wrap:wrap;gap:6px;z-index:2}
+.chapters button{font:600 12px ui-sans-serif,sans-serif;color:var(--stagefg);background:#ffffff14;border:1px solid #ffffff2a;border-radius:999px;padding:4px 10px;cursor:pointer}
+.chapters button[aria-pressed="true"]{background:#e7ebf7;color:#0b1020}
+.panel{background:var(--card);color:var(--fg);display:flex;flex-direction:column;min-height:0;max-height:780px}
+@media (max-width:960px){.panel{max-height:none}}
+.controls{display:flex;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line)}
+.controls button{width:34px;height:32px;border-radius:8px;border:1px solid var(--line);background:var(--chip);color:var(--fg);font-size:14px;cursor:pointer;display:grid;place-items:center}
+.controls button:hover{border-color:var(--accent)}
+.controls button.play{width:44px;background:var(--accent);color:#fff;border-color:var(--accent)}
+.controls .count{margin-left:auto;font:12px ui-monospace,monospace;color:var(--muted)}
+.scrub{padding:8px 12px 6px;border-bottom:1px solid var(--line)}
+.scrub input{width:100%;accent-color:var(--accent);margin:0}
+.ticks{display:flex;height:5px;gap:1px;margin-top:3px}.ticks i{flex:1;border-radius:2px;opacity:.8}
+.pbody{padding:12px 14px 16px;overflow:auto;flex:1}
+.chap{font:600 11px ui-sans-serif,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.ptitle{font-size:17px;font-weight:700;margin:2px 0 6px;line-height:1.3}
+.kv{margin:0}.kv dt{font:600 11px ui-sans-serif,sans-serif;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);margin-top:10px}
+.kv dd{margin:3px 0 0}
+.cmd{display:block;font:12.5px/1.45 ui-monospace,Menlo,monospace;background:var(--code);border-radius:8px;padding:8px 10px;white-space:pre-wrap;word-break:break-word}
+.chan{display:inline-block;font:600 12px ui-monospace,monospace;padding:1px 8px;border-radius:999px;border:1px solid;margin:0 4px 4px 0}
+.refs a{display:inline-block;font:12px ui-monospace,Menlo,monospace;margin:0 8px 3px 0;white-space:nowrap}
+.note{color:var(--muted);font-size:13px}
+.tasks{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.tk{display:inline-flex;align-items:center;gap:6px;font:12px ui-monospace,monospace;border:1px solid var(--line);border-radius:8px;padding:3px 7px;background:var(--chip)}
+.tk .st{color:#fff;border-radius:4px;padding:0 5px;font-size:11px}
+.tk.changed{outline:2px solid var(--accent)}
+.fig{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:10px;overflow-x:auto}
+.fig svg{display:block;width:100%;min-width:760px;height:auto}
+.row2{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:12px;align-items:start}
+@media (max-width:960px){.row2{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:600px){.nl small{display:none}.cmdtag{max-width:220px}}
+.info{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:12px 14px;font-size:14px}
+.info ul{margin:2px 0;padding-left:18px}
+.btns{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.btns button{font:600 12.5px ui-sans-serif,sans-serif;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:999px;padding:4px 11px;cursor:pointer}
+.btns button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+svg text{font-family:ui-sans-serif,-apple-system,sans-serif}
+.tw{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line)}
+th{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);background:var(--card)}
+tr:last-child td{border-bottom:0}
+td.n{font-weight:700;color:var(--accent);white-space:nowrap}
+td.lab{font:12px ui-monospace,monospace;color:var(--muted);min-width:170px}
+tr.cur td{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+ol.find li{margin:0 0 12px}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12.5px;color:var(--muted);margin:8px 0}
+.sw{display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:-1px;margin-right:4px}
+.fallback-note{display:none;margin:0 0 8px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);font-size:13px;color:var(--muted)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</head>
+<body>
+<main>
+<h1>Agent Board flow</h1>
+<p class="lede">How agent-board starts its agents and moves one owner request through them, traced from the code on main at <a id="commitlink" href="#"><code>f7e120823</code></a> (2026-12-09). Each step names its command, the channel it writes to, the labels it writes, and links to the lines that do it.</p>
+<nav class="top" aria-label="Sections">
+  <a href="#flow">1 · Flow</a><a href="#channels">2 · Channel map</a><a href="#states">3 · Task states</a><a href="#reference">4 · Step reference</a><a href="#findings">Findings</a>
+</nav>
+
+<section id="flow" aria-label="Flow">
+<p class="fallback-note" id="fbnote">WebGL is not available here, so the flow is drawn flat. The steps, panel and controls are the same.</p>
+<div class="stagewrap">
+  <div class="stage" id="stage" aria-label="Agents and channels; the current step is described in the panel">
+    <div class="chapters" id="chapters" role="group" aria-label="Chapters"></div>
+    <div class="labels" id="labels"></div>
+    <div class="hint" id="hint">Drag to turn · ← → step · space play/pause</div>
+    <div class="badge3d" id="badge"></div>
+  </div>
+  <aside class="panel" aria-live="polite">
+    <div class="controls">
+      <button id="bPrev" title="Previous step (←)" aria-label="Previous step">⏮</button>
+      <button id="bPlay" class="play" title="Play / pause (space)" aria-label="Play">▶</button>
+      <button id="bNext" title="Next step (→)" aria-label="Next step">⏭</button>
+      <button id="bReplay" title="Replay this step" aria-label="Replay this step">↻</button>
+      <span class="count" id="count"></span>
+    </div>
+    <div class="scrub"><label class="sr" for="scrub">Step</label><input id="scrub" type="range" min="0" value="0" step="1"><div class="ticks" id="ticks"></div></div>
+    <div class="pbody" id="pbody"></div>
+  </aside>
+</div>
+<div class="legend" id="legend"></div>
+</section>
+
+<section id="channels">
+<h2>2 · Channel map</h2>
+<p class="lede">Five channels, as they are on main. Routing is by label: a role's runner lists ready tasks with <code>ab.for=&lt;role&gt;</code> in the channels <code>addressedIn(role)</code> gives it. Pick a channel to see who writes and who reads it.</p>
+<div class="btns" id="chanBtns" role="group" aria-label="Channel"></div>
+<div class="row2">
+  <div class="fig"><svg id="chanSvg" viewBox="0 0 900 480" role="img" aria-label="Channel map: roles and the channels they write and read"></svg></div>
+  <div class="info" id="chanInfo"></div>
+</div>
+<p class="note">A runner limited with <code>--projects</code> reads only those projects' channels; without it, VB reads <code>p/</code> as the whole subtree (<span id="ref-subtree"></span>). Main is never filtered. Who may use each verb: <span id="ref-allowed"></span>.</p>
+</section>
+
+<section id="states">
+<h2>3 · Task states</h2>
+<p class="lede">Vercel Board's seven task states (<span id="ref-states"></span>); agent-board's “done” is VB's <b>completed</b>. Play a path to watch a task move, or click a move to see its verb and code.</p>
+<div class="btns" id="pathBtns" role="group" aria-label="Path"></div>
+<div class="row2">
+  <div class="fig"><svg id="stateSvg" viewBox="0 0 940 430" role="img" aria-label="Task state diagram"></svg></div>
+  <div class="info" id="stateInfo"></div>
+</div>
+<h3>Every move</h3>
+<div class="tw"><table id="moveTable"><thead><tr><th>#</th><th>Move</th><th>Verb / code path</th><th>Code</th></tr></thead><tbody></tbody></table></div>
+</section>
+
+<section id="reference">
+<h2>4 · Step reference</h2>
+<p class="lede">Every step of the flow as a table, to read or search. Click a number to show it in the flow.</p>
+<div class="tw"><table id="refTable"><thead><tr><th>#</th><th>Step · command</th><th>Channel</th><th>Labels written</th><th>Code</th></tr></thead><tbody></tbody></table></div>
+</section>
+
+<section id="findings">
+<h2>Findings</h2>
+<p class="lede">What the trace turned up: dead paths, and places where the code, the role texts and the help disagree.</p>
+<ol class="find" id="findList"></ol>
+</section>
+</main>
+
+<script>
+"use strict";
+const COMMIT = "f7e1208234e5d1f40fe21fa3ea64300dfd20f1c8";
+const REPO = "https://github.com/pruett/agent-board";
+const THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+const $ = (id) => document.getElementById(id);
+$("commitlink").href = `${REPO}/tree/${COMMIT}`;
+
+/* ---------- code links ---------- */
+const fullPath = (p) => /^(README|test\/|docs\/)/.test(p) ? p : `packages/${p}`;
+function refLink(r) {
+  const [, p, a, b] = r.match(/^(.*?):(\d+)(?:-(\d+))?$/);
+  const href = `${REPO}/blob/${COMMIT}/${fullPath(p)}#L${a}${b ? "-L" + b : ""}`;
+  return `<a href="${href}" target="_blank" rel="noopener">${p}:${a}${b ? "-" + b : ""}</a>`;
+}
+const refs = (list) => `<span class="refs">${list.map(refLink).join(" ")}</span>`;
+const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+$("ref-subtree").innerHTML = refs(["protocol/src/internal.ts:86-105"]);
+$("ref-allowed").innerHTML = refs(["protocol/src/chain.ts:107-122"]);
+$("ref-states").innerHTML = refs(["protocol/src/Board.ts:27"]);
+
+/* ---------- the scene: agents, processes, channels ---------- */
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const NODES = {
+  owner:  { label: "Owner", sub: "you · CLI, map", pos: [0, 8, 0], color: "--owner", r: .62, pre: true },
+  map:    { label: "map", sub: "block ab-map", pos: [3.1, 8.4, .4], color: "--owner", r: .34 },
+  jev:    { label: "Jev", sub: "api.typesafe.ai", pos: [-6.4, 8.4, .6], color: "--jev", r: .36, pre: true },
+  intake: { label: "Intake", sub: "in the orchestrator's runner", pos: [-4, 6.5, 1.2], color: "--svc", r: .36 },
+  runner: { label: "Runner", sub: "runner --host rex · ab-runner", pos: [-8, 4.6, -2.2], color: "--svc", r: .5 },
+  board:  { label: "Board server", sub: "board serve · ab-board", pos: [-8, 1.8, -2.2], color: "--svc", r: .5 },
+  pg:     { label: "Postgres", sub: "postgresql@17 · ab-postgres", pos: [-8, -.8, -2.2], color: "--svc", r: .42 },
+  orch:   { label: "Orchestrator", sub: "ab-orchestrator · standing", pos: [0, 5, 0], color: "--orch", r: .58 },
+  lead:   { label: "Lead · p", sub: "ab-lead-p · standing", pos: [0, 2, 0], color: "--lead", r: .54 },
+  impl:   { label: "Implementer", sub: "🔨 tab · one task", pos: [-3, -1, .4], color: "--impl", r: .44 },
+  rev:    { label: "Reviewer", sub: "🔍 tab · one task", pos: [0, -1.2, .9], color: "--rev", r: .44 },
+  res:    { label: "Researcher", sub: "📚 tab · one task", pos: [3, -1, .4], color: "--res", r: .44 },
+};
+const CHANNELS = {
+  main:   { label: "main", y: 6.5, color: "--c-main", kind: "plate" },
+  proj:   { label: "p/<project>", y: 3.5, color: "--c-proj", kind: "plate" },
+  work:   { label: "p/<project>/work", y: .5, color: "--c-work", kind: "plate" },
+  ctxorg: { label: "context/org", x: 6.4, y0: -1.4, y1: 8.6, color: "--c-ctx", kind: "pillar" },
+  ctxp:   { label: "context/<project>", x: 8.2, y0: -1.4, y1: 3.6, color: "--c-ctx", kind: "pillar" },
+};
+const STATE_COLOR = (s) => css(`--s-${s}`);
+
+/* Each step: chapter, title, command, note, channels written, labels, code, animation ops, task-state updates. */
+const STEPS = [
+  // ---- 1 · Spawning ----
+  { ch: 0, title: "up: the Postgres check", cmd: "agent-board up\n  → pg_isready · brew services start postgresql@17 · createdb agent_board",
+    note: "Only with a [board] table in config.toml. up is idempotent: each pane is found by its block label and started only if missing, in the Rex session “🧭 agent-board”. A failed check skips ab-board (unless it already runs) and up exits refused. ab-postgres tails the brew log in HQ's logs tab.",
+    chan: [], labels: "—", refs: ["cli/src/commands/up.ts:101-155", "cli/src/postgres.ts:117-160", "cli/src/commands/up.ts:144-145"],
+    ops: [{ spawn: "pg", cmd: "brew services start postgresql@17" }] },
+  { ch: 0, title: "board serve", cmd: "agent-board board serve",
+    note: "Block ab-board, top of the logs tab: Vercel Board + postgres() + auth-token + blob-fs in Bun.serve, from [board] in config.toml ([board].databaseUrl wins over the derived local URL).",
+    chan: [], labels: "—", refs: ["cli/src/commands/board.ts:22-43", "board-server/src/index.ts:177"],
+    ops: [{ spawn: "board", cmd: "agent-board board serve" }, { msg: ["board", "pg"], color: "--svc", tag: "postgres()", delay: .35 }] },
+  { ch: 0, title: "The runner, with the intake", cmd: "agent-board runner --host rex",
+    note: "Block ab-runner, bottom of the logs tab. One process; one claim loop per served role, sharing maxSessions slots. The orchestrator's loop also runs the intake on main, which asks Jev for a proposed intent.",
+    chan: [], labels: "ab.claim, ab.session.* (on each claim)", refs: ["cli/src/commands/up.ts:131", "cli/src/commands/machine.ts:154-251", "runner/src/Runner.ts:537-567"],
+    ops: [{ spawn: "runner", cmd: "agent-board runner --host rex" }, { spawn: "intake", delay: .25 }, { msg: ["runner", "board"], color: "--svc", tag: "HTTP + token", delay: .35 }] },
+  { ch: 0, title: "The orchestrator: standing, idle", cmd: "env AGENT_BOARD_ROLE=orchestrator AGENT_BOARD_MACHINE=… \\\n  claude --settings '{hooks: PreToolUse → agent-board hook pre-tool-use}' --model <id> <prompt>",
+    note: "Block ab-orchestrator, HQ's first tab. Its prompt is the template + the standing text, with no task. cwd: working_directory.<machine>, else <defaultRoot>/orchestrator. Every claude session gets the hook that denies AskUserQuestion. Standing: host.stop is a no-op for it; only its own exit ends it.",
+    chan: [], labels: "—", refs: ["cli/src/commands/up.ts:61-92", "host-rex/src/index.ts:195-214", "host-rex/src/names.ts:10-11", "cli/config.defaults.toml:7-16"],
+    ops: [{ spawn: "orch", cmd: "agent-board up → claude (standing)" }] },
+  { ch: 0, title: "The map, beside the orchestrator", cmd: "agent-board map",
+    note: "Block ab-map, split right of the orchestrator (60%). Lists the owner's open questions (Read.questions) and every Rex project session; a letter opens `answer <task> --response <id>`.",
+    chan: ["main"], labels: "— (reads ab.asking in main)", refs: ["cli/src/commands/up.ts:121-126", "cli/src/commands/map.ts:1-11", "cli/src/commands/map.ts:78"],
+    ops: [{ spawn: "map", cmd: "agent-board map" }, { msg: ["main", "map"], color: "--c-main", tag: "read", delay: .4 }] },
+  // ---- 2 · One request ----
+  { ch: 1, title: "The owner files a request", cmd: "agent-board request \"<text>\"",
+    note: "A new thread in main. The orchestrator may also call request for the owner (from its chat); it is labelled ab.from=owner all the same.",
+    chan: ["main"], labels: "root: ab.from=owner", refs: ["cli/src/commands/talk.ts:39-47", "protocol/src/TalkLive.ts:73-78"],
+    ops: [{ msg: ["owner", "main"], color: "--c-main", tag: "request" }] },
+  { ch: 1, title: "The intake sees it", cmd: "(runner) board.events, polled every 25 s; a sweep every 5 min",
+    note: "Runs inside the orchestrator's runner loop, not in a session.", chan: ["main"], labels: "—",
+    refs: ["protocol/src/IntakeLive.ts:136-161", "runner/src/Runner.ts:546-550"],
+    ops: [{ msg: ["main", "intake"], color: "--c-main", tag: "event" }] },
+  { ch: 1, title: "Jev proposes an intent", cmd: "POST https://api.typesafe.ai/v1/systemone  (model jev-1.14.0, ≤ 15 s)",
+    note: "Only with TYPESAFE_API_KEY. Three typed questions: intent (one of six), whether it is about a project (> 0.7), and which project. It is only a proposal; the orchestrator triages.",
+    chan: [], labels: "—", refs: ["cli/src/jev.ts:24-56", "cli/src/jev.ts:75-81", "cli/src/jev.ts:107-123", "protocol/src/IntakeLive.ts:44-48", "cli/src/commands/machine.ts:223-232"],
+    ops: [{ msg: ["intake", "jev"], color: "--jev", tag: "intent?" }, { msg: ["jev", "intake"], color: "--jev", tag: "work 0.91 · p", delay: .45 }] },
+  { ch: 1, title: "Taken in: labels, then the thread becomes a task", cmd: "(intake) addLabels · reply proposal · makeTask · react 👀",
+    note: "Labels go on before makeTask, so no runner claims it unlabelled. The owner's thread itself is the orchestrator's task, R.",
+    chan: ["main"], labels: "root: ab.for=orchestrator, ab.from=owner, ab.kind=request, ab.intent.proposed=\"work 0.91 p\"; reply “proposed intent: …”",
+    refs: ["protocol/src/IntakeLive.ts:55-71", "protocol/src/IntakeLive.ts:104-115", "protocol/src/Intent.ts:73-79"],
+    ops: [{ msg: ["intake", "main"], color: "--c-main", tag: "makeTask" }], tasks: { R: "ready" } },
+  { ch: 1, title: "Claimed, and pasted into the orchestrator", cmd: "Claims.next([orchestrator]) → board.claim(id) → Host.start → paste “## Task <R>”",
+    note: "The claim loop lists ready tasks with ab.for=<role> in each addressed channel, oldest first. The orchestrator is standing, so the task is pasted into its block (rex block.event paste + Enter), even mid-task.",
+    chan: ["main"], labels: "ab.claim, ab.session.*; reply “started · <machine> · <where>”",
+    refs: ["protocol/src/ClaimsLive.ts:39-61", "runner/src/Runner.ts:425-455", "host-rex/src/index.ts:177-189", "host-rex/src/index.ts:200-205"],
+    ops: [{ msg: ["runner", "main"], color: "--svc", tag: "claim" }, { msg: ["main", "orch"], color: "--c-main", tag: "paste", delay: .4 }], tasks: { R: "claimed" } },
+  { ch: 1, title: "Triage", cmd: "agent-board triage '{\"intent\":\"work\",\"summary\":\"…\",\"projects\":[\"p\"]}' --task <R>",
+    note: "question → answer in the thread; rule → remember; close → project close; unclear → ask the owner. Only work or change may be assigned from.",
+    chan: ["main"], labels: "root: ab.intent=work, ab.intent.projects=p; reply “triage: work · p — …”",
+    refs: ["cli/src/commands/talk.ts:191-213", "protocol/src/TalkLive.ts:109-123", "protocol/src/Intent.ts:10-49"],
+    ops: [{ msg: ["orch", "main"], color: "--c-main", tag: "triage" }] },
+  { ch: 1, title: "Assign the project's lead", cmd: "agent-board assign lead \"<brief>\" --project p --task <R>",
+    note: "Refused until the request is triaged work/change naming p. `project new p` first if p is not open.",
+    chan: ["proj"], labels: "ab.for=lead, ab.from=orchestrator, ab.kind=assign, ab.project=p, ab.parent=<R>",
+    refs: ["cli/src/commands/talk.ts:49-78", "protocol/src/TalkLive.ts:125-154", "protocol/src/TalkLive.ts:93-107"],
+    ops: [{ msg: ["orch", "proj"], color: "--c-proj", tag: "assign lead" }], tasks: { L: "ready" } },
+  { ch: 1, title: "The orchestrator waits", cmd: "agent-board wait --task <R>",
+    note: "block (ends the claim) → setNeeds(children) → unblock: the request now waits on L. The runner sees it not held and stops the session, a no-op for a standing one.",
+    chan: ["main"], labels: "ab.claim removed; needs = [L]", refs: ["protocol/src/TalkLive.ts:287-301", "protocol/src/Board.ts:650-659"],
+    ops: [{ msg: ["orch", "main"], color: "--c-main", tag: "wait" }], tasks: { R: "waiting" } },
+  { ch: 1, title: "The lead is born", cmd: "rex new \"📁 p\" --window \"⭐ lead\" … -- env AGENT_BOARD_ROLE=lead AGENT_BOARD_PROJECT=p … claude … <prompt>",
+    note: "The lead's claim loop takes L (addressedIn: p/<p>), runs preflight (`agent-board context show` in the session's env and cwd; non-zero or 20 s fails the task), builds the prompt from config.toml's [prompt].template + the role text + context/* notes + the thread (`agent-board prompt show` previews it), and starts block ab-lead-p. Standing: AGENT_BOARD_TASK is stripped from its env.",
+    chan: ["proj", "ctxorg", "ctxp"], labels: "ab.claim, ab.session.*; reply “started · …”",
+    refs: ["protocol/src/internal.ts:101-102", "runner/src/preflight.ts:36-81", "runner/src/Runner.ts:340-388", "runner/src/prompt.ts:128-146", "host-rex/src/index.ts:195-214"],
+    ops: [{ msg: ["runner", "proj"], color: "--svc", tag: "claim" }, { msg: ["ctxorg", "lead"], color: "--c-ctx", tag: "context", delay: .2 }, { spawn: "lead", cmd: "rex new \"📁 p\" --window \"⭐ lead\"", delay: .1 }, { msg: ["proj", "lead"], color: "--c-proj", tag: "prompt", delay: .45 }], tasks: { L: "claimed" } },
+  { ch: 1, title: "The lead assigns an implementer, and a reviewer after it", cmd: "agent-board assign implementer \"<brief>\" --task <L>\nagent-board assign reviewer \"<brief>\" --after <I> --task <L>",
+    note: "--after puts the implementer's task in the reviewer's needs, so the review task starts out waiting.",
+    chan: ["work"], labels: "ab.for=implementer|reviewer, ab.from=lead, ab.kind=assign, ab.project=p, ab.parent=<L>; --after → needs",
+    refs: ["protocol/src/TalkLive.ts:125-154", "protocol/src/chain.ts:40-41", "cli/src/commands/talk.ts:54-58"],
+    ops: [{ msg: ["lead", "work"], color: "--c-work", tag: "assign implementer" }, { msg: ["lead", "work"], color: "--c-work", tag: "assign reviewer --after", delay: .4 }], tasks: { I: "ready", V: "waiting" } },
+  { ch: 1, title: "The lead waits", cmd: "agent-board wait --task <L>", note: "As the orchestrator did: L waits on its children.",
+    chan: ["proj"], labels: "needs = [I, V]", refs: ["protocol/src/TalkLive.ts:287-301"],
+    ops: [{ msg: ["lead", "proj"], color: "--c-proj", tag: "wait" }], tasks: { L: "waiting" } },
+  { ch: 1, title: "An implementer tab is born", cmd: "rex window new \"🔨 implementer <I>\" -s \"📁 p\" -- env AGENT_BOARD_ROLE=implementer AGENT_BOARD_TASK=<I> … claude … <prompt>",
+    note: "A one-task session: a new tab in the project's Rex session; its handle is the block id. Preflight first (context show), then the whole prompt with the task's thread.",
+    chan: ["work", "ctxp"], labels: "ab.claim, ab.session.machine/host/id/where/at/claim",
+    refs: ["host-rex/src/index.ts:216-224", "runner/src/session.ts:32-40", "protocol/src/ClaimsLive.ts:105-115"],
+    ops: [{ msg: ["runner", "work"], color: "--svc", tag: "claim" }, { msg: ["ctxp", "impl"], color: "--c-ctx", tag: "context", delay: .2 }, { spawn: "impl", cmd: "rex window new \"🔨 implementer <I>\"", delay: .1 }, { msg: ["work", "impl"], color: "--c-work", tag: "prompt", delay: .45 }], tasks: { I: "claimed" } },
+  { ch: 1, title: "The implementer is done; its tab closes", cmd: "agent-board done \"<result>\"",
+    note: "The task's result is the summary (≤ 1000 chars), the full text a reply. The runner sees the task no longer held and closes the tab (rex block close). The reviewer's needs are met: VB makes V ready.",
+    chan: ["work"], labels: "task result; reply “done: …” (ab.result=done)",
+    refs: ["protocol/src/TalkLive.ts:272-279", "protocol/src/internal.ts:128-152", "runner/src/Runner.ts:222-232", "host-rex/src/index.ts:243-252", "protocol/src/Board.ts:145-146"],
+    ops: [{ msg: ["impl", "work"], color: "--c-work", tag: "done" }, { kill: "impl", delay: .45 }], tasks: { I: "completed", V: "ready" } },
+  { ch: 1, title: "A reviewer tab is born", cmd: "rex window new \"🔍 reviewer <V>\" -s \"📁 p\" -- env … claude … <prompt>",
+    note: "Its prompt carries the thread, with the implementer's result.", chan: ["work"], labels: "ab.claim, ab.session.*",
+    refs: ["host-rex/src/index.ts:216-224", "protocol/src/ClaimsLive.ts:39-61"],
+    ops: [{ msg: ["runner", "work"], color: "--svc", tag: "claim" }, { spawn: "rev", cmd: "rex window new \"🔍 reviewer <V>\"", delay: .1 }, { msg: ["work", "rev"], color: "--c-work", tag: "prompt", delay: .4 }], tasks: { V: "claimed" } },
+  { ch: 1, title: "The reviewer is done", cmd: "agent-board done \"<review>\"", note: "Both children are complete, so VB moves L from waiting to ready.",
+    chan: ["work"], labels: "reply “done: …” (ab.result=done)", refs: ["protocol/src/TalkLive.ts:272-279", "protocol/src/Board.ts:145-146"],
+    ops: [{ msg: ["rev", "work"], color: "--c-work", tag: "done" }, { kill: "rev", delay: .45 }], tasks: { V: "completed", L: "ready" } },
+  { ch: 1, title: "The lead's wait wakes: a paste", cmd: "Claims.next([lead]) → paste “## Task <L>” + thread + “pass --task <L>”",
+    note: "The pasted thread lists “Assigned from this task” with each child's state and result.", chan: ["proj"], labels: "ab.claim",
+    refs: ["protocol/src/Board.ts:145-146", "runner/src/prompt.ts:152-188", "host-rex/src/index.ts:200-205"],
+    ops: [{ msg: ["runner", "proj"], color: "--svc", tag: "claim" }, { msg: ["proj", "lead"], color: "--c-proj", tag: "paste", delay: .4 }], tasks: { L: "claimed" } },
+  { ch: 1, title: "The lead is done", cmd: "agent-board done \"<result>\" --task <L>", note: "The request's need is met: VB moves R to ready.",
+    chan: ["proj"], labels: "reply “done: …” (ab.result=done)", refs: ["protocol/src/TalkLive.ts:272-279"],
+    ops: [{ msg: ["lead", "proj"], color: "--c-proj", tag: "done" }], tasks: { L: "completed", R: "ready" } },
+  { ch: 1, title: "The orchestrator's wait wakes", cmd: "Claims.next([orchestrator]) → paste “## Task <R>”", note: "The second paste into ab-orchestrator for this one request.",
+    chan: ["main"], labels: "ab.claim", refs: ["host-rex/src/index.ts:200-205"],
+    ops: [{ msg: ["runner", "main"], color: "--svc", tag: "claim" }, { msg: ["main", "orch"], color: "--c-main", tag: "paste", delay: .4 }], tasks: { R: "claimed" } },
+  { ch: 1, title: "Reported to the owner", cmd: "agent-board done \"<what changed, where, what is left>\" --task <R>",
+    note: "The request is the owner's own thread, so the result lands where the owner asked.", chan: ["main"], labels: "reply “done: …” (ab.result=done) in the owner's thread",
+    refs: ["protocol/src/TalkLive.ts:272-279"],
+    ops: [{ msg: ["orch", "main"], color: "--c-main", tag: "done" }, { msg: ["main", "owner"], color: "--c-main", tag: "result", delay: .4 }], tasks: { R: "completed" } },
+  { ch: 1, title: "The owner reads it", cmd: "agent-board thread <R>  ·  agent-board inbox  ·  agent-board map", note: "Reads are open to every role.",
+    chan: ["main"], labels: "—", refs: ["protocol/src/ReadLive.ts:29-40"],
+    ops: [{ msg: ["main", "owner"], color: "--c-main", tag: "thread" }] },
+  // ---- 3 · Asks, failures, context ----
+  { ch: 2, title: "Another task: the lead assigns, a tab is born", cmd: "agent-board assign implementer \"<brief>\" --task <L2>\n→ rex window new \"🔨 implementer <I2>\"",
+    note: "The lead holds L2. The implementer's claim loop takes I2 and opens a tab.", chan: ["work"], labels: "ab.kind=assign …; ab.claim, ab.session.*",
+    refs: ["protocol/src/TalkLive.ts:125-154", "host-rex/src/index.ts:216-224"],
+    ops: [{ msg: ["lead", "work"], color: "--c-work", tag: "assign" }, { spawn: "impl", cmd: "rex window new \"🔨 implementer <I2>\"", delay: .3 }, { msg: ["work", "impl"], color: "--c-work", tag: "prompt", delay: .55 }],
+    tasks: { L2: "claimed", I2: "claimed" } },
+  { ch: 2, title: "The implementer asks its lead", cmd: "agent-board ask \"<question + recommendation>\"",
+    note: "A new ask task for the lead in the channel above. The asker's task is blocked, so its tab closes; the answer brings a fresh session with the whole prompt, not a paste. Contributors are never standing.",
+    chan: ["work"], labels: "new task: ab.for=lead, ab.from=implementer, ab.kind=ask, ab.parent=ab.about=<I2>; reply “ask #n → lead: …” in I2",
+    refs: ["protocol/src/TalkLive.ts:156-201", "cli/src/commands/talk.ts:89-107", "host-rex/src/index.ts:68-73"],
+    ops: [{ msg: ["impl", "work"], color: "--c-work", tag: "ask" }, { kill: "impl", delay: .45 }], tasks: { I2: "blocked", A1: "ready" } },
+  { ch: 2, title: "The lead answers", cmd: "agent-board answer <A1> \"<text>\"",
+    note: "A1 is pasted into the lead. answer claims and completes the ask, replies in the asker's task and unblocks it.",
+    chan: ["work"], labels: "A1: reply “answer: …” (ab.result=answer); I2: reply “answer: …”, unblocked",
+    refs: ["protocol/src/TalkLive.ts:227-270"],
+    ops: [{ msg: ["work", "lead"], color: "--c-work", tag: "paste" }, { msg: ["lead", "work"], color: "--c-work", tag: "answer", delay: .4 }], tasks: { A1: "completed", I2: "ready" } },
+  { ch: 2, title: "A fresh session picks the task back up", cmd: "rex window new \"🔨 implementer <I2>\" … <whole prompt + thread with the answer>",
+    note: "As for any claim of a ready task.", chan: ["work"], labels: "ab.claim, ab.session.*", refs: ["host-rex/src/index.ts:216-224", "runner/src/Runner.ts:425-455"],
+    ops: [{ msg: ["runner", "work"], color: "--svc", tag: "claim" }, { spawn: "impl", cmd: "fresh session, whole prompt", delay: .3 }], tasks: { I2: "claimed" } },
+  { ch: 2, title: "The lead asks upward, for the owner", cmd: "agent-board ask \"<question>\" --owner-call --task <L2>",
+    note: "--owner-call when only the owner can decide. The ask goes to p/<project> for the orchestrator; L2 is blocked.",
+    chan: ["proj"], labels: "new task: ab.for=orchestrator, ab.kind=ask, ab.about=<L2>, ab.owner-call=true",
+    refs: ["protocol/src/TalkLive.ts:156-201", "cli/config.defaults.toml:157", "cli/config.defaults.toml:128-129"],
+    ops: [{ msg: ["lead", "proj"], color: "--c-proj", tag: "ask --owner-call" }], tasks: { L2: "blocked", A2: "ready" } },
+  { ch: 2, title: "The orchestrator puts it to the owner", cmd: "agent-board ask \"<question>\" --task <A2>",
+    note: "Posted as a ❓ reply in the owner's thread the task serves (sourceOf) and added to ab.asking, so it shows in the owner's inbox and the map. A question it holds from below waits on its own through needs.",
+    chan: ["main"], labels: "reply “❓ …” (ab.kind=ask, ab.about=<A2>, ab.owner-call); root: ab.asking += <A2>",
+    refs: ["protocol/src/TalkLive.ts:164-177", "protocol/src/TalkLive.ts:188-195", "protocol/src/internal.ts:158-168"],
+    ops: [{ msg: ["proj", "orch"], color: "--c-proj", tag: "paste" }, { msg: ["orch", "main"], color: "--c-main", tag: "❓", delay: .35 }, { msg: ["main", "map"], color: "--c-main", tag: "inbox · map", delay: .65 }], tasks: { A2: "blocked" } },
+  { ch: 2, title: "The owner answers; the intake wakes the asker", cmd: "agent-board answer <A2> \"<text>\" --response <rid>\n(answered in the orchestrator's chat instead: agent-board relay <A2> \"<owner's words>\")",
+    note: "The intake reads the owner's reply, posts “answer: …” in the asker's thread and unblocks it; ab.asking shrinks. relay posts the same reply as the owner's, with ab.via=orchestrator.",
+    chan: ["main"], labels: "reply: ab.from=owner, ab.answers=<A2>, ab.response=<rid> [ab.via=orchestrator]; answers.jsonl line; 👀 + ab.relayed",
+    refs: ["cli/src/commands/talk.ts:121-134", "protocol/src/TalkLive.ts:216-226", "protocol/src/TalkLive.ts:203-211", "protocol/src/IntakeLive.ts:81-102", "protocol/src/IntakeLive.ts:116-129"],
+    ops: [{ msg: ["owner", "main"], color: "--c-main", tag: "answer" }, { msg: ["main", "intake"], color: "--c-main", tag: "event", delay: .35 }, { msg: ["intake", "proj"], color: "--c-proj", tag: "unblock", delay: .65 }], tasks: { A2: "ready" } },
+  { ch: 2, title: "The orchestrator passes the owner's answer down", cmd: "agent-board answer <A2> \"<text>\" --response <owner reply rid>",
+    note: "An owner-call ask is refused without --response naming an owner reply (ab.from=owner) in the main thread.",
+    chan: ["proj"], labels: "A2 completed, ab.response; L2: reply “answer: …”, unblocked",
+    refs: ["protocol/src/TalkLive.ts:227-270", "protocol/src/TalkLive.ts:236-251"],
+    ops: [{ msg: ["proj", "orch"], color: "--c-proj", tag: "paste" }, { msg: ["orch", "proj"], color: "--c-proj", tag: "answer", delay: .35 }, { msg: ["proj", "lead"], color: "--c-proj", tag: "paste", delay: .65 }], tasks: { A2: "completed", L2: "claimed" } },
+  { ch: 2, title: "The implementer fails", cmd: "agent-board fail \"<reason + what would unblock it>\"",
+    note: "The task fails and a failed-kind task goes to the parent. The runner fails a task the same way when its session exits still holding it, or cannot start (preflight, op://, host).",
+    chan: ["work"], labels: "I2 failed; reply “failed: …” (ab.result=failed); new task: ab.kind=failed, ab.for=lead, ab.about=ab.parent=<I2>",
+    refs: ["protocol/src/internal.ts:175-207", "protocol/src/TalkLive.ts:281-285", "runner/src/Runner.ts:253-256", "runner/src/Runner.ts:390-397"],
+    ops: [{ msg: ["impl", "work"], color: "--c-work", tag: "fail" }, { kill: "impl", delay: .45 }], tasks: { I2: "failed", F1: "ready" } },
+  { ch: 2, title: "The lead answers the failure: the task reopens", cmd: "agent-board answer <F1> \"<what to do now>\"",
+    note: "Answering the failed-kind task reopens the original (failed → ready).", chan: ["work"], labels: "F1 completed; I2 reopened, reply “answer: …”",
+    refs: ["protocol/src/TalkLive.ts:227-270", "protocol/src/TalkLive.ts:266"],
+    ops: [{ msg: ["lead", "work"], color: "--c-work", tag: "answer" }], tasks: { F1: "completed", I2: "ready" } },
+  { ch: 2, title: "Past the session limit: restarted, not failed", cmd: "(runner, every 15 s) ran > sessionLimit (120 min) → host.stop → Claims.restart",
+    note: "The session is stopped and the task given back, ready for the next session, with a line in its thread. After limitRestarts (3) restarts in a row, the next session past the limit fails the task. A session that parks the task (ask, wait) starts the count again.",
+    chan: ["work"], labels: "reply “restarted · session stopped after running …; (restart n of 3)”; ab.restarts=n, ab.restarts.session; ab.session.claim removed",
+    refs: ["runner/src/Runner.ts:257-271", "protocol/src/ClaimsLive.ts:85-98", "protocol/src/labels.ts:64-67", "runner/src/Runner.ts:225-230"],
+    ops: [{ msg: ["runner", "work"], color: "--svc", tag: "claim" }, { spawn: "impl", cmd: "a new session", delay: .1 }, { msg: ["runner", "impl"], color: "--svc", tag: "stop: past 120 min", delay: .4 }, { kill: "impl", delay: .7 }],
+    tasks: { I2: "ready" } },
+  { ch: 2, title: "The lead cancels it", cmd: "agent-board cancel <I2> \"<reason>\"",
+    note: "Only an assign task the caller's role made. The parent's needs lose the id.", chan: ["work"], labels: "VB cancel; L2's needs lose I2",
+    refs: ["protocol/src/TalkLive.ts:303-312"],
+    ops: [{ msg: ["lead", "work"], color: "--c-work", tag: "cancel" }], tasks: { I2: "canceled" } },
+  { ch: 2, title: "Notes and settings in context/*", cmd: "agent-board remember \"<text>\" --project p [--role r]\nagent-board setting set repo <url> --project p",
+    note: "Any role may remember; contributors may not change settings (contextRefusal). Every later session reads them: the prompt's Notes at build (notes aimed at another role are left out), and preflight's `agent-board context show`.",
+    chan: ["ctxp", "ctxorg"], labels: "root: ab.entry=note [ab.role]; “setting <key>” (ab.entry=setting, ab.key; value = newest reply)",
+    refs: ["protocol/src/EntriesLive.ts:192-197", "cli/src/commands/context.ts:133-154", "protocol/src/EntriesLive.ts:141-161", "protocol/src/EntriesLive.ts:185-190", "protocol/src/chain.ts:155-156", "protocol/src/EntriesLive.ts:235-252"],
+    ops: [{ msg: ["lead", "ctxp"], color: "--c-ctx", tag: "remember" }, { msg: ["orch", "ctxorg"], color: "--c-ctx", tag: "setting set", delay: .35 }] },
+  { ch: 2, title: "project close: the lead's session ends", cmd: "agent-board project close p\n→ (lead's runner, every 1 min) host.projects ∩ closed → rex kill",
+    note: "Cancels every open task in p/<p> and p/<p>/work and retires the project note; the runner's sweep then kills the project's Rex session, standing lead included.",
+    chan: ["ctxorg", "proj", "work"], labels: "context/org: ab.retired on the project note; open tasks canceled",
+    refs: ["protocol/src/EntriesLive.ts:279-302", "runner/src/Runner.ts:510-525", "host-rex/src/index.ts:266-284"],
+    ops: [{ msg: ["orch", "ctxorg"], color: "--c-ctx", tag: "project close" }, { msg: ["runner", "lead"], color: "--svc", tag: "rex kill", delay: .4 }, { kill: "lead", delay: .7 }], tasks: { L2: "canceled" } },
+];
+const CHAPTERS = ["Spawning", "One request, end to end", "Asks, failures, context"];
+const CHAPTER_COLOR = ["#94a3b8", "#a78bfa", "#2dd4bf"];
+const TASK_NAMES = { R: "request", L: "lead task", I: "implementer", V: "reviewer", L2: "lead task", I2: "implementer", A1: "ask → lead", A2: "ask → orchestrator", F1: "failed → lead" };
+
+/* ---------- derived state ---------- */
+const ALIVE = STEPS.map((_, i) => {
+  const alive = new Set(Object.keys(NODES).filter((k) => NODES[k].pre));
+  for (let s = 0; s <= i; s++) for (const op of STEPS[s].ops) { if (op.spawn) alive.add(op.spawn); if (op.kill) alive.delete(op.kill); }
+  return alive;
+});
+function tasksAt(i) {
+  const ch = STEPS[i].ch, out = {};
+  for (let s = 0; s <= i; s++) if (STEPS[s].ch === ch && STEPS[s].tasks) Object.assign(out, STEPS[s].tasks);
+  return out;
+}
+const clamp01 = (x) => Math.max(0, Math.min(1, x));
+const easeIO = (x) => x < .5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
+const backOut = (x) => { if (x <= 0) return 0; if (x >= 1) return 1; const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+const opT = (op, t, span) => clamp01((t - (op.delay || 0)) / span);
+/* A node's scale at step i, progress t: births and deaths animate within their step. */
+function nodeScale(k, i, t) {
+  const ops = STEPS[i].ops, born = ops.find((o) => o.spawn === k), died = ops.find((o) => o.kill === k);
+  if (died) return (born ? backOut(opT(born, t, .3)) : 1) * (1 - easeIO(opT(died, t, .3)));
+  if (born) return backOut(opT(born, t, .45));
+  return ALIVE[i].has(k) ? 1 : 0;
+}
+/* Where a message starts or ends: a node, or the point of a channel nearest the other end. */
+function anchor(name, other) {
+  if (NODES[name]) return NODES[name].pos.slice();
+  const c = CHANNELS[name], o = other && NODES[other] ? NODES[other].pos : [0, 0, 0];
+  if (c.kind === "plate") return [o[0] * .55, c.y, .2];
+  return [c.x, Math.max(c.y0 + .3, Math.min(c.y1 - .3, o[1])), -.6];
+}
+function msgPath(op) {
+  const [a, b] = op.msg, pa = anchor(a, b), pb = anchor(b, a);
+  return [pa, [(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2, (pa[2] + pb[2]) / 2 + 1.4], pb];
+}
+const bez = (p, t) => { const u = 1 - t; return [0, 1, 2].map((k) => u * u * p[0][k] + 2 * u * t * p[1][k] + t * t * p[2][k]); };
+const msgT = (op, t) => opT(op, t, .5);
+
+/* ---------- panel, controls, playback ---------- */
+const state = { i: 0, t: 1, playing: false, hold: 0, prev: 0 };
+const STEP_MS = 3600, ANIM_MS = 2300;
+const scrub = $("scrub"); scrub.max = STEPS.length - 1;
+$("ticks").innerHTML = STEPS.map((s) => `<i style="background:${CHAPTER_COLOR[s.ch]}"></i>`).join("");
+$("chapters").innerHTML = CHAPTERS.map((c, k) => `<button data-ch="${k}">${k + 1} · ${c}</button>`).join("");
+$("chapters").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { setPlaying(false); go(STEPS.findIndex((s) => s.ch === +b.dataset.ch)); } });
+$("chapters").addEventListener("pointerdown", (e) => e.stopPropagation());
+$("legend").innerHTML = [["--owner", "owner"], ["--orch", "orchestrator"], ["--lead", "lead"], ["--impl", "implementer"], ["--rev", "reviewer"], ["--res", "researcher"], ["--svc", "processes"]]
+  .map(([v, n]) => `<span><i class="sw" style="background:var(${v})"></i>${n}</span>`).join("") +
+  [["--c-main", "main"], ["--c-proj", "p/<project>"], ["--c-work", "p/<project>/work"], ["--c-ctx", "context/*"]]
+  .map(([v, n]) => `<span><i class="sw" style="border-radius:3px;background:var(${v})"></i>${esc(n)}</span>`).join("");
+
+const chanChip = (name) => { const c = CHANNELS[name]; return `<span class="chan" style="color:var(${c.color});border-color:var(${c.color})">${esc(c.label)}</span>`; };
+function renderPanel() {
+  const s = STEPS[state.i], prev = state.i > 0 && STEPS[state.i - 1].ch === s.ch ? tasksAt(state.i - 1) : {};
+  const tks = Object.entries(tasksAt(state.i)).map(([k, v]) => `<span class="tk${prev[k] !== v ? " changed" : ""}"><b>${k}</b> ${esc(TASK_NAMES[k])} <span class="st" style="background:${STATE_COLOR(v)}">${v}</span></span>`).join("");
+  $("pbody").innerHTML = `<div class="chap">${s.ch + 1} · ${CHAPTERS[s.ch]} — step ${state.i + 1}</div>
+    <div class="ptitle">${esc(s.title)}</div>
+    <dl class="kv"><dt>Command / verb</dt><dd><code class="cmd">${esc(s.cmd)}</code></dd>
+    <dt>Channel</dt><dd>${s.chan.length ? s.chan.map(chanChip).join("") : "<span class='note'>none: outside the board</span>"}</dd>
+    <dt>Labels written</dt><dd class="mono" style="font-size:12px">${esc(s.labels)}</dd>
+    <dt>Code</dt><dd>${refs(s.refs)}</dd>
+    <dt>What happens</dt><dd class="note">${esc(s.note)}</dd>
+    ${tks ? `<dt>Tasks in this chapter</dt><dd><div class="tasks">${tks}</div></dd>` : ""}</dl>`;
+  $("count").textContent = `${state.i + 1} / ${STEPS.length}`;
+  scrub.value = state.i;
+  for (const b of $("chapters").children) b.setAttribute("aria-pressed", String(+b.dataset.ch === s.ch));
+  document.querySelectorAll("#refTable tr.cur").forEach((r) => r.classList.remove("cur"));
+  const row = $("step-" + (state.i + 1)); if (row) row.classList.add("cur");
+}
+function go(i, animate = true) {
+  state.i = Math.max(0, Math.min(STEPS.length - 1, i));
+  state.t = animate && !reduce.matches ? 0 : 1;
+  state.hold = 0;
+  renderPanel();
+}
+function setPlaying(p) {
+  state.playing = p; state.hold = 0;
+  $("bPlay").textContent = p ? "⏸" : "▶"; $("bPlay").setAttribute("aria-label", p ? "Pause" : "Play");
+}
+$("bPrev").onclick = () => { setPlaying(false); go(state.i - 1); };
+$("bNext").onclick = () => { setPlaying(false); go(state.i + 1); };
+$("bReplay").onclick = () => go(state.i);
+$("bPlay").onclick = () => { if (!state.playing && state.i === STEPS.length - 1) go(0); setPlaying(!state.playing); };
+scrub.oninput = () => { setPlaying(false); go(+scrub.value, false); };
+document.addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target.closest && e.target.closest("input,textarea,select,button") && e.target !== scrub) return;
+  const r = $("stage").getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight) return;
+  if (e.key === "ArrowRight") { e.preventDefault(); setPlaying(false); go(state.i + 1); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); setPlaying(false); go(state.i - 1); }
+  else if (e.key === " ") { e.preventDefault(); $("bPlay").click(); }
+});
+
+let renderer = null;
+function tick(now) {
+  const dt = Math.min(100, now - (state.prev || now)); state.prev = now;
+  if (state.t < 1) state.t = Math.min(1, state.t + dt / ANIM_MS);
+  if (state.playing) { state.hold += dt; if (state.hold > (reduce.matches ? STEP_MS * 1.2 : STEP_MS)) { if (state.i < STEPS.length - 1) go(state.i + 1); else setPlaying(false); } }
+  if (renderer) renderer.frame(state.i, state.t, now);
+  requestAnimationFrame(tick);
+}
+
+/* ---------- HTML overlay on the stage: node and channel labels, command and message tags ---------- */
+const labelsEl = $("labels"), nodeLabels = {}, chanLabels = {};
+for (const [k, n] of Object.entries(NODES)) {
+  const d = document.createElement("div"); d.className = "nl"; d.innerHTML = `${esc(n.label)}<small>${esc(n.sub)}</small>`; labelsEl.appendChild(d); nodeLabels[k] = d;
+}
+for (const [k, c] of Object.entries(CHANNELS)) {
+  const d = document.createElement("div"); d.className = "cl"; d.style.color = `var(${c.color})`; d.innerHTML = `<span>${esc(c.label)}</span>`; labelsEl.appendChild(d); chanLabels[k] = d;
+}
+const cmdTag = document.createElement("div"); cmdTag.className = "cmdtag"; labelsEl.appendChild(cmdTag);
+const msgTags = [0, 1, 2, 3].map(() => { const d = document.createElement("div"); d.className = "msgtag"; labelsEl.appendChild(d); return d; });
+function placeOverlay(project, i, t) {
+  const s = STEPS[i];
+  for (const [k, n] of Object.entries(NODES)) {
+    const sc = nodeScale(k, i, t), [x, y, vis] = project([n.pos[0], n.pos[1] - n.r - .12, n.pos[2]]);
+    const el = nodeLabels[k]; el.style.left = x + "px"; el.style.top = y + "px"; el.style.opacity = vis ? clamp01(sc) : 0;
+  }
+  for (const [k, c] of Object.entries(CHANNELS)) {
+    const [x, y] = project(c.kind === "plate" ? [4.2, c.y, 1.4] : [c.x, c.y1 + .5, -.6]);
+    const el = chanLabels[k]; el.style.left = x + "px"; el.style.top = y + "px";
+    const on = s.chan.includes(k); el.classList.toggle("on", on);
+    el.style.background = on ? "currentColor" : ""; el.style.boxShadow = on ? "0 0 18px currentColor" : "";
+  }
+  const sp = s.ops.find((o) => o.spawn && o.cmd);
+  if (sp && ALIVE[i].has(sp.spawn) || sp && s.ops.some((o) => o.kill === sp.spawn) && t < .7) {
+    const n = NODES[sp.spawn], [x, y, vis] = project([n.pos[0], n.pos[1] + n.r + .3, n.pos[2]]);
+    cmdTag.textContent = sp.cmd; cmdTag.style.left = x + "px"; cmdTag.style.top = y + "px";
+    cmdTag.style.opacity = vis ? clamp01((t - (sp.delay || 0)) * 4) : 0;
+  } else cmdTag.style.opacity = 0;
+  const msgs = s.ops.filter((o) => o.msg);
+  msgTags.forEach((el, k) => {
+    const op = msgs[k]; if (!op) { el.style.opacity = 0; return; }
+    const mt = msgT(op, t), [x, y] = project(bez(msgPath(op), easeIO(mt)));
+    el.textContent = op.tag; el.style.background = css(op.color); el.style.left = x + "px"; el.style.top = y + "px";
+    el.style.opacity = reduce.matches ? 1 : (mt > 0 && mt < 1 ? 1 : mt >= 1 ? .55 : 0);
+  });
+}
+
+/* ---------- 3D renderer (three.js) ---------- */
+function make3D(THREE) {
+  const stage = $("stage");
+  const gl = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  gl.setPixelRatio(Math.min(devicePixelRatio, 2));
+  stage.insertBefore(gl.domElement, stage.firstChild);
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x0b1020, .022);
+  const camera = new THREE.PerspectiveCamera(42, 1, .1, 200);
+  const target = new THREE.Vector3(-.4, 3.5, 0);
+  let az = .32, el = .16, dist = 22, drag = null;
+  scene.add(new THREE.AmbientLight(0x8090c0, .9));
+  const key = new THREE.DirectionalLight(0xffffff, 1.6); key.position.set(6, 12, 10); scene.add(key);
+  const rim = new THREE.PointLight(0x6d7cff, 30, 40); rim.position.set(-8, 6, -6); scene.add(rim);
+  const glowTex = (() => { const c = document.createElement("canvas"); c.width = c.height = 128; const g = c.getContext("2d");
+    const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64); gr.addColorStop(0, "rgba(255,255,255,1)"); gr.addColorStop(.25, "rgba(255,255,255,.5)"); gr.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = gr; g.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c); })();
+  const col = (v) => new THREE.Color(css(v));
+
+  { // stars
+    const g = new THREE.BufferGeometry(), n = 600, p = new Float32Array(n * 3);
+    for (let k = 0; k < n; k++) { p[k * 3] = (Math.random() - .5) * 90; p[k * 3 + 1] = (Math.random() - .3) * 60; p[k * 3 + 2] = -20 - Math.random() * 40; }
+    g.setAttribute("position", new THREE.BufferAttribute(p, 3));
+    scene.add(new THREE.Points(g, new THREE.PointsMaterial({ color: 0x8090c0, size: .12, transparent: true, opacity: .55 })));
+  }
+  const chanObjs = {};
+  for (const [k, c] of Object.entries(CHANNELS)) {
+    const color = col(c.color), grp = new THREE.Group(), mats = [], base = [];
+    const add = (mesh, op) => { grp.add(mesh); mats.push(mesh.material); base.push(op); return mesh; };
+    if (c.kind === "plate") {
+      add(new THREE.Mesh(new THREE.CylinderGeometry(4.6, 4.6, .06, 72, 1, true), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: .1, side: THREE.DoubleSide, depthWrite: false })), .1);
+      add(new THREE.Mesh(new THREE.TorusGeometry(4.6, .035, 8, 120), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: .7 })), .7).rotation.x = Math.PI / 2;
+      add(new THREE.Mesh(new THREE.CircleGeometry(4.6, 72), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: .05, side: THREE.DoubleSide, depthWrite: false })), .05).rotation.x = -Math.PI / 2;
+      grp.position.set(0, c.y, 0);
+    } else {
+      const h = c.y1 - c.y0;
+      add(new THREE.Mesh(new THREE.CylinderGeometry(.32, .32, h, 32, 1, true), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: .15, side: THREE.DoubleSide, depthWrite: false })), .15);
+      add(new THREE.Mesh(new THREE.CylinderGeometry(.05, .05, h, 8), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: .8 })), .8);
+      grp.position.set(c.x, (c.y0 + c.y1) / 2, -.6);
+    }
+    scene.add(grp); chanObjs[k] = { mats, base };
+  }
+  const linkMat = new THREE.LineBasicMaterial({ color: 0x5b6aa0, transparent: true, opacity: .28 });
+  for (const [a, b] of [["owner", "main"], ["orch", "main"], ["orch", "proj"], ["lead", "proj"], ["lead", "work"], ["impl", "work"], ["rev", "work"], ["res", "work"], ["board", "pg"], ["runner", "board"]])
+    scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([anchor(a, b), anchor(b, a)].map((v) => new THREE.Vector3(...v))), linkMat));
+  const nodeObjs = {};
+  for (const [k, n] of Object.entries(NODES)) {
+    const color = col(n.color), grp = new THREE.Group();
+    const sphere = new THREE.Mesh(new THREE.SphereGeometry(n.r, 40, 28), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: .45, roughness: .35, metalness: .1 }));
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color, transparent: true, opacity: .55, depthWrite: false, blending: THREE.AdditiveBlending }));
+    glow.scale.setScalar(n.r * 4.2);
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(n.r * 1.35, .025, 8, 64), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: .6 }));
+    grp.add(glow, sphere, halo); grp.position.set(...n.pos); scene.add(grp);
+    const ripple = new THREE.Mesh(new THREE.RingGeometry(n.r * 1.1, n.r * 1.25, 64), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }));
+    ripple.position.set(...n.pos); scene.add(ripple);
+    nodeObjs[k] = { grp, halo, ripple, sphere, phase: Math.random() * 6 };
+  }
+  const pool = [0, 1, 2, 3].map(() => {
+    const sprite = () => new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    const head = sprite(); head.scale.setScalar(1.1);
+    const trail = Array.from({ length: 10 }, (_, j) => { const s = sprite(); s.scale.setScalar(.6 - j * .045); scene.add(s); return s; });
+    const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(41 * 3), 3));
+    const line = new THREE.Line(geo, new THREE.LineDashedMaterial({ transparent: true, opacity: .5, dashSize: .25, gapSize: .15 }));
+    scene.add(head, line); return { head, trail, line };
+  });
+
+  const v = new THREE.Vector3();
+  const project = (p) => { v.set(p[0], p[1], p[2]).project(camera); return [(v.x + 1) / 2 * stage.clientWidth, (1 - v.y) / 2 * stage.clientHeight, v.z < 1]; };
+  function resize() { const w = stage.clientWidth, h = stage.clientHeight; gl.setSize(w, h, false); camera.aspect = w / h; dist = w < 500 ? 34 : w < 760 ? 27 : 22; camera.updateProjectionMatrix(); }
+  new ResizeObserver(resize).observe(stage); resize();
+  stage.addEventListener("pointerdown", (e) => { if (e.pointerType === "touch") return; drag = { x: e.clientX, y: e.clientY, az, el }; stage.setPointerCapture(e.pointerId); });
+  stage.addEventListener("pointermove", (e) => { if (!drag) return; az = drag.az - (e.clientX - drag.x) * .006; el = Math.max(-.25, Math.min(.9, drag.el + (e.clientY - drag.y) * .004)); });
+  addEventListener("pointerup", () => { drag = null; });
+  $("badge").textContent = "three.js r160 · WebGL";
+
+  return {
+    frame(i, t, now) {
+      const still = reduce.matches;
+      const a = az + (still || drag ? 0 : Math.sin(now / 9000) * .18);
+      camera.position.set(target.x + dist * Math.sin(a) * Math.cos(el), target.y + dist * Math.sin(el), target.z + dist * Math.cos(a) * Math.cos(el));
+      camera.lookAt(target);
+      const s = STEPS[i];
+      for (const [k, o] of Object.entries(nodeObjs)) {
+        const sc = nodeScale(k, i, t); o.grp.visible = sc > .01; o.grp.scale.setScalar(Math.max(.001, sc));
+        if (!still) { o.halo.rotation.x = Math.PI / 2 + Math.sin(now / 1400 + o.phase) * .3; o.halo.rotation.y = now / 2400 + o.phase; }
+        else o.halo.rotation.x = Math.PI / 2;
+        const busy = s.ops.some((op) => op.msg && op.msg.includes(k));
+        o.sphere.material.emissiveIntensity = .45 + (busy ? .4 + (still ? 0 : .2 * Math.sin(now / 160)) : 0);
+        const born = s.ops.find((op) => op.spawn === k);
+        if (born && !still) { const rt = opT(born, t, .8); o.ripple.material.opacity = rt > 0 && rt < 1 ? (1 - rt) * .8 : 0; o.ripple.scale.setScalar(1 + rt * 3.5); o.ripple.lookAt(camera.position); }
+        else o.ripple.material.opacity = 0;
+      }
+      for (const [k, c] of Object.entries(chanObjs)) {
+        const on = s.chan.includes(k), boost = on ? 2.6 * (still ? 1.3 : 1.3 + .3 * Math.sin(now / 260)) : 1;
+        c.mats.forEach((m, j) => { m.opacity = Math.min(1, c.base[j] * boost); });
+      }
+      const msgs = s.ops.filter((op) => op.msg);
+      pool.forEach((p, k) => {
+        const op = msgs[k];
+        if (!op) { p.head.visible = p.line.visible = false; p.trail.forEach((x) => x.visible = false); return; }
+        const pts = msgPath(op), color = col(op.color), mt = msgT(op, t), arr = p.line.geometry.attributes.position.array;
+        for (let j = 0; j <= 40; j++) arr.set(bez(pts, j / 40), j * 3);
+        p.line.geometry.attributes.position.needsUpdate = true; p.line.computeLineDistances();
+        p.line.material.color = color; p.line.visible = true; p.line.material.opacity = mt >= 1 ? .3 : .55;
+        const live = !still && mt > 0 && mt < 1;
+        p.head.visible = live || (still && mt >= 1); p.head.material.color = color; p.head.position.set(...bez(pts, still ? 1 : easeIO(mt)));
+        p.trail.forEach((x, j) => { x.visible = live; x.material.color = color; x.material.opacity = .7 - j * .06; x.position.set(...bez(pts, easeIO(Math.max(0, mt - (j + 1) * .025)))); });
+      });
+      gl.render(scene, camera);
+      placeOverlay(project, i, t);
+    },
+  };
+}
+
+/* ---------- flat renderer (SVG), when WebGL is missing ---------- */
+function make2D() {
+  $("fbnote").style.display = "block"; $("badge").textContent = "flat view (no WebGL)"; $("hint").textContent = "← → step · space play/pause";
+  const stage = $("stage"), svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "s2d"); stage.insertBefore(svg, stage.firstChild);
+  let W = 800, H = 560;
+  const project = (p) => { const sx = W / 23, sy = (H - 60) / 11.5; return [W * .5 + (p[0] + p[2] * .25) * sx, 70 + (8.9 - p[1]) * sy, true]; };
+  return {
+    frame(i, t) {
+      W = stage.clientWidth; H = stage.clientHeight; svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+      const s = STEPS[i]; let out = "";
+      for (const [k, c] of Object.entries(CHANNELS)) {
+        const on = s.chan.includes(k), color = css(c.color);
+        if (c.kind === "plate") { const [x1, y] = project([-4.6, c.y, 0]), [x2] = project([4.6, c.y, 0]); out += `<rect x="${x1}" y="${y - 9}" width="${x2 - x1}" height="18" rx="9" fill="${color}" fill-opacity="${on ? .35 : .1}" stroke="${color}" stroke-opacity="${on ? 1 : .5}"/>`; }
+        else { const [x, y1] = project([c.x, c.y1, 0]), [, y0] = project([c.x, c.y0, 0]); out += `<rect x="${x - 8}" y="${y1}" width="16" height="${y0 - y1}" rx="8" fill="${color}" fill-opacity="${on ? .35 : .1}" stroke="${color}" stroke-opacity="${on ? 1 : .5}"/>`; }
+      }
+      for (const op of s.ops.filter((o) => o.msg)) {
+        const path = msgPath(op), pts = path.map(project), color = css(op.color), mt = msgT(op, t);
+        out += `<path d="M${pts[0][0]},${pts[0][1]} Q${pts[1][0]},${pts[1][1] - 30} ${pts[2][0]},${pts[2][1]}" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="5 4" opacity=".65"/>`;
+        const q = project(bez(path, mt >= 1 || reduce.matches ? 1 : easeIO(mt)));
+        if (mt > 0) out += `<circle cx="${q[0]}" cy="${q[1]}" r="${mt >= 1 ? 4.5 : 7}" fill="${color}"/>`;
+      }
+      for (const [k, n] of Object.entries(NODES)) {
+        const sc = nodeScale(k, i, t); if (sc < .02) continue;
+        const [x, y] = project(n.pos), r = n.r * 24 * sc, color = css(n.color);
+        out += `<circle cx="${x}" cy="${y}" r="${r * 1.6}" fill="${color}" opacity=".15"/><circle cx="${x}" cy="${y}" r="${r}" fill="${color}"/>`;
+      }
+      svg.innerHTML = out;
+      placeOverlay(project, i, t);
+    },
+  };
+}
+
+function hasWebGL() { try { const c = document.createElement("canvas"); return !!(window.WebGLRenderingContext && (c.getContext("webgl2") || c.getContext("webgl"))); } catch { return false; } }
+function start(r) { renderer = r; const m = location.search.match(/[?&]step=(\d+)/); go(m ? +m[1] - 1 : 0, false); }
+requestAnimationFrame(tick);
+if (hasWebGL() && !/[?&]flat\b/.test(location.search)) {
+  import(THREE_URL).then((T) => { try { start(make3D(T)); } catch (e) { console.warn(e); start(make2D()); } })
+    .catch((e) => { console.warn("three.js did not load", e); start(make2D()); });
+} else start(make2D());
+
+/* ---------- step reference ---------- */
+$("refTable").querySelector("tbody").innerHTML = STEPS.map((s, k) => `<tr id="step-${k + 1}"><td class="n"><a href="#flow" data-step="${k}">${k + 1}</a></td>
+  <td><b>${esc(s.title)}</b><br><code>${esc(s.cmd)}</code><div class="note">${esc(s.note)}</div></td>
+  <td>${s.chan.length ? s.chan.map(chanChip).join("") : "—"}</td><td class="lab">${esc(s.labels)}</td><td>${refs(s.refs)}</td></tr>`).join("");
+$("refTable").addEventListener("click", (e) => { const a = e.target.closest("a[data-step]"); if (a) { setPlaying(false); go(+a.dataset.step); } });
+
+/* ---------- channel map ---------- */
+const ROLES = [
+  { k: "owner", label: "Owner", color: "--owner" }, { k: "orch", label: "Orchestrator", color: "--orch" },
+  { k: "lead", label: "Lead", sub: "one per project", color: "--lead" }, { k: "contrib", label: "Contributors", sub: "impl. · reviewer · researcher", color: "--impl" },
+  { k: "procs", label: "Runner + intake", sub: "processes, not sessions", color: "--svc" },
+];
+const CMAP = [
+  { k: "main", purpose: "Requests (each thread is the orchestrator's task), ❓ questions to the owner, results. The intake and Jev watch it.",
+    w: { owner: "request · answer", orch: "triage · ask ❓ · relay · done · request (for the owner)", procs: "proposal line · 👀 · labels · started" },
+    r: { orch: "tasks with ab.for=orchestrator; the intake reads every thread", owner: "inbox · map (ab.asking)" },
+    refs: ["protocol/src/chain.ts:30-35", "protocol/src/internal.ts:99-100", "protocol/src/IntakeLive.ts:104-130"] },
+  { k: "proj", purpose: "assign → lead; ask and failed → orchestrator.",
+    w: { orch: "assign · answer · cancel", lead: "ask · fail · done", procs: "started" },
+    r: { orch: "the whole p/ subtree (without --projects)", lead: "ab.for=lead" },
+    refs: ["protocol/src/chain.ts:37-38", "protocol/src/internal.ts:100-102"] },
+  { k: "work", purpose: "assign → contributors; ask and failed → lead.",
+    w: { lead: "assign · answer · cancel", contrib: "ask · fail · done", procs: "started · restarted" },
+    r: { lead: "ab.for=lead", contrib: "ab.for=<its role>" },
+    refs: ["protocol/src/chain.ts:40-41", "protocol/src/internal.ts:102-104"] },
+  { k: "ctxorg", purpose: "The org's notes, settings, role texts and project notes.",
+    w: { owner: "setting set · role edit · project new/close", orch: "setting set · remember · project new/close", lead: "setting set · remember", contrib: "remember only" },
+    r: { orch: "prompt Notes + preflight", lead: "prompt Notes + preflight", contrib: "prompt Notes + preflight" },
+    refs: ["protocol/src/chain.ts:43-44", "protocol/src/EntriesLive.ts:29", "protocol/src/EntriesLive.ts:235-252", "protocol/src/chain.ts:155-156"] },
+  { k: "ctxp", purpose: "One project's notes, repo and working_directory.<machine>.",
+    w: { owner: "setting set --project", orch: "setting set · remember --project", lead: "setting set · remember", contrib: "remember only" },
+    r: { lead: "prompt Notes + preflight", contrib: "prompt Notes + preflight" },
+    refs: ["protocol/src/chain.ts:46-47"] },
+];
+let chanSel = "main";
+const roleX = (j) => 110 + j * 170, laneY = (j) => 170 + j * 60;
+function drawChan(now) {
+  const svg = $("chanSvg"), fg = css("--fg"), muted = css("--muted"), line = css("--line"); let out = "";
+  ROLES.forEach((r, j) => { const x = roleX(j), c = css(r.color);
+    out += `<rect x="${x - 76}" y="20" width="152" height="54" rx="12" fill="${c}" fill-opacity=".16" stroke="${c}"/>
+      <text x="${x}" y="${r.sub ? 43 : 52}" text-anchor="middle" font-size="13.5" font-weight="700" fill="${fg}">${esc(r.label)}</text>
+      ${r.sub ? `<text x="${x}" y="62" text-anchor="middle" font-size="10.5" fill="${muted}">${esc(r.sub)}</text>` : ""}
+      <line x1="${x}" y1="74" x2="${x}" y2="450" stroke="${line}" stroke-dasharray="3 4"/>`; });
+  CMAP.forEach((ch, j) => {
+    const y = laneY(j), c = CHANNELS[ch.k], color = css(c.color), sel = ch.k === chanSel;
+    out += `<g data-ch="${ch.k}" style="cursor:pointer"><rect x="14" y="${y - 17}" width="872" height="34" rx="17" fill="${color}" fill-opacity="${sel ? .22 : .07}" stroke="${color}" stroke-opacity="${sel ? 1 : .45}" stroke-width="${sel ? 2 : 1}"/>
+      <text x="26" y="${y - 21}" font-size="12" font-weight="700" font-family="ui-monospace,monospace" fill="${color}">${esc(c.label)}</text></g>`;
+    ROLES.forEach((r, ri) => {
+      const x = roleX(ri), wr = ch.w[r.k], rd = ch.r[r.k]; if (!wr && !rd) return;
+      const op = sel ? 1 : .4;
+      if (wr) out += `<circle cx="${x - 9}" cy="${y}" r="6" fill="${color}" opacity="${op}"/>`;
+      if (rd) out += `<circle cx="${x + 9}" cy="${y}" r="6" fill="none" stroke="${color}" stroke-width="2" opacity="${op}"/>`;
+      if (sel && !reduce.matches) {
+        if (wr) { const ph = (now / 1700 + ri * .23) % 1; out += `<circle cx="${x - 9}" cy="${80 + (y - 86) * ph}" r="3.5" fill="${color}" opacity="${1 - ph * .5}"/>`; }
+        if (rd) { const ph = (now / 1700 + ri * .23 + .5) % 1; out += `<circle cx="${x + 9}" cy="${y - 6 - (y - 86) * ph}" r="3.5" fill="none" stroke="${color}" stroke-width="1.5" opacity="${1 - ph * .5}"/>`; }
+      }
+    });
+  });
+  out += `<g font-size="11.5" fill="${muted}"><circle cx="520" cy="470" r="5" fill="${muted}"/><text x="530" y="474">writes (dots fall from the role)</text><circle cx="730" cy="470" r="5" fill="none" stroke="${muted}" stroke-width="2"/><text x="740" y="474">reads (rings rise)</text></g>`;
+  svg.innerHTML = out;
+}
+function chanInfo() {
+  const ch = CMAP.find((c) => c.k === chanSel);
+  const rows = (o) => Object.entries(o).map(([k, v]) => `<li><b>${esc(ROLES.find((r) => r.k === k).label)}</b>: ${esc(v)}</li>`).join("");
+  $("chanInfo").innerHTML = `${chanChip(chanSel)}<p style="margin:6px 0">${esc(ch.purpose)}</p><h3>Written by</h3><ul>${rows(ch.w)}</ul><h3>Read by</h3><ul>${rows(ch.r)}</ul><h3>Code</h3>${refs(ch.refs)}`;
+  for (const b of $("chanBtns").children) b.setAttribute("aria-pressed", String(b.dataset.ch === chanSel));
+}
+$("chanBtns").innerHTML = CMAP.map((c) => `<button data-ch="${c.k}">${esc(CHANNELS[c.k].label)}</button>`).join("");
+const pickChan = (k) => { chanSel = k; chanInfo(); drawChan(performance.now()); };
+$("chanBtns").onclick = (e) => { const b = e.target.closest("button"); if (b) pickChan(b.dataset.ch); };
+$("chanSvg").onclick = (e) => { const g = e.target.closest("g[data-ch]"); if (g) pickChan(g.dataset.ch); };
+chanInfo();
+
+/* ---------- task state diagram ---------- */
+const SP = { waiting: [110, 210], ready: [330, 210], claimed: [570, 210], blocked: [450, 360], completed: [830, 90], failed: [830, 220], canceled: [830, 360] };
+const MOVES = [
+  { n: "①", from: null, to: "ready", start: [330, 60], what: "→ ready", how: "assign, ask and a failed-kind task create a task; the intake makes an owner thread a task", refs: ["protocol/src/TalkLive.ts:138-143", "protocol/src/IntakeLive.ts:68", "protocol/src/internal.ts:195-206"] },
+  { n: "②", from: null, to: "waiting", start: [110, 60], what: "→ waiting", how: "assign --after <id> creates the task with needs", refs: ["protocol/src/TalkLive.ts:142", "cli/src/commands/talk.ts:54-58"] },
+  { n: "③", from: "waiting", to: "ready", what: "waiting → ready", how: "VB, when every need completes (no agent-board code)", refs: ["protocol/src/Board.ts:145-146"] },
+  { n: "④", from: "ready", to: "claimed", what: "ready → claimed", how: "the runner's claim loop; answer on a ready ask claims then completes it; reclaim after a lapse", refs: ["protocol/src/ClaimsLive.ts:48-55", "protocol/src/TalkLive.ts:252-254", "protocol/src/ClaimsLive.ts:151-156"], bend: .9 },
+  { n: "⑤", from: "claimed", to: "ready", what: "claimed → ready", how: "release when no slot is free or the start failed; a lease that lapses; Claims.restart when a session runs past the limit (up to 3 in a row)", refs: ["runner/src/Runner.ts:432-435", "runner/src/Runner.ts:439-451", "runner/src/Runner.ts:273-280", "runner/src/Runner.ts:257-271", "protocol/src/ClaimsLive.ts:85-98"], bend: .9 },
+  { n: "⑥", from: "claimed", to: "blocked", what: "claimed → blocked", how: "ask (any parent) and the first half of wait; block removes ab.claim", refs: ["protocol/src/TalkLive.ts:168", "protocol/src/TalkLive.ts:191-197", "protocol/src/TalkLive.ts:298", "protocol/src/Board.ts:650-659"], bend: .4 },
+  { n: "⑦", from: "blocked", to: "ready", what: "blocked → ready", how: "answer, on the asker's task; the intake, on the owner's reply", refs: ["protocol/src/TalkLive.ts:267", "protocol/src/IntakeLive.ts:91"], bend: .4 },
+  { n: "⑧", from: "blocked", to: "waiting", what: "blocked → waiting", how: "wait: setNeeds then unblock while children are open; also a held question that asks upward", refs: ["protocol/src/TalkLive.ts:299-300", "protocol/src/TalkLive.ts:192-195"], bend: -.6 },
+  { n: "⑨", from: "claimed", to: "completed", what: "claimed → completed", how: "done; answer on a question", refs: ["protocol/src/TalkLive.ts:276", "protocol/src/TalkLive.ts:252-257"], bend: .3 },
+  { n: "⑩", from: "claimed", to: "failed", what: "claimed → failed", how: "fail (agent); the runner, when the session exits holding the task, after 3 limit restarts in a row, or when it cannot start (preflight, op://, host)", refs: ["protocol/src/internal.ts:179", "runner/src/Runner.ts:253-256", "runner/src/Runner.ts:263-266", "runner/src/Runner.ts:390-397"], bend: .5 },
+  { n: "⑪", from: "failed", to: "ready", what: "failed → ready", how: "the parent answers the failed-kind task; the owner replies in a failed request's thread", refs: ["protocol/src/TalkLive.ts:266", "protocol/src/IntakeLive.ts:95-98"], bend: -1.9 },
+  { n: "⑫", from: "open", to: "canceled", start: [600, 300], what: "any open state → canceled", how: "cancel (own assign only); project close; undo when a write after createTask fails", refs: ["protocol/src/TalkLive.ts:303-312", "protocol/src/EntriesLive.ts:286-300", "protocol/src/TalkLive.ts:146-151"], bend: .2 },
+];
+const PATHS = {
+  "Assign, wait, done": ["ready", "claimed", "blocked", "waiting", "ready", "claimed", "completed"],
+  "Ask and answer": ["ready", "claimed", "blocked", "ready", "claimed", "completed"],
+  "Fail and reopen": ["ready", "claimed", "failed", "ready", "claimed", "completed"],
+  "Past the limit 3×, then fail": ["ready", "claimed", "ready", "claimed", "ready", "claimed", "ready", "claimed", "failed"],
+  "--after, then canceled": ["waiting", "canceled"],
+};
+let pathSel = "Assign, wait, done", pathStart = 0, moveSel = null, shownKey = "";
+const moveFor = (a, b) => MOVES.find((m) => m.from === a && m.to === b) || (b === "canceled" ? MOVES[11] : null);
+function edgeGeom(m) {
+  const a = m.from && SP[m.from] ? SP[m.from] : m.start, b = SP[m.to];
+  const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L, bend = (m.bend ?? 0) * 70;
+  const c = [(a[0] + b[0]) / 2 + nx * bend, (a[1] + b[1]) / 2 + ny * bend];
+  const toward = (p, q, d) => { const vx = q[0] - p[0], vy = q[1] - p[1], l = Math.hypot(vx, vy) || 1; return [p[0] + vx / l * d, p[1] + vy / l * d]; };
+  return [m.from && SP[m.from] ? toward(a, c, 36) : a, c, toward(b, c, 40)];
+}
+const qb = (p, t) => { const u = 1 - t; return [u * u * p[0][0] + 2 * u * t * p[1][0] + t * t * p[2][0], u * u * p[0][1] + 2 * u * t * p[1][1] + t * t * p[2][1]]; };
+function drawStates(now) {
+  const svg = $("stateSvg"), fg = css("--fg"), muted = css("--muted"), accent = css("--accent"), card = css("--card"), seq = PATHS[pathSel];
+  const segMs = 1500, total = (seq.length - 1) * segMs + 1400;
+  const el = reduce.matches ? total - 1 : (now - pathStart) % total;
+  const seg = Math.min(seq.length - 2, Math.floor(el / segMs)), st = reduce.matches ? 1 : clamp01((el - seg * segMs) / (segMs * .7));
+  const cur = moveFor(seq[seg], seq[seg + 1]), at = st >= 1 ? seq[seg + 1] : seq[seg];
+  let out = `<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${muted}"/></marker>
+    <marker id="ahA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${accent}"/></marker></defs>
+    <rect x="720" y="40" width="220" height="370" rx="14" fill="none" stroke="${css("--line")}" stroke-dasharray="4 4"/><text x="830" y="426" text-anchor="middle" font-size="11" fill="${muted}">closed</text>
+    <text x="20" y="30" font-size="11.5" fill="${muted}">dashed: a task is created</text>`;
+  for (const m of MOVES) {
+    const g = edgeGeom(m), hot = m === cur || m === moveSel, color = hot ? accent : muted, d = `M${g[0][0]},${g[0][1]} Q${g[1][0]},${g[1][1]} ${g[2][0]},${g[2][1]}`, mid = qb(g, .5);
+    out += `<g data-move="${m.n}" style="cursor:pointer"><path d="${d}" fill="none" stroke="transparent" stroke-width="16"/>
+      <path d="${d}" fill="none" stroke="${color}" stroke-width="${hot ? 2.6 : 1.4}" marker-end="url(#${hot ? "ahA" : "ah"})" ${m.from && SP[m.from] ? "" : 'stroke-dasharray="4 3"'}/>
+      <text x="${mid[0]}" y="${mid[1] + 5}" text-anchor="middle" font-size="15" font-weight="700" fill="${color}" paint-order="stroke" stroke="${card}" stroke-width="5">${m.n}</text></g>`;
+  }
+  for (const [s, [x, y]] of Object.entries(SP)) {
+    const c = STATE_COLOR(s), on = at === s;
+    out += `<rect x="${x - 58}" y="${y - 22}" width="116" height="44" rx="22" fill="${c}" fill-opacity="${on ? .38 : .14}" stroke="${c}" stroke-width="${on ? 2.6 : 1.2}"/>
+      <text x="${x}" y="${y + 5}" text-anchor="middle" font-size="14" font-weight="700" fill="${fg}">${s}</text>`;
+  }
+  if (cur) {
+    const p = qb(edgeGeom(cur), easeIO(st)), c = STATE_COLOR(st > .5 ? seq[seg + 1] : seq[seg]);
+    out += `<circle cx="${p[0]}" cy="${p[1]}" r="11" fill="${c}" stroke="#fff" stroke-width="2"/><text x="${p[0]}" y="${p[1] + 3.5}" text-anchor="middle" font-size="9" font-weight="700" fill="#fff">T</text>`;
+  }
+  svg.innerHTML = out;
+  return cur;
+}
+function stateInfo(m) {
+  const key = (m ? m.n : "") + (moveSel ? "s" : "") + pathSel; if (key === shownKey) return; shownKey = key;
+  const seq = PATHS[pathSel];
+  $("stateInfo").innerHTML = m ? `<div class="chap">${moveSel ? "selected move" : "now playing: " + esc(pathSel)}</div><div class="ptitle">${m.n} ${esc(m.what)}</div><p style="margin:4px 0 8px">${esc(m.how)}</p>${refs(m.refs)}
+    <p class="note" style="margin-top:10px">Path: ${seq.map((s) => `<span style="color:${STATE_COLOR(s)};font-weight:700">${s}</span>`).join(" → ")}</p>` : `<p class="note">Pick a path or a move.</p>`;
+}
+$("pathBtns").innerHTML = Object.keys(PATHS).map((p) => `<button data-p="${esc(p)}">${esc(p)}</button>`).join("");
+const pickPath = (p) => { pathSel = p; pathStart = performance.now(); moveSel = null; for (const b of $("pathBtns").children) b.setAttribute("aria-pressed", String(b.dataset.p === p)); };
+$("pathBtns").onclick = (e) => { const b = e.target.closest("button"); if (b) pickPath(b.dataset.p); };
+$("stateSvg").onclick = (e) => { const g = e.target.closest("g[data-move]"); moveSel = g ? MOVES.find((m) => m.n === g.dataset.move) : null; };
+pickPath(pathSel);
+$("moveTable").querySelector("tbody").innerHTML = MOVES.map((m) => `<tr><td class="n">${m.n}</td><td>${esc(m.what)}</td><td>${esc(m.how)}</td><td>${refs(m.refs)}</td></tr>`).join("");
+
+/* The figures redraw every frame while motion is allowed, and only on change when it is reduced. */
+let lastStill = "";
+function figLoop(now) {
+  const key = chanSel + pathSel + (moveSel ? moveSel.n : "") + document.documentElement.dataset.theme + matchMedia("(prefers-color-scheme: dark)").matches;
+  if (!reduce.matches || key !== lastStill) { lastStill = key; drawChan(now); const m = drawStates(now); stateInfo(moveSel || m); }
+  requestAnimationFrame(figLoop);
+}
+requestAnimationFrame(figLoop);
+
+/* ---------- findings ---------- */
+const FINDINGS = [
+  ["The new limit restart can't stop a standing session, so for a lead or the orchestrator it is a re-paste.", "Runner.supervise stops the session and calls Claims.restart, but RexHost.stop returns at once for a standing session. The task goes back to ready and the next claim pastes it into the same, still-running session, possibly mid-task. A test expects exactly this; the role texts don't mention it.", ["runner/src/Runner.ts:257-271", "host-rex/src/index.ts:243-245", "test/runner-loop.test.ts:492"]],
+  ["Standing sessions get tasks pasted while busy.", "Each claim for the orchestrator or a lead pastes “## Task <id>” into the live block, even mid-task; nothing queues or checks first. One request pastes into ab-orchestrator at least twice (the first claim, then after the lead is done).", ["host-rex/src/index.ts:177-189", "host-rex/src/index.ts:200-205"]],
+  ["The standing prompt shows an AGENT_BOARD_TASK the process does not have.", "The runner renders {{env}} from the session env, which includes AGENT_BOARD_TASK, but the Rex host strips it from a standing session, and the standing text says “(no AGENT_BOARD_TASK)”.", ["runner/src/Runner.ts:358", "runner/src/Runner.ts:375", "host-rex/src/index.ts:208-210", "cli/config.defaults.toml:80-82"]],
+  ["Dead path: Board.claimNext.", "Declared and implemented in protocol's Board, but only tests call it. The runner claims with readyFor (listTasks per channel) + claim(id).", ["protocol/src/Board.ts:134", "protocol/src/Board.ts:607", "test/contracts.test.ts:148-150", "protocol/src/ClaimsLive.ts:44-48"]],
+  ["up starts the orchestrator without the harness's promptArgs.", "The runner passes printArgs/promptArgs into the session spec; up's orchestratorSpec does not, so a harness with promptArgs (devin: [\"--\"]) is launched differently by up than by the runner.", ["cli/src/commands/up.ts:75-91", "runner/src/Runner.ts:383-384", "runner/src/agents.ts:57"]],
+  ["request's help promises a reply that never comes.", "It says the orchestrator “reacts 👀 and replies with its task”; the intake only reacts and (with Jev) posts the proposal line. The “started” line comes later, from the runner.", ["cli/src/commands/talk.ts:47", "protocol/src/IntakeLive.ts:55-71"]],
+  ["A request the orchestrator files looks like the owner's.", "Talk.request always labels the root ab.from=owner, even when the orchestrator calls it; relay adds ab.via=orchestrator, request does not.", ["protocol/src/TalkLive.ts:73-77", "protocol/src/chain.ts:109"]],
+  ["setting, project and role are not protocol verbs, and blocked/ready have none.", "chain.ts's verb list has no setting, project or role; who may change context is a separate rule (contextRefusal: contributors may only remember). No verb sets blocked or ready directly: ask and wait block, unblock and VB's needs make ready.", ["protocol/src/chain.ts:24", "protocol/src/chain.ts:155-156"]],
+  ["Herdr paths remain after Herdr's retirement.", "up --host herdr, host-herdr and README's Herdr layout are still live; labels.ts's host comment says “headless, herdr” and leaves out rex.", ["cli/src/commands/up.ts:166-207", "protocol/src/labels.ts:54", "README.md:142-156"]],
+];
+$("findList").innerHTML = FINDINGS.map(([t, d, r]) => `<li><b>${esc(t)}</b> ${esc(d)}<div>${refs(r)}</div></li>`).join("");
+</script>
+</body>
+</html>
