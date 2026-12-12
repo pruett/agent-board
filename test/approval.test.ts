@@ -27,6 +27,7 @@ import {
   Read,
   type PlanRoutes,
   planSummary,
+  prdGate,
   planText,
   type Role,
   rowPhases,
@@ -1185,5 +1186,210 @@ describe("the owner's plain replies approve (PRD A1, D1): the take-in watch appr
     expect(await buildTasks(other.request)).toEqual([])
     expect(await stateOf(other.planTask)).not.toBe("blocked")
     await finish(other.planTask)
+  })
+})
+
+describe("the Gate line (PRD A4, D2): prdGate and the plan summary", () => {
+  const withGate = (line: string) => PRD.replace("## Tasks *", `${line}\n\n## Tasks *`)
+
+  test("none, reserved actions, missing and unknown", () => {
+    expect(prdGate(withGate("Gate: none"))).toEqual({ kind: "none" })
+    expect(prdGate(withGate("Gate: `none` (docs only)"))).toEqual({ kind: "none" })
+    expect(prdGate(withGate("## Gate\n\nnone"))).toEqual({ kind: "none" })
+    expect(prdGate(withGate("Gate: deploy, secrets"))).toEqual({ kind: "gated", actions: ["deploy", "secrets"] })
+    expect(prdGate(withGate("Gate: prod-write and delete-remote"))).toEqual({ kind: "gated", actions: ["prod-write", "delete-remote"] })
+    expect(prdGate(PRD)).toEqual({ kind: "missing" })
+    expect(prdGate(withGate("Gate: risky"))).toMatchObject({ kind: "unknown", words: ["risky"] })
+    expect(prdGate(withGate("Gate: none, deploy"))).toMatchObject({ kind: "unknown", words: ["none"] })
+  })
+
+  test("a missing or unknown Gate is a gate problem, not an approve problem; none and reserved actions are none", () => {
+    const missing = planSummary("export", 1, PRD, plan)
+    expect(missing.problems).toEqual([])
+    expect(missing.gate).toEqual({ kind: "missing" })
+    expect(missing.gateProblems).toEqual(["the PRD has no Gate line: `Gate: none`, or `Gate:` and the reserved actions it takes (deploy, secrets, spending, delete-remote, prod-write)"])
+    expect(planText(missing)).toContain("Gate: missing\n- the PRD has no Gate line")
+    expect(planText(missing)).toContain("Approve: agent-board approve export")
+    const unknown = planSummary("export", 1, withGate("Gate: risky, deploy"), plan)
+    expect(unknown.gateProblems).toEqual(["the PRD's Gate says \"risky, deploy\": not none, and risky is not a reserved action (deploy, secrets, spending, delete-remote, prod-write)"])
+    expect(planSummary("export", 1, withGate("Gate: none"), plan).gateProblems).toEqual([])
+    expect(planText(planSummary("export", 1, withGate("Gate: none"), plan))).toContain("Gate: none (agents start it with plan start; no approval needed)")
+    expect(planText(planSummary("export", 1, withGate("Gate: spending"), plan))).toContain("Gate: spending (needs the owner's approval)")
+    expect(planSummary("export", 1, withGate("Gate: spending"), plan).gateProblems).toEqual([])
+    expect(planSummary("export", 0, "", plan).gateProblems).toEqual([])
+  })
+})
+
+describe("plan start: a Gate: none plan builds without approval (PRD A4, A10, D2, D3)", () => {
+  const P = "light"
+  const Q = "whole"
+  const row = (id: string, what: string, after = "-") => `| ${id} | ${what} | backend/${id.toLowerCase()}.ts | ${after} | |`
+  const prd = (gate: string | undefined, rows: ReadonlyArray<string> = [row("T1", "Fix the key"), row("T2", "Test the key", "T1")]) =>
+    `## Source *\n\nOwner request.\n\n## Goal *\n\nOne small fix.\n\n## Kind *\n\nbug, short\n\n${gate === undefined ? "" : `${gate}\n\n`}## Acceptance\n\n- A1. It works. Check: bun test\n\n## Tasks *\n\n| id | what | files | after | agent |\n|----|------|-------|-------|-------|\n${rows.join("\n")}\n\n## Log\n`
+  const open = prd("Gate: none")
+  const askOwner = "ask the owner: agent-board ask --approval"
+  let tb: TestBoard
+  beforeAll(async () => {
+    tb = await startBoard([P, Q])
+    for (const p of [P, Q]) await Effect.runPromise(Entries.use((e) => e.makeProject(p)).pipe(Effect.provide(ApprovalLive.pipe(Layer.provideMerge(tb.as("owner"))))))
+  })
+  afterAll(() => tb.close())
+
+  const layer = (role: Role, opts: { task?: TaskId; project?: string } = {}) => ApprovalLive.pipe(Layer.provideMerge(tb.as(role, opts)))
+  const as = <A, E>(role: Role, effect: Effect.Effect<A, E, any>, opts: { task?: TaskId; project?: string } = {}) =>
+    Effect.runPromise(effect.pipe(Effect.provide(layer(role, opts))) as Effect.Effect<A, E>)
+  const exit = <A, E>(role: Role, effect: Effect.Effect<A, E, any>, opts: { task?: TaskId; project?: string } = {}) =>
+    Effect.runPromise(Effect.exit(effect.pipe(Effect.provide(layer(role, opts)))) as Effect.Effect<Exit.Exit<A, E>>)
+  const work = (request: TaskId) =>
+    as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all", labels: { "ab.request": request } })))
+  /** A request with its own PRD saved. */
+  const planned = async (text: string) => {
+    const request = await tb.request(`plan start: ${text.slice(0, 30)}`)
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P, request: request.id }, text, 0, "draft")))
+    return request.id
+  }
+
+  test("A4: Gate none: the build tasks as approve makes them, labelled ab.started-by; one line in the request's thread naming them and cancel; not approved", async () => {
+    const request = await planned(open)
+    const started = await as("orchestrator", Approval.use((a) => a.start(P, plan, request)))
+    expect(started).toMatchObject({ project: P, request, version: 1 })
+    expect(started.tasks.map((t) => t.row)).toEqual(["T1", "T2"])
+    const [t1, t2] = started.tasks.map((t) => t.id)
+    const tasks = await work(request)
+    expect(tasks.map((t) => t.id).sort()).toEqual([t1!, t2!].sort())
+    const first = tasks.find((t) => t.id === t1)!
+    expect(first.labels).toMatchObject({ "ab.phase": "build", "ab.row": "T1", "ab.request": request, "ab.project": P, "ab.prd": "1", "ab.from": "orchestrator", "ab.started-by": "orchestrator", "ab.next": "verify:claude review:codex" })
+    // As approve: T2 runs after T1.
+    expect(tasks.find((t) => t.id === t2)!.needs).toEqual([t1!])
+
+    const thread = await as("owner", Board.use((b) => b.thread(request)))
+    const notices = thread.replies.filter((r) => r.text.startsWith("started "))
+    expect(notices.map((n) => n.id)).toEqual([started.notice])
+    expect(notices[0]!.text).toBe(
+      `started request #${request} in ${P} without approval (Gate: none, PRD v1): build T1 #${t1} (claude), T2 #${t2} (claude). To stop it: agent-board cancel ${t1}; agent-board cancel ${t2}`,
+    )
+    expect(notices[0]!.text.split("\n")).toHaveLength(1)
+    // "approved" stays the owner's word (D3).
+    expect(thread.root.labels[`ab.approved.${P}`]).toBeUndefined()
+
+    // Run again: the same tasks, no second notice.
+    const again = await as("orchestrator", Approval.use((a) => a.start(P, plan, request)))
+    expect(again.tasks.map((t) => t.id)).toEqual([t1!, t2!])
+    expect(again.notice).toBe(started.notice)
+    expect(await work(request)).toHaveLength(2)
+    expect((await as("owner", Board.use((b) => b.thread(request)))).replies.filter((r) => r.text.startsWith("started "))).toHaveLength(1)
+  })
+
+  test("A4: a Gate naming a reserved action, or a missing or unknown Gate, is refused with ask the owner; nothing is made", async () => {
+    const gated = await planned(prd("Gate: deploy, secrets"))
+    const refused = JSON.stringify(await exit("orchestrator", Approval.use((a) => a.start(P, plan, gated))))
+    expect(refused).toContain(`the PRD of request #${gated} in ${P} (v1) says Gate: deploy, secrets, a reserved action; ${askOwner}`)
+    for (const action of ["spending", "delete-remote", "prod-write"]) {
+      const r = await planned(prd(`Gate: ${action}`))
+      expect(JSON.stringify(await exit("orchestrator", Approval.use((a) => a.start(P, plan, r))))).toContain(`says Gate: ${action}, a reserved action; ${askOwner}`)
+      expect(await work(r)).toEqual([])
+    }
+    const missing = await planned(prd(undefined))
+    const refusedMissing = JSON.stringify(await exit("orchestrator", Approval.use((a) => a.start(P, plan, missing))))
+    expect(refusedMissing).toContain("can't start: the PRD has no Gate line")
+    expect(refusedMissing).toContain(askOwner)
+    const unknown = await planned(prd("Gate: maybe"))
+    expect(JSON.stringify(await exit("orchestrator", Approval.use((a) => a.start(P, plan, unknown))))).toContain(`can't start: the PRD's Gate says \\"maybe\\"`)
+    for (const r of [gated, missing, unknown]) {
+      expect(await work(r)).toEqual([])
+      expect((await as("owner", Board.use((b) => b.thread(r)))).replies.filter((m) => m.text.startsWith("started "))).toEqual([])
+    }
+  })
+
+  test("A10: plan approve works as today: a gated PRD, and one with no Gate line, are approved by the owner", async () => {
+    const gated = await planned(prd("Gate: deploy"))
+    const approved = await as("owner", Approval.use((a) => a.approve(P, plan, [], gated)))
+    expect(approved.tasks.map((t) => t.row)).toEqual(["T1", "T2"])
+    const missing = await planned(prd(undefined))
+    expect((await as("owner", Approval.use((a) => a.approve(P, plan, [], missing)))).tasks).toHaveLength(2)
+    for (const t of await work(missing)) {
+      expect(t.labels["ab.from"]).toBe("owner")
+      expect(t.labels["ab.started-by"]).toBeUndefined()
+    }
+    expect((await as("owner", Board.use((b) => b.thread(missing)))).root.labels[`ab.approved.${P}`]).toBe("1")
+  })
+
+  test("only the orchestrator (the plan) and the owner start", async () => {
+    const request = await planned(open)
+    for (const role of ["lead", "implementer", "reviewer"] as const) {
+      expect(JSON.stringify(await exit(role, Approval.use((a) => a.start(P, plan, request))))).toContain("only the orchestrator (the plan) or the owner starts a plan")
+    }
+    expect(await work(request)).toEqual([])
+    const started = await as("owner", Approval.use((a) => a.start(P, plan, request)))
+    expect(started.tasks).toHaveLength(2)
+    expect((await work(request)).every((t) => t.labels["ab.started-by"] === "owner")).toBe(true)
+  })
+
+  test("a request approved already, or started at another PRD version, is refused", async () => {
+    const approved = await planned(open)
+    await as("owner", Approval.use((a) => a.approve(P, plan, [], approved)))
+    expect(JSON.stringify(await exit("orchestrator", Approval.use((a) => a.start(P, plan, approved))))).toContain("is approved already (PRD v1)")
+    const moved = await planned(open)
+    const first = await as("orchestrator", Approval.use((a) => a.start(P, plan, moved)))
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P, request: moved }, open.replace("Fix the key", "Fix the other key"), 1, "redo")))
+    expect(JSON.stringify(await exit("orchestrator", Approval.use((a) => a.start(P, plan, moved))))).toContain(`was started already at PRD v1 (#${first.tasks[0]!.id})`)
+    expect(await work(moved)).toHaveLength(2)
+  })
+
+  test("without --request: the project's PRD, the notice in the thread the plan task serves; without a task, refused", async () => {
+    const request = await tb.request("Whole project")
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: Q }, open, 0, "draft")))
+    expect(JSON.stringify(await exit("orchestrator", Approval.use((a) => a.start(Q, plan))))).toContain(`${Q}'s own PRD is started from its plan task`)
+    const started = await as("orchestrator", Approval.use((a) => a.start(Q, plan)), { task: request.id })
+    expect(started.request).toBeUndefined()
+    expect(started.tasks.map((t) => t.row)).toEqual(["T1", "T2"])
+    const tasks = await as("owner", Board.use((b) => b.listTasks(`p/${Q}/work`, { state: "all" })))
+    expect(tasks.every((t) => t.labels["ab.request"] === undefined && t.labels["ab.started-by"] === "orchestrator")).toBe(true)
+    const notice = (await as("owner", Board.use((b) => b.thread(request.id)))).replies.find((r) => r.id === started.notice)!
+    expect(notice.text).toStartWith(`started ${Q} without approval (Gate: none, PRD v1): build T1 #`)
+  })
+
+  test("a started build still goes through verify and review: its done makes the verify task", async () => {
+    const request = await planned(prd("Gate: none", [row("T1", "Fix the key")]))
+    const { tasks: [build] } = await as("orchestrator", Approval.use((a) => a.start(P, plan, request)))
+    const got = await as("implementer", Claims.use((c) => c.next(["implementer"], { projects: [P] })), { project: P })
+    // Earlier tests' builds wait too; claim until this one comes up.
+    let id = Option.getOrThrow(got).task.id
+    while (id !== build!.id) {
+      await as("implementer", Talk.use((t) => t.done("PR #1 opened")), { project: P, task: id })
+      id = Option.getOrThrow(await as("implementer", Claims.use((c) => c.next(["implementer"], { projects: [P] })), { project: P })).task.id
+    }
+    await as("implementer", Talk.use((t) => t.done("PR #9 opened; bun test passes")), { project: P, task: id })
+    const verify = (await work(request)).filter((t) => t.labels["ab.phase"] === "verify")
+    expect(verify).toHaveLength(1)
+    expect(verify[0]!.labels).toMatchObject({ "ab.for": "reviewer", "ab.row": "T1", "ab.request": request, "ab.parent": build!.id, "ab.next": "review:codex" })
+  })
+})
+
+describe("plan start: the CLI", () => {
+  const w = new World("plan-start", { roles: "orchestrator,lead,implementer", projects: ["tiny"] })
+  beforeAll(async () => { await w.setup() })
+  afterAll(() => w.close())
+  const PRD_OPEN = "## Goal *\n\nRename one key.\n\nGate: none\n\n## Tasks *\n\n| id | what | files | after | agent |\n|-|-|-|-|-|\n| T1 | Rename it | backend/a.ts | - | |\n"
+
+  test("a lead is refused; the orchestrator starts a Gate: none request and is told the task and how to stop it; a gated one is refused", async () => {
+    const request = await w.request("Rename one key")
+    const file = join(w.dir, "open.md")
+    writeFileSync(file, PRD_OPEN)
+    await w.ok(["prd", "update", "--project", "tiny", "--request", request, "--reason", "draft", "--file", file, "--version", "0"])
+    const lead = await w.ab(["plan", "start", "tiny", "--request", request], sessionOf(w, "lead", "tiny"))
+    expect(lead.code).toBe(1)
+    expect(lead.stderr).toContain("only the orchestrator (the plan) or the owner starts a plan")
+    const started = await w.ab(["plan", "start", "tiny", "--request", request], sessionOf(w, "orchestrator"))
+    expect(started.code).toBe(0)
+    expect(started.stdout).toContain(`started request #${request} in tiny at PRD v1, without approval (Gate: none)`)
+    expect(started.stdout).toMatch(/build T1 #(\d+) → claude; stop it with agent-board cancel \1/)
+
+    const other = await w.request("Ship it")
+    writeFileSync(file, PRD_OPEN.replace("Gate: none", "Gate: deploy"))
+    await w.ok(["prd", "update", "--project", "tiny", "--request", other, "--reason", "draft", "--file", file, "--version", "0"])
+    const gated = await w.ab(["plan", "start", "tiny", "--request", other], sessionOf(w, "orchestrator"))
+    expect(gated.code).toBe(1)
+    expect(gated.stderr).toContain("ask the owner: agent-board ask --approval")
   })
 })

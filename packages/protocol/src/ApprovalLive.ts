@@ -8,7 +8,7 @@ import { startProjectReview } from "./Closing.ts"
 import { prdTicket } from "./Doc.ts"
 import { Entries, projectOfNote, type Scope } from "./Entries.ts"
 import { NotAllowed } from "./errors.ts"
-import { askingIds, label, taskLabels } from "./internal.ts"
+import { askingIds, label, sourceOf, taskLabels } from "./internal.ts"
 import { OwnerApproval } from "./TakeIn.ts"
 import {
   agentFor,
@@ -19,6 +19,7 @@ import {
   projectPhases,
   type PlanRoutes,
   planSummary,
+  gateText,
   routeFor,
   rowLine,
   setRowAgent,
@@ -114,13 +115,16 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
      * keeps the first, and the other is refused. A call that sees a claim still held (not retired by
      * a failed approve, not stale from a crashed one) is refused too.
      */
-    const claimApproval = (project: string, request: TaskId | undefined) =>
+    const claimApproval = (project: string, request: TaskId | undefined, verb: "approve" | "plan start" = "approve") =>
       Effect.gen(function*() {
         const nonce = crypto.randomUUID()
         const channel = projectContextChannel(project)
         const key = request === undefined ? project : `${project}:${request}`
         const which = { [label.approval]: request === undefined ? `${project} claim` : `${project} ${request} claim` }
-        const busy = () => refuse("approve", `another approve of ${nameOf(project, request)} is running now; if it failed, run approve again`)
+        const busy = () =>
+          verb === "approve"
+            ? refuse("approve", `another approve of ${nameOf(project, request)} is running now; if it failed, run approve again`)
+            : refuse(verb, `another approve or start of ${nameOf(project, request)} is running now; if it failed, run ${verb} again`)
         const before = yield* board.threads(channel, which)
         const held = before.find((t) =>
           t.root.labels[label.retired] === undefined && Date.now() - t.root.at.epochMilliseconds <= CLAIM_STALE_MS
@@ -165,6 +169,63 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
         if (!same && task.state !== "claimed") yield* board.setNeeds(task.id, needs)
         if (task.labels[label.for] === undefined) yield* board.addLabels(task.id, { [label.for]: forRole! })
         return task.id
+      })
+
+    /**
+     * One build task per Tasks row of the PRD at `version`, after the rows its `after` names, each
+     * carrying the phases after build: what `approve` and `start` both start. Tasks an earlier, failed
+     * call made from another version of this PRD (never started) are withdrawn first; another
+     * request's tasks (or the project PRD's, for a request) are left alone.
+     */
+    const startRows = (
+      project: string,
+      plan: PlanRoutes,
+      request: TaskId | undefined,
+      version: number,
+      text: string,
+      from: "owner" | "orchestrator",
+      why: string,
+      extra: Labels = {},
+    ) =>
+      Effect.gen(function*() {
+        const summed = planSummary(project, version, text, plan, request)
+        const stale = yield* board.listTasks(workChannel(project), { state: "open", labels: { [label.phase]: summed.phases[0]! } })
+        for (const t of stale) {
+          if (t.labels[label.request] !== request) continue
+          if (t.labels[label.prdVersion] !== String(version) && t.labels[label.parent] === undefined) {
+            yield* board.cancel(t.id, `${why} moved to PRD v${version}`)
+          }
+        }
+        const { order } = buildOrder(parseTasks(text, plan.routes).rows)
+        // The PRD's ticket, when its Source names one (LIN-42, #123), names each build task's branch.
+        const ticket = prdTicket(text)
+        const ticketLabel: Labels = ticket !== undefined && /^([A-Z][A-Z0-9]*-\d+|#\d+)$/.test(ticket) ? { [label.ticket]: ticket } : {}
+        // The phases that close the project once every row's review is done, carried on every phase task.
+        const closing = projectPhases(plan.order).map((p) => ({ phase: p, agent: routeFor(plan.routes, p) }))
+        const made = new Map<string, TaskId>()
+        const tasks: Array<{ row: string; id: TaskId; agent: string | undefined }> = []
+        for (const row of order) {
+          const [first, ...rest] = summed.phases
+          const agent = agentFor(row, first!, plan.routes)
+          const labels: Labels = {
+            ...taskLabels({ for: phaseRole(first!), from, kind: "assign", project: Option.some(project), parent: Option.none() }),
+            [label.phase]: first!,
+            [label.row]: row.id,
+            [label.prdVersion]: String(version),
+            ...(request === undefined ? {} : { [label.request]: request }),
+            ...ticketLabel,
+            ...extra,
+            ...(row.base === undefined ? {} : { [label.base]: row.base }),
+            ...(closing.length === 0 ? {} : { [label.close]: nextValue(closing) }),
+            ...(agent === undefined ? {} : { [label.agent]: agent }),
+            ...(rest.length === 0 ? {} : { [label.next]: nextValue(rest.map((p) => ({ phase: p, agent: agentFor(row, p, plan.routes) }))) }),
+          }
+          const needs = row.after.flatMap((a) => (made.has(a) ? [made.get(a)!] : []))
+          const id = yield* buildTask(project, request, version, rowLine(row, agent), labels, needs, row.id)
+          made.set(row.id, id)
+          tasks.push({ row: row.id, id, agent })
+        }
+        return tasks
       })
 
     const approve = Effect.fn("Approval.approve")(function*(
@@ -229,45 +290,7 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
           prd = yield* entries.doc(scope)
         }
         const version = prd.version
-        const summed = planSummary(project, version, prd.text, plan, request)
-
-        // Tasks an earlier, failed approve of this PRD made from another version: never started, so
-        // withdrawn. Another request's tasks (or the project PRD's, for a request) are left alone.
-        const stale = yield* board.listTasks(workChannel(project), { state: "open", labels: { [label.phase]: summed.phases[0]! } })
-        for (const t of stale) {
-          if (t.labels[label.request] !== request) continue
-          if (t.labels[label.prdVersion] !== String(version) && t.labels[label.parent] === undefined) {
-            yield* board.cancel(t.id, `approve of ${what} moved to PRD v${version}`)
-          }
-        }
-        const { order } = buildOrder(parseTasks(prd.text, plan.routes).rows)
-        // The PRD's ticket, when its Source names one (LIN-42, #123), names each build task's branch.
-        const ticket = prdTicket(prd.text)
-        const ticketLabel: Labels = ticket !== undefined && /^([A-Z][A-Z0-9]*-\d+|#\d+)$/.test(ticket) ? { [label.ticket]: ticket } : {}
-        // The phases that close the project once every row's review is done, carried on every phase task.
-        const closing = projectPhases(plan.order).map((p) => ({ phase: p, agent: routeFor(plan.routes, p) }))
-        const made = new Map<string, TaskId>()
-        const tasks: Array<{ row: string; id: TaskId; agent: string | undefined }> = []
-        for (const row of order) {
-          const [first, ...rest] = summed.phases
-          const agent = agentFor(row, first!, plan.routes)
-          const labels: Labels = {
-            ...taskLabels({ for: phaseRole(first!), from: "owner", kind: "assign", project: Option.some(project), parent: Option.none() }),
-            [label.phase]: first!,
-            [label.row]: row.id,
-            [label.prdVersion]: String(version),
-            ...(request === undefined ? {} : { [label.request]: request }),
-            ...ticketLabel,
-            ...(row.base === undefined ? {} : { [label.base]: row.base }),
-            ...(closing.length === 0 ? {} : { [label.close]: nextValue(closing) }),
-            ...(agent === undefined ? {} : { [label.agent]: agent }),
-            ...(rest.length === 0 ? {} : { [label.next]: nextValue(rest.map((p) => ({ phase: p, agent: agentFor(row, p, plan.routes) }))) }),
-          }
-          const needs = row.after.flatMap((a) => (made.has(a) ? [made.get(a)!] : []))
-          const id = yield* buildTask(project, request, version, rowLine(row, agent), labels, needs, row.id)
-          made.set(row.id, id)
-          tasks.push({ row: row.id, id, agent })
-        }
+        const tasks = yield* startRows(project, plan, request, version, prd.text, "owner", `approve of ${what}`)
         // Approved only once every row has its task: a failure before this can be run again. A request's
         // root has one label per project, so approving two projects of one request at once keeps both.
         yield* board.addLabels(approvedOn, { [approvedLabel]: String(version) })
@@ -298,6 +321,86 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
       return { project, ...(request === undefined ? {} : { request }), version, tasks, answered }
     })
 
+    const start = Effect.fn("Approval.start")(function*(project: string, plan: PlanRoutes, request?: TaskId) {
+      const verb = "plan start"
+      if (role !== "owner" && role !== "orchestrator") {
+        return yield* refuse(verb, `only the orchestrator (the plan) or the owner starts a plan; ${role === "lead" ? "a lead" : `an ${role}`} asks for approval (agent-board ask --approval)`)
+      }
+      const noteId = yield* projectNoteOf(verb, project)
+      if (request !== undefined) {
+        const found = yield* board.task(request).pipe(Effect.option)
+        if (Option.isNone(found)) return yield* refuse(verb, `there is no request #${request}`)
+      }
+      const what = nameOf(project, request)
+      // The owner's thread in main that hears it: the request's; for the project's PRD, the thread the calling plan task serves.
+      const thread = request !== undefined
+        ? request
+        : yield* Option.match(caller.task, {
+          onNone: () => Effect.succeed(Option.none<TaskId>()),
+          onSome: (task) => sourceOf(board, task).pipe(Effect.map(Option.map((m) => TaskId.make(m)))),
+        }).pipe(
+          Effect.flatMap(Option.match({
+            onNone: () => refuse(verb, `${project}'s own PRD is started from its plan task, whose thread in main hears it (AGENT_BOARD_TASK); or name --request <id>`),
+            onSome: Effect.succeed,
+          })),
+        )
+      const askOwner = "ask the owner: agent-board ask --approval"
+      const approvedOn = request ?? noteId
+      const approvedLabel = request === undefined ? label.approved : approvedKey(project)
+      const approved = (yield* board.thread(approvedOn)).root.labels[approvedLabel]
+      if (approved !== undefined) return yield* refuse(verb, `${what} is approved already (PRD v${approved}); its build tasks exist`)
+
+      const claim = yield* claimApproval(project, request, verb)
+      const work = Effect.gen(function*() {
+        const prd = yield* entries.doc(scopeOf(project, request))
+        if (prd.version === 0) {
+          return yield* refuse(verb, `${what} has no PRD yet: the plan saves one with prd update${request === undefined ? "" : ` --request ${request}`}, then starts it`)
+        }
+        // D2: the board reads only the PRD's Gate line; the plan decides what is gated.
+        const checked = planSummary(project, prd.version, prd.text, plan, request)
+        if (checked.gate.kind !== "none") {
+          const why = checked.gate.kind === "gated"
+            ? `says Gate: ${gateText(checked.gate)}, a reserved action`
+            : checked.gateProblems.join("; ")
+          return yield* refuse(verb, `the PRD of ${what} (v${prd.version}) ${checked.gate.kind === "gated" ? why : `can't start: ${why}`}; ${askOwner}`)
+        }
+        if (checked.problems.length > 0) {
+          return yield* refuse(verb, `the PRD of ${what} (v${prd.version}) is not ready: ${checked.problems.join("; ")}`)
+        }
+        // Started once per PRD: a build of another PRD version (started or approved before) is refused, not replaced.
+        const earlier = yield* board.listTasks(workChannel(project), { state: "all", ...(request === undefined ? {} : { labels: { [label.request]: request } }) })
+        const other = earlier.find((t) =>
+          t.labels[label.request] === request && t.labels[label.row] !== undefined && t.labels[label.prdVersion] !== String(prd.version)
+        )
+        if (other !== undefined) {
+          return yield* refuse(verb, `${what} was started already at PRD v${other.labels[label.prdVersion]} (#${other.id}); a change goes to the owner (${askOwner})`)
+        }
+        const tasks = yield* startRows(project, plan, request, prd.version, prd.text, "orchestrator", `start of ${what}`, { [label.startedBy]: role })
+        return { version: prd.version, tasks }
+      })
+      const { version, tasks } = yield* work.pipe(Effect.ensuring(Effect.ignore(board.addLabels(claim, { [label.retired]: "yes" }))))
+
+      // A4: the owner's one-line notice, in the request's thread in main; posted once per PRD version.
+      const head = `started ${what} without approval (Gate: none, PRD v${version})`
+      const list = tasks.map((t) => `${t.row} #${t.id} (${t.agent ?? "open"})`).join(", ")
+      const stop = tasks.map((t) => `agent-board cancel ${t.id}`).join("; ")
+      const notice = yield* board.reply(
+        thread,
+        `${head}: build ${list}. To stop it: ${stop}`,
+        { [label.from]: role },
+        `ab:start:${project}:${request ?? "project"}:v${version}`,
+      ).pipe(
+        Effect.catchIf((e) => e.code === "duplicate_id", () =>
+          board.thread(thread).pipe(
+            Effect.flatMap((t) => {
+              const posted = t.replies.find((r) => r.text.startsWith(head))
+              return posted === undefined ? refuse(verb, `the notice for ${what} could not be found`) : Effect.succeed(posted)
+            }),
+          )),
+      )
+      return { project, ...(request === undefined ? {} : { request }), version, tasks, notice: notice.id }
+    })
+
     const reviewProject = Effect.fn("Approval.reviewProject")(function*(project: string) {
       if (role !== "owner" && role !== "orchestrator") {
         return yield* refuse("project review", "only the owner and the orchestrator hand a project to its review")
@@ -314,7 +417,7 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
       })
     })
 
-    return Approval.of({ summary, approve, pending, reviewProject })
+    return Approval.of({ summary, approve, start, pending, reviewProject })
   }),
 )
 

@@ -90,7 +90,7 @@ other token stays out of `main`.
 2. `agent-board token new --role owner --machine phone --op op://…`.
 
 An owner token calls `request`, `plan_list`, `prd_show` (naming the project), `plan_show`,
-`plan_approve`, `rules_show`, `rules_update` and `get_skill`; any other verb is `403 NotAllowed`.
+`plan_approve`, `plan_start`, `rules_show`, `rules_update` and `get_skill`; any other verb is `403 NotAllowed`.
 `plan_list`, `plan_approve`, `plan_show` and `rules_update` are the owner's alone: a lead's or contributor's is refused. `plan_show` and `plan_approve` plan with the
 gateway machine's `[routes]` and `[pipeline]` in config.toml (`gateway serve` reads them at start).
 
@@ -284,8 +284,9 @@ the table, the endpoints and the tools differ).
 | `rules_update` | `{text, version, reason}` | `{doc, from, version, notified}` | **owner token only**; stale as for `prd_update`; running tasks in every project are told |
 | `request` | `{text}` | `TaskRef` (`{id, channel: "main"}`) | **owner token only**: a new thread in `main` from the owner, as `agent-board request` |
 | `plan_list` | `{}` | `[{project, ask, thread}]` | **owner token only**: the projects whose PRD waits for the owner's approval, oldest first; poll it to learn a plan is ready |
-| `plan_show` | `{project}` | `{project, version, goal, decisions, phases, swarm, problems, text}` | **owner token only**: the plan summary the board makes from the PRD, as `plan show` |
+| `plan_show` | `{project}` | `{project, version, goal, decisions, phases, swarm, problems, gate, gateProblems, text}` | **owner token only**: the plan summary the board makes from the PRD, as `plan show`; `gateProblems` (a missing or unknown `Gate:` line) keep `plan_start` from starting it, not `plan_approve` |
 | `plan_approve` | `{project, agents?}` (`agents`: `["T2=grok-cloud"]`) | `{project, version, tasks, answered}` | **owner token only**: as `agent-board plan approve`; one build task per Tasks row, the approval ask answered. A PRD with problems, or one approved already, is `403` |
+| `plan_start` | `{project, request?}` | `{project, request?, version, tasks, notice}` | an orchestrator or owner token: as `agent-board plan start`; when the PRD's `Gate:` line is `none`, its build tasks as `plan_approve` makes them (labelled `ab.started-by`) without approval, and a notice in the request's thread in main naming them and `agent-board cancel <task>`. A Gate naming deploy, secrets, spending, delete-remote or prod-write, a missing or unknown Gate, a lead's or contributor's call, or an approved PRD is `403` ("ask the owner: agent-board ask --approval") |
 | `get_skill` | `{name, task?}` | `{name, description, text}` | any token: the skill's SKILL.md, from the phases' skills, then the token's project's repo (`<defaultRoot>/<project>` on the gateway's machine, when there); unknown is `403 NotFound` naming the ones there. `task`, when given, must be in the token's reach; the log line names it and the skill |
 
 Not exposed: `relay`, `triage`, `questions`, settings and role edits, and any read of `main`. The
@@ -395,6 +396,7 @@ and flags never change them. Each command calls `POST /v1/<verb>` with the verb 
 | `rules show`, `rules update` | `rules_show`, `rules_update` | `rules update` needs an owner token |
 | `skill show <name>` | `get_skill` | `--task` (else `AGENT_BOARD_TASK`) is logged with the skill |
 | `plan list`, `plan show <project>`, `plan approve <project> [--agent T2=…]` (or `approve`) | `plan_list`, `plan_show`, `plan_approve` | need an owner token; the gateway's routes and pipeline plan them |
+| `plan start <project> [--request <id>]` | `plan_start` | an orchestrator or owner token; the gateway's routes and pipeline plan it |
 
 The gateway's `remember` still makes a note aimed at one role.
 
