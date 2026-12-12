@@ -3,7 +3,7 @@ import { Clock, Duration, Effect, Layer, Option, Schedule } from "effect"
 import { Board, type Labels, type Message, type MessageId, TaskId } from "./Board.ts"
 import { mainChannel } from "./chain.ts"
 import type { BoardError } from "./errors.ts"
-import { TakeIn } from "./TakeIn.ts"
+import { isApprovalWord, OwnerApproval, TakeIn } from "./TakeIn.ts"
 import { Classifier, type Proposal, proposalLine, proposalValue } from "./Intent.ts"
 import { askingIds, askingValue, label, MESSAGE_MAX, taskLabels } from "./internal.ts"
 
@@ -39,6 +39,7 @@ export const TakeInLive: Layer.Layer<TakeIn, never, Board> = Layer.effect(
   Effect.gen(function*() {
     const board = yield* Board
     const classifier = yield* Effect.serviceOption(Classifier)
+    const ownerApproval = yield* Effect.serviceOption(OwnerApproval)
 
     /** A classifier's proposal for a new request; none without a classifier, or when it is slow. */
     const propose = (text: string) =>
@@ -74,17 +75,58 @@ export const TakeInLive: Layer.Layer<TakeIn, never, Board> = Layer.effect(
       })
 
     /**
+     * An approval word in the owner's reply to an approval ask (PRD A1): approve that plan for the
+     * owner, as `plan approve` would, and say so in the thread. Approve answers the ask itself, with
+     * a reply of the owner's naming it, which wakes the plan task on the watch's next pass. True when
+     * approved; false when the reply is no approval (it stays an answer) or approve refused, said in
+     * the thread (the reply then goes on as an answer, so the plan sees it).
+     */
+    const approveByReply = (root: Message, messages: ReadonlyArray<Message>, asking: string, reply: Message) =>
+      Effect.gen(function*() {
+        if (Option.isNone(ownerApproval) || reply.labels[label.from] === "default" || !isApprovalWord(reply.text)) return false
+        // The task's latest ask is the one waiting (ApprovalLive's `waiting`); an approval ask names its project.
+        const ask = messages.findLast((m) => m.labels[label.kind] === "ask" && m.labels[label.about] === asking)
+        const project = ask?.labels[label.approval]
+        if (ask === undefined || project === undefined) return false
+        const request = ask.labels[label.request]
+        const what = request === undefined ? project : `request #${request} in ${project}`
+        const said = `the owner's reply ${reply.id} ("${fit(reply.text.trim(), 40)}")`
+        return yield* ownerApproval.value.approve(project, request === undefined ? undefined : TaskId.make(request)).pipe(
+          Effect.flatMap((done) =>
+            board.reply(root.id, fit(`✅ approved ${what} at PRD v${done.version} on ${said}, as plan approve would`), {
+              [label.from]: "orchestrator",
+            }).pipe(Effect.as(true))
+          ),
+          Effect.catchTags({
+            NotAllowed: (e) => refused(root, `could not approve ${what} on ${said}: ${e.reason}; it goes to the plan as an answer`),
+            NoCurrentTask: (e) => refused(root, `could not approve ${what} on ${said}: ${e.reason}; it goes to the plan as an answer`),
+            StaleVersion: () => refused(root, `could not approve ${what} on ${said}: the PRD changed meanwhile; it goes to the plan as an answer`),
+          }),
+        )
+      })
+
+    /** A line in the thread that approve was refused; the reply then goes on as an answer. */
+    const refused = (root: Message, text: string) =>
+      board.reply(root.id, fit(`⚠️ ${text}`), { [label.from]: "orchestrator" }).pipe(Effect.as(false))
+
+    /**
      * A reply of the owner's is already in the thread, where the orchestrator reads it. It only has
      * to wake what waits on the owner: one task that asked (`ab.asking`), the one the reply names
      * (`ab.answers`) or else the oldest, which gets the reply as its answer, ending with the reply's
      * message id, when it is not the thread's own task (a question passed up from a lead); or a failed request, which opens again.
      * A reply naming a question already answered wakes nothing. Each reply is marked so it is acted
-     * on once. Returns the questions still waiting.
+     * on once. An approval word on an approval ask approves instead (`approveByReply`) and wakes
+     * nothing itself. Returns the questions still waiting.
      */
-    const wake = (root: Message, pending: ReadonlyArray<string>, reply: Message) =>
+    const wake = (root: Message, pending: ReadonlyArray<string>, reply: Message, messages: ReadonlyArray<Message> = []) =>
       Effect.gen(function*() {
         const named = reply.labels[label.answers]
         const asking = named !== undefined ? (pending.includes(named) ? named : undefined) : pending[0]
+        if (asking !== undefined && (yield* approveByReply(root, messages, asking, reply))) {
+          yield* board.react(reply.id, SEEN)
+          yield* board.addLabels(reply.id, { [label.relayed]: asking })
+          return pending
+        }
         const rest = asking === undefined ? pending : pending.filter((p) => p !== asking)
         if (asking !== undefined) {
           const asker = yield* board.task(TaskId.make(asking))
@@ -128,7 +170,7 @@ export const TakeInLive: Layer.Layer<TakeIn, never, Board> = Layer.effect(
       for (const reply of found.replies) {
         const by = reply.labels[label.from]
         if ((by !== undefined && by !== "owner" && by !== "default") || reply.labels[label.relayed] !== undefined) continue
-        pending = yield* wake(root, pending, reply)
+        pending = yield* wake(root, pending, reply, [root, ...found.replies])
       }
       // A question with a default still waiting at its due time takes the default, as a reply that
       // says nobody typed it (`ab.from` default); it wakes the asker as the owner's reply would.

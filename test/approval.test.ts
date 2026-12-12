@@ -35,6 +35,10 @@ import {
   Talk,
   TalkLive,
   type TaskId,
+  MessageId,
+  OwnerApprovalLive,
+  TakeIn,
+  TakeInLive,
 } from "@agent-board/protocol"
 import { startBoard, type TestBoard } from "./support/protocol-board.ts"
 import { sessionOf, World } from "./support/cli-world.ts"
@@ -1056,5 +1060,130 @@ describe("a request's report, a later ordinary ask, the project review's guard a
     const done = await as("owner", Approval.use((x) => x.approve(FITS, plan, [], request.id)))
     expect(done.tasks).toHaveLength(1)
     expect((await as("owner", Board.use((b) => b.thread(request.id)))).root.labels[`ab.approved.${FITS}`]).toBe("1")
+  })
+})
+
+describe("the owner's plain replies approve (PRD A1, D1): the take-in watch approves for the owner", () => {
+  const P = "replies"
+  const prd = (goal: string) => `## Goal *\n\n${goal}\n\n## Decisions *\n\n- none\n\n## Tasks *\n\n| id | what | files | after | agent |\n|----|------|-------|-------|-------|\n| T1 | ${goal} | backend/a.ts | - | |\n\n## Log\n`
+  let tb: TestBoard
+  beforeAll(async () => {
+    tb = await startBoard([P])
+    await as("owner", Entries.use((e) => e.makeProject(P)))
+  })
+  afterAll(() => tb.close())
+
+  const layer = (role: Role, opts: { task?: TaskId; project?: string } = {}) => ApprovalLive.pipe(Layer.provideMerge(tb.as(role, opts)))
+  const as = <A, E>(role: Role, effect: Effect.Effect<A, E, any>, opts: { task?: TaskId; project?: string } = {}) =>
+    Effect.runPromise(effect.pipe(Effect.provide(layer(role, opts))) as Effect.Effect<A, E>)
+  /** The take-in watch on one thread, as the orchestrator's runner runs it: with this machine's routes, so it may approve. */
+  const takeIn = (thread: TaskId, routes: boolean = true) =>
+    Effect.runPromise(
+      TakeIn.use((i) => i.thread(MessageId.make(thread))).pipe(
+        Effect.provide(
+          TakeInLive.pipe(
+            Layer.provide(routes ? OwnerApprovalLive(Effect.succeed(plan)) : Layer.empty),
+            Layer.provide(tb.as("orchestrator")),
+          ),
+        ),
+      ),
+    )
+  /** The owner replies in the request's thread, as the web app or Rex writes: no `ab.from`. */
+  const ownerReplies = (thread: TaskId, text: string) =>
+    Effect.runPromise(Board.use((b) => b.reply(MessageId.make(thread), text)).pipe(Effect.provide(tb.web)))
+  const buildTasks = (request: TaskId) =>
+    as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all" }))).then((ts) => ts.filter((t) => t.labels["ab.request"] === request))
+  const stateOf = (id: TaskId) => as("owner", Board.use((b) => b.task(id))).then((t) => t.state)
+  const thread = (id: TaskId) => as("owner", Board.use((b) => b.thread(MessageId.make(id))))
+
+  /** The woken plan task, claimed and closed, so the next test's claim gets its own request. */
+  const finish = async (planTask: TaskId) => {
+    const got = Option.getOrThrow(await as("orchestrator", Claims.use((c) => c.next(["orchestrator"]))))
+    expect(got.task.id).toBe(planTask)
+    await as("orchestrator", Talk.use((t) => t.done("ok")), { task: planTask })
+  }
+
+  /** A request in P, triaged, its PRD saved under its own key, asking the owner for approval. */
+  const planned = async (goal: string) => {
+    const request = await tb.request(goal)
+    const orch = Option.getOrThrow(await as("orchestrator", Claims.use((c) => c.next(["orchestrator"]))))
+    const planTask = orch.task.id
+    expect(planTask).toBe(request.id)
+    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: goal, projects: [P] })), { task: planTask })
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P, request: request.id }, prd(goal), 0, "draft")))
+    await as("orchestrator", Talk.use((t) => t.ask(`Approve ${goal}?`, { approval: true })), { task: planTask })
+    expect(await stateOf(planTask)).toBe("blocked")
+    return { request: request.id, planTask }
+  }
+
+  test("the approval ask says a plain reply approves", async () => {
+    const { request } = await planned("Export ask text")
+    const asked = (await thread(request)).replies.find((r) => r.labels["ab.approval"] === P)!
+    expect(asked.text).toContain("reply `approve` here, or approve with `agent-board plan approve")
+  })
+
+  test("the owner's inbox reply \"Approve.\" approves the request's plan: build tasks, a line saying so, the plan task woken", async () => {
+    const { request, planTask } = await planned("Export by reply")
+    await ownerReplies(request, "Approve.")
+    await takeIn(request)
+
+    const tasks = await buildTasks(request)
+    expect(tasks.map((t) => [t.labels["ab.row"], t.labels["ab.phase"]])).toEqual([["T1", "build"]])
+    const after = await thread(request)
+    expect(after.root.labels[`ab.approved.${P}`]).toBe("1")
+    const said = after.replies.find((r) => r.text.startsWith("✅"))!
+    expect(said.text).toContain(`approved request #${request} in ${P} at PRD v1 on the owner's reply`)
+    expect(said.labels["ab.from"]).toBe("orchestrator")
+    // Approve answered the ask, as plan approve does; the watch's next pass lets the plan task go.
+    expect(after.replies.some((r) => r.labels["ab.answers"] === planTask && r.text.startsWith("approved "))).toBe(true)
+    await takeIn(request)
+    expect(await stateOf(planTask)).not.toBe("blocked")
+    expect((await as("owner", Approval.use((a) => a.pending()))).filter((p) => p.thread === request)).toEqual([])
+    // The word itself was never passed to the plan as an answer.
+    const answers = (await as("owner", Board.use((b) => b.thread(MessageId.make(planTask))))).replies.filter((r) => r.text.startsWith("answer: Approve"))
+    expect(answers).toEqual([])
+    await finish(planTask)
+  })
+
+  test("\"yes but use B\" approves nothing: it is the plan's answer, as today", async () => {
+    const { request, planTask } = await planned("Export with a but")
+    await ownerReplies(request, "yes but use B")
+    await takeIn(request)
+    expect(await buildTasks(request)).toEqual([])
+    expect((await thread(request)).root.labels[`ab.approved.${P}`]).toBeUndefined()
+    expect(await stateOf(planTask)).not.toBe("blocked")
+    // The plan task is the thread's own: the reply is already in its thread, and nothing says approved.
+    expect((await thread(request)).replies.some((r) => r.text.startsWith("✅"))).toBe(false)
+    await finish(planTask)
+  })
+
+  test("a relayed \"approve\" (agent-board relay) approves as the owner's own reply would", async () => {
+    const { request, planTask } = await planned("Export by relay")
+    await as("orchestrator", Talk.use((t) => t.relay(planTask, "approve")))
+    await takeIn(request)
+    expect((await buildTasks(request)).map((t) => t.labels["ab.row"])).toEqual(["T1"])
+    await takeIn(request)
+    expect(await stateOf(planTask)).not.toBe("blocked")
+    await finish(planTask)
+  })
+
+  test("a refused approve says why in the thread and the reply goes on as an answer; without routes nothing approves", async () => {
+    const { request, planTask } = await planned("Export refused")
+    // A PRD that isn't ready: a row after one that doesn't exist.
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P, request }, prd("Export refused").replace("| - |", "| T9 |"), 1, "broken")))
+    await ownerReplies(request, "lgtm")
+    await takeIn(request)
+    expect(await buildTasks(request)).toEqual([])
+    const after = await thread(request)
+    expect(after.replies.find((r) => r.text.startsWith("⚠️"))!.text).toContain(`could not approve request #${request} in ${P}`)
+    expect(await stateOf(planTask)).not.toBe("blocked")
+    await finish(planTask)
+
+    const other = await planned("Export no routes")
+    await ownerReplies(other.request, "ok")
+    await takeIn(other.request, false)
+    expect(await buildTasks(other.request)).toEqual([])
+    expect(await stateOf(other.planTask)).not.toBe("blocked")
+    await finish(other.planTask)
   })
 })
