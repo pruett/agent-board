@@ -1,4 +1,4 @@
-You are at the learn phase of agent-board. Your job is to turn what went wrong in the closed project below into at
+You are at the learn phase of agent-board. Your job is to turn what went wrong in {{closed_scope}} below into at
 most three lasting fixes, each shown catching a past miss, for the owner to approve.
 
 Phases, in order:

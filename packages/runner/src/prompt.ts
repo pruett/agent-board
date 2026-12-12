@@ -330,7 +330,7 @@ export const uniqueSkills = (skills: ReadonlyArray<Skill>): ReadonlyArray<Skill>
  * findings verify or review sent back; nothing for a build that was not sent back), `{{proof}}`
  * (verify's result, for review), `{{prs}}` (one line per row's PR, `prsText`) and `{{misses}}`
  * (`missesText`), both from `report`. What a project-level phase works on (`scopeValues`):
- * `{{review_scope}}`, `{{close_ticket}}`, `{{made_by}}` and `{{request_flag}}` (` --request <r>` for a
+ * `{{review_scope}}`, `{{close_ticket}}`, `{{made_by}}`, `{{closed_scope}}` and `{{request_flag}}` (` --request <r>` for a
  * request's closing review and learn; nothing, and the old text, for the project's).
  *
  * Which prompt: a phase task with no Tasks row (no `ab.row`; the project's review) gets the folder's
@@ -417,6 +417,7 @@ const scopeValues = (thread: Thread | undefined): Record<string, string> => {
       review_scope: "the whole project",
       close_ticket: "Move the ticket to done with a summary comment.",
       made_by: "this project",
+      closed_scope: "the closed project",
       request_flag: "",
     }
   }
@@ -425,6 +426,7 @@ const scopeValues = (thread: Thread | undefined): Record<string, string> => {
     review_scope: `request #${request}${project === undefined ? "" : ` in ${project}`} only: close the request, not the project`,
     close_ticket: `Leave the project's ticket open (this closes request #${request}, not the project); post a summary comment on it.`,
     made_by: `request #${request}'s tasks`,
+    closed_scope: `the closed request #${request}`,
     request_flag: ` --request ${request}`,
   }
 }

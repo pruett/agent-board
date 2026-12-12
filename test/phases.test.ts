@@ -342,6 +342,8 @@ describe("phases", () => {
       const learn = render("learn", closingTask("61", "learn", "review of request #40 in web\n\nreview #60 done", "40"), ofA)
       expect(learn).toContain("<misses>\n- #31 T1 build failed: ONLY_A_MISS\n</misses>")
       expect(learn).toContain("`agent-board prd append --request 40`")
+      expect(learn).toContain("what went wrong in the closed request #40 below")
+      expect(learn).not.toContain("the closed project")
       const unscoped = render("learn", closingTask("61", "learn", "review of request #40 in web", "40"), whole)
       expect(unscoped).not.toContain("ONLY_B_MISS")
       expect(unscoped).toContain("The board has no report of request #40's misses.")
@@ -351,6 +353,7 @@ describe("phases", () => {
         text.replace("for {{review_scope}}.", "for the whole project.")
           .replace("{{close_ticket}}", "Move the ticket to done with a summary comment.")
           .replace("branches {{made_by}} made", "branches this project made")
+          .replace("{{closed_scope}} below", "the closed project below")
           .replace(/\{\{request_flag\}\}/g, "")
       const old: PhaseSet = {
         ...set,
@@ -362,6 +365,7 @@ describe("phases", () => {
       }
       expect(old.phases.review!.files.project).toContain("Move the ticket to done with a summary comment. Remove the worktrees")
       expect(old.phases.learn!.prompt).toContain("`agent-board prd append`, and log")
+      expect(old.phases.learn!.prompt).toContain("what went wrong in the closed project below")
       for (const [phase, brief] of [["review", "review of web: every task's review is done."], ["learn", "review of web\n\nreview #15 done"]] as const) {
         const thread = closingTask("70", phase, brief)
         const input = { phase, file, thread, report: whole, prd: { text: "## Goal *\n\nA.\n", version: 1 } }
