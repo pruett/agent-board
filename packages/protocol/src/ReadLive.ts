@@ -132,11 +132,15 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
         Effect.orElseSucceed(() => undefined),
       )
 
-    const report = Effect.fn("Read.report")(function*(project: string) {
-      const [work, above] = yield* Effect.all([
+    const report = Effect.fn("Read.report")(function*(project: string, request?: string) {
+      const [all, aboveAll] = yield* Effect.all([
         board.listTasks(workChannel(project), { state: "all" }),
         board.listTasks(projectChannel(project), { state: "all" }),
       ])
+      // Scoped to a request: its tasks (`ab.request`), and the questions and failures raised about them.
+      const work = request === undefined ? all : all.filter((t) => t.labels[label.request] === request)
+      const ids = new Set(work.map((t) => String(t.id)))
+      const above = request === undefined ? aboveAll : aboveAll.filter((t) => ids.has(t.labels[label.about] ?? ""))
       const phased = work.filter((t) => t.labels[label.phase] !== undefined && t.state !== "canceled")
         .sort((a, b) => Number(a.id) - Number(b.id))
       // One row per (request, Tasks row): two requests' T1 rows in one project are two rows.
@@ -188,7 +192,7 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
         ...above.filter((t) => t.labels[label.about] !== undefined && t.labels[label.intent] === "change" && t.state !== "canceled")
           .map((t) => `#${t.id} ${t.labels[label.row] ?? ""} ${t.labels[label.kind] === "failed" ? "failure raised" : "asked"} (about #${t.labels[label.about]}): ${t.text.trim().split("\n").join(" ")}`.replace(/\s{2,}/g, " ")),
       ]
-      return new ProjectReport({ project, rows, closing, misses })
+      return new ProjectReport({ project, ...(request === undefined ? {} : { request }), rows, closing, misses })
     })
 
     /**

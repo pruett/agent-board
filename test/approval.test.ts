@@ -628,6 +628,11 @@ describe("the gate: the CLI", () => {
     const asJson = JSON.parse(await w.ok(["plan", "show", "csv", "--json"]))
     expect(asJson.swarm[1]).toMatchObject({ task: "T2", agents: { build: "devin-cloud", verify: "claude", review: "codex" } })
 
+    // report --request: one request's tasks only (none here: no request was approved in csv).
+    const scoped = await w.ok(["report", "--project", "csv", "--request", "999"])
+    expect(scoped).toContain("Report: request #999 in csv")
+    expect(scoped).toContain("No approved tasks.")
+
     const agent = await w.ab(["approve", "csv"], sessionOf(w, "lead", "csv"))
     expect(agent.code).toBe(1)
     expect(agent.stderr).toContain("only the owner approves")
@@ -948,5 +953,108 @@ describe("a closing review per request: each request's rows close on their own; 
     expect(prsText(report, r)).not.toContain("pull/22")
     // `project review` run again finds the project's own review, not the request's.
     expect(await as("orchestrator", Approval.use((x) => x.reviewProject(P)))).toBe(project[0]!.id)
+  })
+})
+
+describe("a request's report, a later ordinary ask, the project review's guard and a long project name (T1 fix round 3)", () => {
+  const prd = (goal: string) => `## Goal *\n\n${goal}\n\n## Decisions *\n\n- none\n\n## Tasks *\n\n| id | what | files | after | agent |\n|----|------|-------|-------|-------|\n| T1 | ${goal} | backend/a.ts | - | |\n\n## Log\n`
+  const SCOPE = "scope-report"
+  const ASKS = "asks-later"
+  const ONLY = "request-only"
+  const LONG = "p".repeat(53)
+  const FITS = "q".repeat(52)
+  let tb: TestBoard
+  beforeAll(async () => { tb = await startBoard([SCOPE, ASKS, ONLY, LONG, FITS]) })
+  afterAll(() => tb.close())
+
+  type Opts = { task?: TaskId; project?: string }
+  const layer = (role: Role, opts: Opts = {}) => ApprovalLive.pipe(Layer.provideMerge(tb.as(role, opts)))
+  const as = <A, E>(role: Role, effect: Effect.Effect<A, E, any>, opts: Opts = {}) =>
+    Effect.runPromise(effect.pipe(Effect.provide(layer(role, opts))) as Effect.Effect<A, E>)
+  const exit = <A, E>(role: Role, effect: Effect.Effect<A, E, any>) =>
+    Effect.runPromise(Effect.exit(effect.pipe(Effect.provide(layer(role)))) as Effect.Effect<Exit.Exit<A, E>>)
+  const work = (P: string) => as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all" })))
+  const approveRequest = async (P: string, goal: string) => {
+    const request = await tb.request(goal)
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P, request: request.id }, prd(goal), 0, "draft")))
+    await as("owner", Approval.use((x) => x.approve(P, plan, [], request.id)))
+    return request.id
+  }
+  const open = async (P: string, request: TaskId | undefined, phase: string) =>
+    (await work(P)).find((t) => t.labels["ab.request"] === request && t.labels["ab.phase"] === phase && (t.state === "ready" || t.state === "claimed"))!
+
+  // First: the orchestrator's next claim is this test's request, the oldest.
+  test("an answered approval ask followed by an ordinary ask is not pending, and plan approve doesn't answer it", async () => {
+    const P = ASKS
+    await as("owner", Entries.use((e) => e.makeProject(P)))
+    const request = await tb.request("Later ask")
+    const planTask = Option.getOrThrow(await as("orchestrator", Claims.use((c) => c.next(["orchestrator"])))).task.id
+    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: "Later ask", projects: [P] })), { task: planTask })
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P, request: request.id }, prd("Later ask"), 0, "draft")))
+    const first = await as("orchestrator", Talk.use((t) => t.ask("Approve it?", { approval: true })), { task: planTask, project: P })
+    expect(await as("owner", Approval.use((a) => a.pending()))).toEqual([{ project: P, thread: request.id, ask: planTask, request: request.id }])
+
+    await as("owner", Talk.use((t) => t.answer(first.id, "Need to clarify first.")))
+    await tb.takeIn(first.id as never)
+    await as("orchestrator", Board.use((b) => b.claim(planTask)), { project: P })
+    await as("orchestrator", Talk.use((t) => t.ask("Should this request delete data or preserve it?")), { task: planTask, project: P })
+    const latest = (await as("owner", Board.use((b) => b.thread(request.id)))).replies.findLast((m) => m.labels["ab.kind"] === "ask")!
+    expect(latest.labels["ab.approval"]).toBeUndefined()
+
+    expect(await as("owner", Approval.use((a) => a.pending()))).toEqual([])
+    const approved = await as("owner", Approval.use((a) => a.approve(P, plan, [], request.id)))
+    expect(approved.answered).toEqual([])
+    expect((await as("owner", Board.use((b) => b.task(planTask)))).state).toBe("blocked")
+  })
+
+  test("report --request: only that request's rows and misses; without it, the whole project as before", async () => {
+    const P = SCOPE
+    await as("owner", Entries.use((e) => e.makeProject(P)))
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P }, prd("Project plan"), 0, "draft")))
+    await as("owner", Approval.use((x) => x.approve(P, plan)))
+    const a = await approveRequest(P, "Scope A")
+    const b = await approveRequest(P, "Scope B")
+    // B's build fails: a miss of B's only.
+    const buildB = await open(P, b, "build")
+    await as("implementer", Board.use((x) => x.claim(buildB.id)), { project: P })
+    await as("implementer", Talk.use((t) => t.fail("the export crashes")), { project: P, task: buildB.id })
+
+    const whole = await as("owner", Read.use((r) => r.report(P)))
+    expect(whole.request).toBeUndefined()
+    expect(whole.rows.map((r) => r.request ?? "project").sort()).toEqual([a, b, "project"].sort())
+    const ofBuildB = (m: string) => m.startsWith(`#${buildB.id} T1 build failed`)
+    expect(whole.misses.some(ofBuildB)).toBe(true)
+
+    const ofA = await as("owner", Read.use((r) => r.report(P, a)))
+    expect(ofA.request).toBe(a)
+    expect(ofA.rows.map((r) => [r.request, r.row])).toEqual([[a, "T1"]])
+    expect(ofA.misses).toEqual([])
+    const ofB = await as("owner", Read.use((r) => r.report(P, b)))
+    expect(ofB.rows.map((r) => r.request)).toEqual([b])
+    expect(ofB.misses.some(ofBuildB)).toBe(true)
+  })
+
+  test("project review counts only the project PRD's rows: a project with only a request's rows is refused", async () => {
+    const P = ONLY
+    await as("owner", Entries.use((e) => e.makeProject(P)))
+    await approveRequest(P, "Only a request")
+    const refused = JSON.stringify(await exit("orchestrator", Approval.use((x) => x.reviewProject(P))))
+    expect(refused).toContain(`${P} has no approved tasks`)
+    expect((await work(P)).filter((t) => t.labels["ab.row"] === undefined && t.labels["ab.phase"] === "review")).toEqual([])
+  })
+
+  test("a request in a project whose ab.approved.<project> is over 64 characters is refused before any build task", async () => {
+    for (const P of [LONG, FITS]) await as("owner", Entries.use((e) => e.makeProject(P)))
+    const request = await tb.request("Long name")
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: LONG, request: request.id }, prd("Long name"), 0, "draft")))
+    const refused = JSON.stringify(await exit("owner", Approval.use((x) => x.approve(LONG, plan, [], request.id))))
+    expect(refused).toContain(`ab.approved.${LONG} is over Board's 64-character label key`)
+    expect(refused).toContain("a project name of at most 52 characters fits")
+    expect(await work(LONG)).toEqual([])
+    // 52 characters fit: approved, labelled.
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: FITS, request: request.id }, prd("Long name"), 0, "draft")))
+    const done = await as("owner", Approval.use((x) => x.approve(FITS, plan, [], request.id)))
+    expect(done.tasks).toHaveLength(1)
+    expect((await as("owner", Board.use((b) => b.thread(request.id)))).root.labels[`ab.approved.${FITS}`]).toBe("1")
   })
 })

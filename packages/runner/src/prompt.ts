@@ -329,7 +329,9 @@ export const uniqueSkills = (skills: ReadonlyArray<Skill>): ReadonlyArray<Skill>
  * (`ab.base`), `{{pr}}` and `{{head_sha}}` (`ab.pr`, `ab.head`), `{{returned}}` (a section with the
  * findings verify or review sent back; nothing for a build that was not sent back), `{{proof}}`
  * (verify's result, for review), `{{prs}}` (one line per row's PR, `prsText`) and `{{misses}}`
- * (`missesText`), both from `report`.
+ * (`missesText`), both from `report`. What a project-level phase works on (`scopeValues`):
+ * `{{review_scope}}`, `{{close_ticket}}`, `{{made_by}}` and `{{request_flag}}` (` --request <r>` for a
+ * request's closing review and learn; nothing, and the old text, for the project's).
  *
  * Which prompt: a phase task with no Tasks row (no `ab.row`; the project's review) gets the folder's
  * `project.md` when it has one; every other task gets `prompt.md`.
@@ -372,7 +374,8 @@ export const buildPhasePrompt = (input: PhasePromptInput): Result.Result<string,
       : section("Sent back", `Verify or review sent this task back. Its findings:\n\n<findings>\n${thread.returned.trim()}\n</findings>`),
     proof: thread?.proof?.trim() ?? "Verify recorded no proof on the board: every acceptance item is missing its evidence.",
     prs: input.report === undefined ? "The board has no report of this project's PRs." : prsText(input.report, thread?.request),
-    misses: input.report === undefined ? "The board has no report of this project's misses." : missesText(input.report),
+    misses: input.report === undefined ? "The board has no report of this project's misses." : missesText(input.report, thread?.request),
+    ...scopeValues(thread),
     ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
     ...(input.thread === undefined ? {} : taskValues(input.thread, input.phases.intents)),
     ...(input.thread?.branch === undefined ? {} : { branch: input.thread.branch }),
@@ -402,6 +405,29 @@ export const agentPhasePrompt = (
         ...(input.workspace === undefined || agents.repoSkills === undefined ? [] : agents.repoSkills(input.workspace)),
       ],
     })
+
+/**
+ * What a project-level phase (the closing review, learn) works on: the whole project, or one request
+ * in it (the task's `ab.request`). Without a request each is the text the templates had before.
+ */
+const scopeValues = (thread: Thread | undefined): Record<string, string> => {
+  const request = thread?.request
+  if (request === undefined) {
+    return {
+      review_scope: "the whole project",
+      close_ticket: "Move the ticket to done with a summary comment.",
+      made_by: "this project",
+      request_flag: "",
+    }
+  }
+  const project = Option.getOrUndefined(thread!.task.project)
+  return {
+    review_scope: `request #${request}${project === undefined ? "" : ` in ${project}`} only: close the request, not the project`,
+    close_ticket: `Leave the project's ticket open (this closes request #${request}, not the project); post a summary comment on it.`,
+    made_by: `request #${request}'s tasks`,
+    request_flag: ` --request ${request}`,
+  }
+}
 
 /** The task's placeholders, and the classifier's proposal when its thread has one. */
 const taskValues = (thread: Thread, intents: IntentsFile): Record<string, string> => {

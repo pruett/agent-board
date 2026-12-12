@@ -509,10 +509,11 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
     // the worktree and its branch. A role that stands is also told how a standing session takes its
     // tasks and this task's id. That text is also the follow-up a running standing session (Herdr's)
     // is sent, so it gets the phase's prompt too, not the bare task.
-    // A project-level phase (the project's review, learn) reads the project whole: {{prs}}, {{misses}}.
+    // A project-level phase (the project's review, learn) reads the project whole: {{prs}}, {{misses}};
+    // a request's closing review and learn read only that request's tasks.
     const report = phase !== undefined && thread.row === undefined && Option.isSome(task.project) &&
         (phase === "learn" || phase === "review")
-      ? yield* Read.use((r) => r.report(task.project.pipe(Option.getOrThrow))).pipe(Effect.option, Effect.map(Option.getOrUndefined))
+      ? yield* Read.use((r) => r.report(task.project.pipe(Option.getOrThrow), thread.request)).pipe(Effect.option, Effect.map(Option.getOrUndefined))
       : undefined
     const phasePrompt = phase === undefined ? undefined : standingPhasePrompt(
       (yield* Effect.fromResult(agentPhasePrompt(agents, {

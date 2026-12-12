@@ -111,6 +111,8 @@ export class ClosingTask extends Schema.Class<ClosingTask>("@agent-board/protoco
  */
 export class ProjectReport extends Schema.Class<ProjectReport>("@agent-board/protocol/ProjectReport")({
   project: Schema.String,
+  /** The request it is scoped to (`report --project <p> --request <r>`): only that request's tasks; absent, the whole project. */
+  request: Schema.optionalKey(Schema.String),
   rows: Schema.Array(RowReport),
   closing: Schema.Array(ClosingTask),
   misses: Schema.Array(Schema.String),
@@ -151,7 +153,7 @@ export class Read extends Context.Service<Read, {
    */
   requests(days?: number): Effect.Effect<ReadonlyArray<Task>, BoardError>
   /** A project's rows, project-level tasks and misses, from its phase tasks. Read only, open to every role. */
-  report(project: string): Effect.Effect<ProjectReport, BoardError>
+  report(project: string, request?: string): Effect.Effect<ProjectReport, BoardError>
   /** Owner only: the questions waiting on the owner, oldest first, with each one's text. Any other role gets none. */
   questions(): Effect.Effect<ReadonlyArray<OwnerQuestion>, BoardError>
   /**

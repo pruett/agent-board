@@ -36,9 +36,17 @@ export const prsText = (report: ProjectReport, request?: string): string => {
     ).join("\n")
 }
 
-/** The project's misses for learn's prompt (`{{misses}}`), one `- ` line each; a line saying so when there are none. */
-export const missesText = (report: ProjectReport): string =>
-  report.misses.length === 0 ? "No failure, time-out, send-back or question was recorded." : report.misses.map((m) => `- ${m}`).join("\n")
+/**
+ * The project's misses for learn's prompt (`{{misses}}`), one `- ` line each; a line saying so when there are none.
+ * A request's learn takes only a report scoped to that request (`report.request`); another report's misses
+ * are other requests' and the project's, so it says the board has none of that request's.
+ */
+export const missesText = (report: ProjectReport, request?: string): string =>
+  request !== undefined && report.request !== request
+    ? `The board has no report of request #${request}'s misses.`
+    : report.misses.length === 0
+    ? "No failure, time-out, send-back or question was recorded."
+    : report.misses.map((m) => `- ${m}`).join("\n")
 
 /** The id the closing review's message is posted under: one per project, and one per request in it. */
 export const projectReviewId = (project: string, request?: string): string =>

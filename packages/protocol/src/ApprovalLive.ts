@@ -26,6 +26,9 @@ import {
 /** The label a request's root carries for each project whose PRD for it was approved: `ab.approved.<project>` = version. */
 export const approvedKey = (project: string): string => `${label.approved}.${project}`
 
+/** Whether a string is a Board label key: 1 to 64 lowercase letters, numbers, `.`, `_` and `-`, starting with a letter or number. */
+const isLabelKey = (key: string): boolean => /^[a-z0-9][a-z0-9_.-]{0,63}$/.test(key)
+
 export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries> = Layer.effect(
   Approval,
   Effect.gen(function*() {
@@ -72,13 +75,14 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
           if (named === undefined || (of !== undefined && named !== of.project)) continue
           if (of?.request !== undefined && t.root.id !== of.request) continue
           const found = yield* board.thread(t.root.id)
-          const asks = found.replies.filter((r) => r.labels[label.approval] === named && r.labels[label.about] !== undefined)
+          const asks = found.replies.filter((r) => r.labels[label.kind] === "ask" && r.labels[label.about] !== undefined)
           const asking = askingIds(t.root.labels[label.asking])
-          // Only each task's latest ask counts: a task that asked about one PRD, was answered and asked
-          // again about another waits on the second, not the first.
+          // Only each task's latest ask counts, of any kind: a task that asked about one PRD, was answered
+          // and asked again (about another PRD, or an ordinary question) waits on the second, not the first.
           const latest = new Map<string, (typeof asks)[number]>()
           for (const a of asks) latest.set(a.labels[label.about]!, a)
           for (const a of latest.values()) {
+            if (a.labels[label.approval] !== named) continue
             const id = TaskId.make(a.labels[label.about]!)
             const about = a.labels[label.request] === undefined ? undefined : TaskId.make(a.labels[label.request]!)
             if (of !== undefined && about !== of.request) continue
@@ -183,6 +187,13 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
         refuse("approve", `${what} is approved already (PRD v${version}); its build tasks exist`)
       /** The PRD version approved: the note's `ab.approved`, or the request root's `ab.approved.<project>`. */
       const approvedLabel = request === undefined ? label.approved : approvedKey(project)
+      // Refused before anything is written: a key Board won't take would fail after the build tasks exist.
+      if (!isLabelKey(approvedLabel)) {
+        return yield* refuse(
+          "approve",
+          `request #${request} can't be approved in ${project}: its approval label ${approvedLabel} is over Board's 64-character label key (a project name of at most ${64 - approvedKey("").length} characters fits)`,
+        )
+      }
       const approvedNow = board.thread(approvedOn).pipe(Effect.map((t) => t.root.labels[approvedLabel]))
       const already = yield* approvedNow
       if (already !== undefined) return yield* approvedAlready(already)
@@ -291,7 +302,8 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
         return yield* refuse("project review", "only the owner and the orchestrator hand a project to its review")
       }
       const work = yield* board.listTasks(workChannel(project), { state: "all", labels: { [label.project]: project } })
-      if (!work.some((t) => t.labels[label.row] !== undefined)) {
+      // Only the project PRD's rows: a request's rows close in that request's own review, which this one ignores.
+      if (!work.some((t) => t.labels[label.row] !== undefined && t.labels[label.request] === undefined)) {
         return yield* refuse("project review", `${project} has no approved tasks: there is nothing to review and merge`)
       }
       const started = yield* startProjectReview(board, project, role, { whenReviewed: false })

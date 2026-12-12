@@ -6,10 +6,11 @@
  *   also starts it by itself once every row's review is done; either way there is one.
  * - `report --project <name>`: read only. Per Tasks row: its latest phase task and state, its PR and
  *   head, its worktree (present on this machine or not), failures, time-outs and send-backs; then the
- *   project-level tasks and every miss. The project's review posts it as the closing report.
+ *   project-level tasks and every miss. The project's review posts it as the closing report. With
+ *   `--request <id>`, only that request's tasks and misses: the report its closing review posts.
  */
 import { existsSync } from "node:fs"
-import { Console, Effect } from "effect"
+import { Console, Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { Approval, Read } from "@agent-board/protocol"
 import { refused } from "../errors.ts"
@@ -35,9 +36,17 @@ const table = (head: ReadonlyArray<string>, rows: ReadonlyArray<ReadonlyArray<st
 
 export const report = Command.make(
   "report",
-  { project: Flag.String("project").pipe(Flag.withDescription("The project to report on")), json },
-  Effect.fn(function*({ project, json }) {
-    const found = yield* asCaller(() => Read.use((r) => r.report(project)).pipe(Effect.mapError(refused)))
+  {
+    project: Flag.String("project").pipe(Flag.withDescription("The project to report on")),
+    request: Flag.String("request").pipe(
+      Flag.withDescription("A request's task id: only that request's tasks (its closing review's report), not the whole project"),
+      Flag.optional,
+    ),
+    json,
+  },
+  Effect.fn(function*({ project, request, json }) {
+    const scoped = Option.getOrUndefined(request)
+    const found = yield* asCaller(() => Read.use((r) => r.report(project, scoped)).pipe(Effect.mapError(refused)))
     const worktree = (path: string | undefined) => (path === undefined ? "none" : existsSync(path) ? `present ${path}` : "removed")
     if (json) {
       return yield* printJson({
@@ -61,7 +70,7 @@ export const report = Command.make(
     )
     yield* Console.log(
       [
-        `Report: ${project}`,
+        `Report: ${scoped === undefined ? project : `request #${scoped} in ${project}`}`,
         "",
         ...(found.rows.length === 0 ? ["No approved tasks."] : rows),
         "",
@@ -72,4 +81,4 @@ export const report = Command.make(
       ].join("\n"),
     )
   }),
-).pipe(Command.withDescription("Read only: a project's tasks (state, PR, worktree, failures), its project-level tasks and its misses"))
+).pipe(Command.withDescription("Read only: a project's tasks (state, PR, worktree, failures), its project-level tasks and its misses; --request: one request's"))

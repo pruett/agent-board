@@ -311,6 +311,66 @@ describe("phases", () => {
       expect(review).toContain(`https://example.com/acme/web/pull/7 at commit ${sha}.`)
     })
 
+    test("a request's closing review and learn say the request: its report, its PRD's Log; without a request, the text as before (T1 round 3)", async () => {
+      const set = await shipped()
+      const closingTask = (id: string, phase: string, brief: string, request?: string) =>
+        new Thread({
+          task: new Task({ ...task("assign", brief, "web"), id: TaskId.make(id) }),
+          messages: [],
+          phase,
+          ...(request === undefined ? {} : { request }),
+        })
+      const row = (request?: string) =>
+        new RowReport({ row: "T1", ...(request === undefined ? {} : { request }), task: TaskId.make("14"), phase: "review", state: "completed", failures: 0, timedOut: 0, returns: 0 })
+      const whole = new ProjectReport({ project: "web", rows: [row("40"), row("50"), row()], closing: [], misses: ["#21 T1 verify failed: ONLY_B_MISS"] })
+      const ofA = new ProjectReport({ project: "web", request: "40", rows: [row("40")], closing: [], misses: ["#31 T1 build failed: ONLY_A_MISS"] })
+      const render = (phase: string, thread: Thread, report: ProjectReport) =>
+        Result.getOrThrow(buildPhasePrompt({ phases: set, phase, file, thread, report, prd: { text: "## Goal *\n\nA.\n", version: 1 } }))
+
+      // A's closing review: its scope, its report command, its own tasks' worktrees; never the project's ticket.
+      const review = render("review", closingTask("60", "review", "review of request #40 in web", "40"), ofA)
+      expect(review.startsWith("You are at the review phase of agent-board, for request #40 in web only: close the request, not the project.")).toBe(true)
+      expect(review).not.toContain("the whole project")
+      expect(review).toContain("`agent-board report --project web --request 40`")
+      expect(review).toContain("branches request #40's tasks made")
+      expect(review).not.toContain("this project made")
+      expect(review).toContain("Leave the project's ticket open (this closes request #40, not the project)")
+      expect(review).not.toContain("Move the ticket to done")
+      expect(placeholders(review)).toEqual([])
+
+      // A's learn: only A's misses (a whole-project report gives none of them), and its Log line goes to A's PRD.
+      const learn = render("learn", closingTask("61", "learn", "review of request #40 in web\n\nreview #60 done", "40"), ofA)
+      expect(learn).toContain("<misses>\n- #31 T1 build failed: ONLY_A_MISS\n</misses>")
+      expect(learn).toContain("`agent-board prd append --request 40`")
+      const unscoped = render("learn", closingTask("61", "learn", "review of request #40 in web", "40"), whole)
+      expect(unscoped).not.toContain("ONLY_B_MISS")
+      expect(unscoped).toContain("The board has no report of request #40's misses.")
+
+      // No request: the render is byte for byte the one from the templates before the request placeholders.
+      const before = (text: string) =>
+        text.replace("for {{review_scope}}.", "for the whole project.")
+          .replace("{{close_ticket}}", "Move the ticket to done with a summary comment.")
+          .replace("branches {{made_by}} made", "branches this project made")
+          .replace(/\{\{request_flag\}\}/g, "")
+      const old: PhaseSet = {
+        ...set,
+        phases: {
+          ...set.phases,
+          review: { ...set.phases.review!, files: { ...set.phases.review!.files, project: before(set.phases.review!.files.project!) } },
+          learn: { ...set.phases.learn!, prompt: before(set.phases.learn!.prompt) },
+        },
+      }
+      expect(old.phases.review!.files.project).toContain("Move the ticket to done with a summary comment. Remove the worktrees")
+      expect(old.phases.learn!.prompt).toContain("`agent-board prd append`, and log")
+      for (const [phase, brief] of [["review", "review of web: every task's review is done."], ["learn", "review of web\n\nreview #15 done"]] as const) {
+        const thread = closingTask("70", phase, brief)
+        const input = { phase, file, thread, report: whole, prd: { text: "## Goal *\n\nA.\n", version: 1 } }
+        const now = Result.getOrThrow(buildPhasePrompt({ ...input, phases: set }))
+        expect(now).toBe(Result.getOrThrow(buildPhasePrompt({ ...input, phases: old })))
+        expect(now).toContain(phase === "review" ? "`agent-board report --project web` and post" : "- #21 T1 verify failed: ONLY_B_MISS")
+      }
+    })
+
     test("routes: one line per kind of task in the pipeline's order, then anything else", () => {
       expect(routesText(file, ["plan", "build", "verify", "review"])).toBe([
         "- build in web      → devin-cloud  (Devin, cloud)",
