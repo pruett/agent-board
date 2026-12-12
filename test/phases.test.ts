@@ -313,12 +313,13 @@ describe("phases", () => {
 
     test("a request's closing review and learn say the request: its report, its PRD's Log; without a request, the text as before (T1 round 3)", async () => {
       const set = await shipped()
-      const closingTask = (id: string, phase: string, brief: string, request?: string) =>
+      const closingTask = (id: string, phase: string, brief: string, request?: string, merge?: string) =>
         new Thread({
           task: new Task({ ...task("assign", brief, "web"), id: TaskId.make(id) }),
           messages: [],
           phase,
           ...(request === undefined ? {} : { request }),
+          ...(merge === undefined ? {} : { merge }),
         })
       const row = (request?: string) =>
         new RowReport({ row: "T1", ...(request === undefined ? {} : { request }), task: TaskId.make("14"), phase: "review", state: "completed", failures: 0, timedOut: 0, returns: 0 })
@@ -338,6 +339,21 @@ describe("phases", () => {
       expect(review).not.toContain("Move the ticket to done")
       expect(placeholders(review)).toEqual([])
 
+      // How it merges, from ab.merge: auto merges in order without asking the owner; owner (or none) asks once.
+      for (const merge of [undefined, "owner"]) {
+        const asks = render("review", closingTask("60", "review", "review of request #40 in web", "40", merge), ofA)
+        expect(asks).toContain("Your job is to ask the owner once to merge them all, merge them on the owner's yes, and close the loop.")
+        expect(asks).toContain("`agent-board ask --owner-call`")
+        expect(asks).toContain("3. On the owner's yes, merge in the order the tasks' \"after\" gives.")
+      }
+      const auto = render("review", closingTask("60", "review", "review of request #40 in web", "40", "auto"), ofA)
+      expect(auto).toContain("Your job is to merge them all without asking the owner, and close the loop.")
+      expect(auto).toContain("its `merge` setting\n   is auto): no `ask` for the merge. Go on to step 3.")
+      expect(auto).toContain("3. Merge in the order the tasks' \"after\" gives. Read each merge back")
+      expect(auto).not.toContain("--owner-call")
+      expect(auto).not.toContain("owner's yes")
+      expect(placeholders(auto)).toEqual([])
+
       // A's learn: only A's misses (a whole-project report gives none of them), and its Log line goes to A's PRD.
       const learn = render("learn", closingTask("61", "learn", "review of request #40 in web\n\nreview #60 done", "40"), ofA)
       expect(learn).toContain("<misses>\n- #31 T1 build failed: ONLY_A_MISS\n</misses>")
@@ -355,6 +371,12 @@ describe("phases", () => {
           .replace("branches {{made_by}} made", "branches this project made")
           .replace("{{closed_scope}} below", "the closed project below")
           .replace(/\{\{request_flag\}\}/g, "")
+          .replace("{{merge_job}}", "ask the owner once to merge them all, merge them on the owner's yes")
+          .replace(
+            "{{merge_ask}}",
+            "Ask the owner once, for all the PRs together: `agent-board ask --owner-call` with one line\n   per PR (link, checks passed, threads resolved, flag state). Then stop.",
+          )
+          .replace("{{merge_start}}", "On the owner's yes, merge")
       const old: PhaseSet = {
         ...set,
         phases: {

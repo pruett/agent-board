@@ -112,7 +112,7 @@ export const project = Command.make("project").pipe(
 export const settingSet = Command.make(
   "set",
   {
-    key: Argument.String("key").pipe(Argument.withDescription("repo, working_directory.<machine> or <role>.model")),
+    key: Argument.String("key").pipe(Argument.withDescription("repo, merge (auto or owner), working_directory.<machine> or <role>.model")),
     value: Argument.String("value").pipe(Argument.withDescription("The value")),
     project: projectFlag,
     json,
