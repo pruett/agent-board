@@ -4,7 +4,8 @@
  * ab.phase choosing the prompt with no role setting, the worktree written on the build task and
  * inherited by verify and review, and claims only for agents this machine runs. Then one owner
  * request on a real board in memory, with runners on a fake host and the test playing each agent:
- * plan → approval → two builds → verify → review.
+ * plan → approval → two builds → verify → review; and a one-line request that goes to merged with
+ * no owner action (Gate none, plan start).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
@@ -427,5 +428,61 @@ describe("pipeline: one owner request, end to end on the board", () => {
     }
     const t1Tasks = await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all", labels: { "ab.row": "T1" } })))
     expect(t1Tasks.map((t) => t.labels["ab.phase"]).sort()).toEqual(["build", "review", "verify"])
+  }, 60_000)
+
+  test("A9: a one-line request goes to merged with no owner action: a short PRD with Gate none, plan start, build → verify → review", async () => {
+    const LINE = "Fix the typo in the README's first line"
+    const SHORT = [
+      "## Source *", "", "The owner's one-line request.", "", "## Goal *", "", "The README's first line reads right.", "",
+      "## Kind *", "", "chore, short", "", "Gate: none (docs only)", "",
+      "## Acceptance", "", "- A1. README.md's first line has no typo. Check: head -1 README.md", "",
+      "## Tasks *", "", "| id | what | files | after | agent |", "|----|------|-------|-------|-------|",
+      "| T1 | Fix the typo | README.md | - | claude |", "", "## Log", "",
+    ].join("\n")
+    const owners = async (request: TaskId) =>
+      (await as("owner", Board.use((b) => b.thread(request)))).replies.filter((r) => r.labels["ab.from"] === "owner")
+
+    // The owner's one line is the only thing the owner does.
+    const posted = await as("owner", Talk.use((t) => t.request(LINE)))
+    const request = posted.id as TaskId
+    const jev = Layer.succeed(Classifier, Classifier.of({ propose: () => Effect.succeed(Option.some({ intent: "work" as const, probability: 0.97, project: Option.some(P) })) }))
+    await Effect.runPromise(TakeIn.use((i) => i.thread(MessageId.make(posted.id))).pipe(Effect.provide(TakeInLive.pipe(Layer.provide(Layer.merge(tb.boardAs("orchestrator"), jev))))))
+    const planSession = await waitFor("the plan session", () => sessions(request)[0])
+    expect(planSession.prompt).toContain(`<owner_request>\n${LINE}\n</owner_request>`)
+    expect(planSession.prompt).toContain("`agent-board plan start <project>`")
+
+    // The plan agent sizes it short, writes Gate: none, and starts it without asking.
+    await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: "README typo", projects: [P] })), { task: request })
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P, request }, SHORT, 0, "short plan")))
+    const started = await as("orchestrator", Approval.use((a) => a.start(P, plan, request)), { task: request })
+    expect(started.tasks.map((t) => [t.row, t.agent])).toEqual([["T1", "claude"]])
+    const t1 = started.tasks[0]!.id
+    expect((await task(t1)).labels).toMatchObject({ "ab.phase": "build", "ab.request": request, "ab.started-by": "orchestrator" })
+    // The owner's note: one line in the request's thread, naming the task and how to stop it.
+    const note = (await as("owner", Board.use((b) => b.thread(request)))).replies.find((r) => r.id === started.notice)!
+    expect(note.text).toBe(`started request #${request} in ${P} without approval (Gate: none, PRD v1): build T1 #${t1} (claude). To stop it: agent-board cancel ${t1}`)
+    await as("orchestrator", Talk.use((t) => t.done(`started T1 #${t1}`)), { task: request })
+
+    // Build, verify and review run on their own; the reviewer's approve merges (PRD D5).
+    const build = await waitFor("the build session", () => sessions(t1)[0])
+    expect(build.prompt.startsWith("You are at the build phase of agent-board.")).toBe(true)
+    await as("implementer", Talk.use((t) => t.done("PR https://github.com/acme/shop/pull/9 opened at 9a8b7c6; checks pass")), { project: P, task: t1 })
+    for (const [phase, result] of [["verify", "verified"], ["review", "approve: merged to main at 9a8b7c6"]] as const) {
+      const next = await waitFor(`the ${phase} task`, async () =>
+        (await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all", labels: { "ab.request": request, "ab.phase": phase } }))))[0])
+      const session = await waitFor(`the ${phase} session`, () => sessions(next.id)[0])
+      expect(session.prompt.startsWith(`You are at the ${phase} phase of agent-board.`)).toBe(true)
+      await as("reviewer", Talk.use((t) => t.done(result)), { project: P, task: next.id as TaskId })
+    }
+
+    // Merged, and nothing ever waited on the owner: no approval or question for them, no reply from them.
+    const rows = await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all", labels: { "ab.request": request, "ab.row": "T1" } })))
+    expect(rows.map((t) => [t.labels["ab.phase"], t.state]).sort()).toEqual([["build", "completed"], ["review", "completed"], ["verify", "completed"]])
+    expect(await owners(request)).toEqual([])
+    const root = (await as("owner", Board.use((b) => b.thread(request)))).root
+    expect(root.labels["ab.approval"]).toBeUndefined()
+    expect(root.labels["ab.asking"]).toBeUndefined()
+    expect((await as("owner", Approval.use((a) => a.pending()))).filter((p) => p.thread === request)).toEqual([])
+    expect(rows.every((t) => t.labels["ab.owner-call"] === undefined)).toBe(true)
   }, 60_000)
 })
