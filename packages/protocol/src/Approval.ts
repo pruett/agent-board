@@ -37,6 +37,19 @@ export interface Approved {
   readonly answered: ReadonlyArray<TaskId>
 }
 
+/** What `plan start` did: a `Gate: none` plan's build started without the owner's approval. */
+export interface Started {
+  readonly project: string
+  /** The request whose own PRD was started; absent for the project's PRD. */
+  readonly request?: TaskId
+  /** The PRD version started from. */
+  readonly version: number
+  /** One build task per Tasks row, as `approve` makes them. */
+  readonly tasks: ReadonlyArray<{ readonly row: string; readonly id: TaskId; readonly agent: string | undefined }>
+  /** The owner's notice in the request's thread in main, naming the task and how to stop it. */
+  readonly notice: MessageId
+}
+
 /** A project's PRD waiting on the owner: the thread in main, and the task that asked. */
 export interface PendingApproval {
   readonly project: string
@@ -61,6 +74,18 @@ export class Approval extends Context.Service<Approval, {
     overrides?: ReadonlyArray<AgentOverride>,
     request?: TaskId,
   ): Effect.Effect<Approved, ProtocolError | StaleVersion>
+  /**
+   * The orchestrator (the plan) or the owner: start a PRD's build without the owner's approval
+   * (`plan start`, PRD A4, D2, D3). Only when the PRD's `Gate:` line is `none`; a Gate naming a
+   * reserved action (deploy, secrets, spending, delete-remote, prod-write), or a missing or unknown
+   * one, is refused: "ask the owner: agent-board ask --approval". Makes the build tasks as `approve`
+   * does (then verify and review, as for any row), each labelled `ab.started-by` with the caller's
+   * role, and replies in the request's thread in main (for the project's PRD, the thread the calling
+   * task serves) naming the tasks and `agent-board cancel <task>`. It does not label the PRD
+   * approved: "approved" stays the owner's word. Run again at the same PRD version, it gives the
+   * same tasks and posts no second notice; refused once approved, or started at another version.
+   */
+  start(project: string, plan: PlanRoutes, request?: TaskId): Effect.Effect<Started, ProtocolError>
   /** Owner only: the projects waiting on the owner's approval, oldest thread first; none for anyone else. */
   pending(): Effect.Effect<ReadonlyArray<PendingApproval>, ProtocolError>
   /**

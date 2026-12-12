@@ -44,6 +44,7 @@ export const remoteCommands: ReadonlyArray<string> = [
   "plan list",
   "plan show",
   "plan approve",
+  "plan start",
   "approve",
 ]
 

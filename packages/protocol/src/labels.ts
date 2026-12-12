@@ -154,6 +154,8 @@ export const label = {
    * the version (`approvedKey`).
    */
   approved: "ab.approved",
+  /** Build task root: who started it without the owner's approval (`plan start`, PRD D3): the caller's role. */
+  startedBy: "ab.started-by",
   /**
    * The request whose PRD (`prd:<request>`) a task works from: set on build tasks at approval and
    * carried to the phases after; on an approval ask, the request PRD it asks about. Absent for the project's PRD.

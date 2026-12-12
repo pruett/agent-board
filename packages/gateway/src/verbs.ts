@@ -11,7 +11,7 @@
  * What a bot posts is untrusted text: capped in size, free of control characters, and stored as
  * plain text, never interpreted.
  *
- * An owner token (no project) calls only what its verbs' `who` allows it: `request`, `plan_list`, `plan_show`, `plan_approve`,
+ * An owner token (no project) calls only what its verbs' `who` allows it: `request`, `plan_list`, `plan_show`, `plan_approve`, `plan_start`,
  * `plan_show`, the rules doc and `get_skill`; a bot token never calls those marked `owner`.
  */
 import { Context, DateTime, Effect, Option, Schema } from "effect"
@@ -40,6 +40,7 @@ import {
   type Read,
   type PlanRoutes,
   type PlanSummary,
+  gateText,
   planText,
   Read as ReadService,
   recordHolder,
@@ -655,6 +656,10 @@ export const PlanShown = Schema.Struct({
     agents: Schema.Record(Schema.String, Schema.NullOr(Schema.String)),
   })),
   problems: Schema.Array(Schema.String),
+  /** The PRD's `Gate:` line: `none`, the reserved actions it names, `missing`, or what it says. */
+  gate: Schema.String,
+  /** A missing or unknown Gate: what keeps plan_start from starting it (plan_approve does not read it). */
+  gateProblems: Schema.Array(Schema.String),
   /** The plan summary as `plan show` prints it. */
   text: Schema.String,
 })
@@ -676,6 +681,8 @@ export const planShown = (r: PlanSummary): typeof PlanShown.Type => ({
     agents: Object.fromEntries(Object.entries(agents).map(([phase, agent]) => [phase, agent ?? null])),
   })),
   problems: [...r.problems],
+  gate: gateText(r.gate),
+  gateProblems: [...r.gateProblems],
   text: planText(r),
 })
 
@@ -773,6 +780,39 @@ const plan_approve = verb({
     }),
 })
 
+/** What `plan_start` did, as `plan start --json` prints it. */
+export const StartedShown = Schema.Struct({
+  project: Schema.String,
+  /** The request whose own PRD was started; absent for the project's PRD. */
+  request: Schema.optionalKey(Schema.String),
+  version: Schema.Number,
+  tasks: Schema.Array(Schema.Struct({ row: Schema.String, id: Schema.String, agent: Schema.NullOr(Schema.String) })),
+  /** The owner's notice in the request's thread in main. */
+  notice: Schema.String,
+})
+
+const plan_start = verb({
+  name: "plan_start",
+  description:
+    "The orchestrator's (the plan's) or the owner's: start a PRD's build without the owner's approval, as `agent-board plan start` does. Only when the PRD's `Gate:` line is `none`: the board makes one build task per Tasks row as plan_approve does (each then verified and reviewed), labelled ab.started-by, and tells the owner in the request's thread in main how to stop them (agent-board cancel <task>). It does not approve the PRD. A Gate naming deploy, secrets, spending, delete-remote or prod-write, or a missing or unknown Gate, is refused: ask the owner with approval instead (the owner answers with plan_approve). Refused too for a lead or contributor, and once approved. request: a request's task id, for that request's own PRD; without it, the project's PRD, whose notice goes to the thread the calling task serves.",
+  payload: Schema.Struct({ project: ProjectIn, request: Schema.optionalKey(TaskIdIn) }),
+  success: StartedShown,
+  posting: true,
+  who: "any",
+  handler: ({ project, request }) =>
+    Effect.gen(function*() {
+      const plan = yield* planned
+      const done = yield* asBot(ApprovalService.use((a) => a.start(project, plan, request)))
+      return {
+        project: done.project,
+        ...(done.request === undefined ? {} : { request: done.request as string }),
+        version: done.version,
+        tasks: done.tasks.map((t) => ({ row: t.row, id: t.id, agent: t.agent ?? null })),
+        notice: done.notice as string,
+      }
+    }),
+})
+
 /** A skill's name: its folder's. */
 const SkillNameIn = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, { message: "must be a skill name" }))
 
@@ -838,6 +878,7 @@ export const verbs = {
   plan_list,
   plan_show,
   plan_approve,
+  plan_start,
   get_skill,
 } as const
 

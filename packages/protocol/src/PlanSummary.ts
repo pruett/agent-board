@@ -70,6 +70,10 @@ export interface PlanSummary {
   readonly swarm: ReadonlyArray<SwarmLine>
   /** What keeps the PRD from being approved as it is; empty when it can be. */
   readonly problems: ReadonlyArray<string>
+  /** The PRD's `Gate:` line (`prdGate`): `none` lets agents start it with `plan start`. */
+  readonly gate: Gate
+  /** A missing or unknown Gate (`gateProblems`): it keeps `plan start` from starting the PRD; `approve` does not read it. */
+  readonly gateProblems: ReadonlyArray<string>
 }
 
 /** The role whose runner takes a phase's task. */
@@ -279,6 +283,51 @@ export const buildOrder = (rows: ReadonlyArray<TaskRow>): { readonly order: Read
   return { order, problems }
 }
 
+/** The actions a plan may not start without the owner's approval; a PRD's `Gate:` line names those it takes. */
+export const reservedActions = ["deploy", "secrets", "spending", "delete-remote", "prod-write"] as const
+export type ReservedAction = (typeof reservedActions)[number]
+
+/**
+ * A PRD's gate (PRD D2): its `Gate:` line (or Gate section's first line), written by the plan.
+ * `none`: agents may start it (`plan start`); `gated`: it names reserved actions, so the owner
+ * approves it; `missing` and `unknown` (words that are neither) are problems for `plan start`.
+ */
+export type Gate =
+  | { readonly kind: "none" }
+  | { readonly kind: "gated"; readonly actions: ReadonlyArray<ReservedAction> }
+  | { readonly kind: "missing" }
+  | { readonly kind: "unknown"; readonly text: string; readonly words: ReadonlyArray<string> }
+
+const isReserved = (word: string): word is ReservedAction => (reservedActions as ReadonlyArray<string>).includes(word)
+
+/** The PRD's gate. A parenthesis or a dash after the words is a comment: `Gate: none (docs only)`. */
+export const prdGate = (prd: string): Gate => {
+  const line = docSection(prd, "Gate")?.split("\n")[0]!.trim()
+  if (line === undefined || line === "") return { kind: "missing" }
+  const words = line
+    .replace(/\(.*?\)/g, " ")
+    .split(/\s+[—–-]\s+|—/)[0]!
+    .replace(/[`*.]/g, " ")
+    .split(/[\s,;]+/)
+    .map((w) => w.toLowerCase())
+    .filter((w) => w !== "" && w !== "and")
+  if (words.length === 1 && words[0] === "none") return { kind: "none" }
+  if (words.length > 0 && words.every(isReserved)) return { kind: "gated", actions: [...new Set(words.filter(isReserved))] }
+  return { kind: "unknown", text: line, words: words.filter((w) => !isReserved(w)) }
+}
+
+/** How a gate reads: `none`, the reserved actions, or what it says. */
+export const gateText = (gate: Gate): string =>
+  gate.kind === "none" ? "none" : gate.kind === "gated" ? gate.actions.join(", ") : gate.kind === "missing" ? "missing" : gate.text
+
+/** Why a gate keeps `plan start` from reading it: a missing line, or words that are neither none nor reserved actions. */
+export const gateProblems = (gate: Gate): ReadonlyArray<string> =>
+  gate.kind === "missing"
+    ? [`the PRD has no Gate line: \`Gate: none\`, or \`Gate:\` and the reserved actions it takes (${reservedActions.join(", ")})`]
+    : gate.kind === "unknown"
+    ? [`the PRD's Gate says "${gate.text}": not none, and ${gate.words.length === 0 ? "names no reserved action" : `${gate.words.join(", ")} ${gate.words.length === 1 ? "is not a reserved action" : "are not reserved actions"}`} (${reservedActions.join(", ")})`]
+    : []
+
 /** The plan summary for a project's PRD (or one request's, with `request`) at a version. */
 export const planSummary = (project: string, version: number, prd: string, plan: PlanRoutes, request?: TaskId): PlanSummary => {
   const { rows, problems: tableProblems } = parseTasks(prd, plan.routes)
@@ -286,6 +335,7 @@ export const planSummary = (project: string, version: number, prd: string, plan:
   const { problems } = buildOrder(rows)
   const decisions = openDecisions(prd)
   const goal = prdGoal(prd)
+  const gate = prdGate(prd)
   return {
     project,
     ...(request === undefined ? {} : { request }),
@@ -306,6 +356,8 @@ export const planSummary = (project: string, version: number, prd: string, plan:
       ...decisions.filter((d) => d.blocking && d.default === undefined).map((d) => `a blocking decision has no default: ${d.text}`),
       ...problems,
     ],
+    gate,
+    gateProblems: version > 0 ? gateProblems(gate) : [],
   }
 }
 
@@ -334,6 +386,11 @@ export const planText = (r: PlanSummary): string => {
     "",
     `Goal: ${r.goal ?? "unknown"}`,
     "",
+    ...(r.version === 0
+      ? []
+      : r.gateProblems.length === 0
+      ? [`Gate: ${gateText(r.gate)}${r.gate.kind === "none" ? " (agents start it with plan start; no approval needed)" : " (needs the owner's approval)"}`, ""]
+      : [`Gate: ${gateText(r.gate)}`, ...r.gateProblems.map((p) => `- ${p}`), ""]),
     "Open decisions (the default holds unless you answer):",
     ...(r.decisions.length === 0
       ? ["- none"]

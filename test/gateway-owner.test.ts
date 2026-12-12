@@ -159,7 +159,7 @@ describe("gateway: the owner files a request", () => {
     for (const verb of ["inbox", "claim", "tree"]) {
       const r = await call(gw, verb, owner.plaintext, {})
       expect(r).toMatchObject({ status: 403, body: { reason: "NotAllowed" } })
-      expect(r.body.message).toContain("an owner token calls prd_show, rules_show, rules_update, request, plan_list, plan_show, plan_approve, get_skill")
+      expect(r.body.message).toContain("an owner token calls prd_show, rules_show, rules_update, request, plan_list, plan_show, plan_approve, plan_start, get_skill")
     }
     await gw.dispose()
   })

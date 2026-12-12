@@ -2,10 +2,12 @@
  * The one human gate (docs/design/phases.md, "The one human gate"), at the end of the plan phase:
  * `plan list` lists the plans waiting on the owner; `plan show <project>` prints the plan summary the
  * board makes from the project's PRD; `plan approve <project> [--agent T2=<agent>]` (or `approve`)
- * approves it, owner only, and starts one build task per row of its Tasks. `--request <id>` names
+ * approves it, owner only, and starts one build task per row of its Tasks. `plan start <project>
+ * [--request <id>]` (the orchestrator, or the plan agent) starts a PRD whose `Gate:` line is `none` the
+ * same way, without approval, and tells the owner how to stop it. `--request <id>` names
  * one request's own PRD in the project, approved on its own; without it, the project's PRD. show and
  * approve read `[routes]` and the pipeline's order from this machine's config; in remote mode (an owner token),
- * the gateway's `plan_list`, `plan_show` and `plan_approve` verbs do, with the gateway machine's.
+ * the gateway's `plan_list`, `plan_show`, `plan_approve` and `plan_start` verbs do, with the gateway machine's.
  */
 import { Console, Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
@@ -113,10 +115,32 @@ const approveCommand = () => Command.make(
   }),
 ).pipe(Command.withDescription("Owner only: approve a project's plan; the board labels it approved and starts one build task per row of its Tasks (each verified, then reviewed)"))
 
+export const planStart = Command.make(
+  "start",
+  { project, request: requestFlag, json },
+  Effect.fn(function*({ project, request, json }) {
+    const done = yield* remoteOr(
+      (remote) =>
+        callGateway(remote, "plan_start", { project, ...requestIn(request) }).pipe(
+          Effect.map((d) => ({ ...d, tasks: d.tasks.map((t) => ({ row: t.row, id: t.id, agent: t.agent ?? undefined })) })),
+        ),
+      Effect.gen(function*() {
+        const plan = yield* planRoutes
+        return yield* asCaller(() => Approval.use((a) => a.start(project, plan, requestOf(request))).pipe(Effect.mapError(refused)))
+      }),
+    )
+    if (json) return yield* printJson(done)
+    const what = Option.isSome(request) ? `request #${request.value} in ${project}` : project
+    yield* Console.log(`started ${what} at PRD v${done.version}, without approval (Gate: none)`)
+    for (const t of done.tasks) yield* Console.log(`build ${t.row} #${t.id} → ${t.agent ?? "open"}; stop it with agent-board cancel ${t.id}`)
+    yield* Console.log(`told the owner (#${done.notice})`)
+  }),
+).pipe(Command.withDescription("Orchestrator (the plan) or owner: start a PRD's build without approval when its Gate: line is none, as approve does; the owner is told how to stop it. A Gate naming deploy, secrets, spending, delete-remote or prod-write, or no Gate line, is refused: ask the owner (ask --approval)"))
+
 /** `approve <project>`: the same as `plan approve <project>`. */
 export const approve = approveCommand()
 
 export const planCommand = Command.make("plan").pipe(
-  Command.withDescription("The plan the owner approves, at the end of the plan phase: list the ones waiting, show one, approve it"),
-  Command.withSubcommands([planList, planShow, approveCommand()]),
+  Command.withDescription("The plan the owner approves, at the end of the plan phase: list the ones waiting, show one, approve it; or start one whose Gate is none without approval"),
+  Command.withSubcommands([planList, planShow, approveCommand(), planStart]),
 )
