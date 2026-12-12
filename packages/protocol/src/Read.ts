@@ -67,8 +67,6 @@ export class Thread extends Schema.Class<Thread>("@agent-board/protocol/Thread")
   row: Schema.optionalKey(Schema.String),
   /** The request whose PRD the task works from (`ab.request`); absent for the project's PRD. */
   request: Schema.optionalKey(Schema.String),
-  /** A closing review: how its PRs merge (`ab.merge`, `auto` or `owner`); absent on other tasks and older reviews (the owner is asked). */
-  merge: Schema.optionalKey(Schema.String),
   /** What its branch is cut from (`ab.base`), when known. */
   base: Schema.optionalKey(Schema.String),
   /** The row's PR (`ab.pr`) and its head commit (`ab.head`), as build's or a later phase's `done` named them. */

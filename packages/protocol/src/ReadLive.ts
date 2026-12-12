@@ -97,7 +97,7 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
         Effect.orElseSucceed(() => []),
       )
       const fromLabels: Record<string, string> = Object.fromEntries(
-        (["phase", "branch", "workspace", "ticket", "row", "request", "merge", "base", "pr", "head", "agent"] as const).flatMap((k) =>
+        (["phase", "branch", "workspace", "ticket", "row", "request", "base", "pr", "head", "agent"] as const).flatMap((k) =>
           root.labels[label[k]] === undefined ? [] : [[k, root.labels[label[k]]!]]
         ),
       )

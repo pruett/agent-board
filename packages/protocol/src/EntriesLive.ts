@@ -22,7 +22,6 @@ import {
   type Scope,
   type ScopedEntry,
   type SessionContext,
-  MergeMode,
   SettingKey,
 } from "./Entries.ts"
 import { BoardError, NotAllowed, StaleVersion, UnknownSetting } from "./errors.ts"
@@ -39,10 +38,7 @@ const Word = Schema.String.check(Schema.isPattern(/^\S+$/))
 /** Why a setting is refused, or none: an unknown key, or a value of the wrong shape for its key. */
 const settingProblem = (key: string, value: string): Option.Option<string> => {
   if (Result.isFailure(Schema.decodeUnknownResult(SettingKey)(key))) {
-    return Option.some("not a setting: use repo, merge, working_directory.<machine> or <role>.model")
-  }
-  if (key === "merge") {
-    return Schema.is(MergeMode)(value) ? Option.none() : Option.some("merge is auto (merge without asking the owner) or owner")
+    return Option.some("not a setting: use repo, working_directory.<machine> or <role>.model")
   }
   if (key.startsWith("working_directory.")) {
     if (Result.isFailure(Schema.decodeUnknownResult(Machine)(key.slice("working_directory.".length)))) {
@@ -58,47 +54,6 @@ const settingProblem = (key: string, value: string): Option.Option<string> => {
   }
   return Option.none()
 }
-
-/** A keyed entry (setting, role) has a header root and one reply per value; a note is its root. */
-const keyed = (root: Message) => root.labels[label.entry] !== "note"
-/** The current value's message: the newest reply of a keyed entry (none before its first value lands), a note's root. */
-const current = (t: ThreadSummary): Option.Option<Message> => (keyed(t.root) ? t.last : Option.some(t.root))
-const live = (t: ThreadSummary) => t.root.labels[label.retired] === undefined
-/** Oldest root first, then by id: the order that picks one thread when a key ever has two. */
-const canonical = (a: ThreadSummary, b: ThreadSummary) =>
-  a.root.at.epochMilliseconds - b.root.at.epochMilliseconds || a.root.id.localeCompare(b.root.id)
-/** One thread per key, the canonical one; notes are each their own. */
-const oncePerKey = (all: ReadonlyArray<ThreadSummary>) => {
-  const seen = new Set<string>()
-  return [...all].sort(canonical).filter((t) => {
-    if (!keyed(t.root)) return true
-    const key = `${t.root.labels[label.entry]}:${t.root.labels[label.key]}`
-    return seen.has(key) ? false : (seen.add(key), true)
-  })
-}
-
-/** A setting's live value in one scope, read straight from the board; none when unset or removed. */
-const settingIn = (board: Board["Service"], scope: Scope, key: SettingKey) =>
-  board.threads(channelOf(scope), { [label.entry]: "setting" }).pipe(
-    Effect.map((all) =>
-      Option.fromNullishOr(oncePerKey(all).find((t) => t.root.labels[label.key] === key)).pipe(
-        Option.filter(live),
-        Option.flatMap(current),
-        Option.map((m) => m.text),
-      )
-    ),
-  )
-
-/**
- * How a project's closing review merges: its `merge` setting, over the org's; `owner` (ask the owner
- * once) when neither is set, or when the board can't be read, so a failed read never skips the owner.
- */
-export const mergeModeOf = (board: Board["Service"], project: string): Effect.Effect<MergeMode> =>
-  settingIn(board, { project }, "merge").pipe(
-    Effect.flatMap((value) => Option.isSome(value) ? Effect.succeed(value) : settingIn(board, "org", "merge")),
-    Effect.map((value) => Option.getOrUndefined(value) === "auto" ? "auto" as const : "owner" as const),
-    Effect.catch((e) => Effect.logWarning("merge setting: not read; the owner is asked", { project, reason: e.reason }).pipe(Effect.as("owner" as const))),
-  )
 
 /** Entries over Board, for the Caller. */
 export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.effect(
@@ -117,6 +72,24 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
 
     /** Every entry thread in a scope of one kind, retired ones included. */
     const threadsOf = (scope: Scope, kind: Kind) => board.threads(channelOf(scope), { [label.entry]: kind })
+
+    /** A keyed entry (setting, role) has a header root and one reply per value; a note is its root. */
+    const keyed = (root: Message) => root.labels[label.entry] !== "note"
+    /** The current value's message: the newest reply of a keyed entry (none before its first value lands), a note's root. */
+    const current = (t: ThreadSummary): Option.Option<Message> => (keyed(t.root) ? t.last : Option.some(t.root))
+    const live = (t: ThreadSummary) => t.root.labels[label.retired] === undefined
+    /** Oldest root first, then by id: the order that picks one thread when a key ever has two. */
+    const canonical = (a: ThreadSummary, b: ThreadSummary) =>
+      a.root.at.epochMilliseconds - b.root.at.epochMilliseconds || a.root.id.localeCompare(b.root.id)
+    /** One thread per key, the canonical one; notes are each their own. */
+    const oncePerKey = (all: ReadonlyArray<ThreadSummary>) => {
+      const seen = new Set<string>()
+      return [...all].sort(canonical).filter((t) => {
+        if (!keyed(t.root)) return true
+        const key = `${t.root.labels[label.entry]}:${t.root.labels[label.key]}`
+        return seen.has(key) ? false : (seen.add(key), true)
+      })
+    }
 
     /** An entry thread as the entry it holds, with this text as its value. */
     const entryOf = (root: Message, text: string): Option.Option<Entry> => {
