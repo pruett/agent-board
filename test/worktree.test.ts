@@ -4,7 +4,7 @@
  * time_box is enforced by the runner. Real git against local repos; the runner against the fakes.
  */
 import { describe, expect, test } from "bun:test"
-import { existsSync, realpathSync } from "node:fs"
+import { existsSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Effect, Fiber, Layer, Option, Result } from "effect"
 import { TestClock } from "effect/testing"
@@ -32,19 +32,33 @@ const git = (cwd: string, ...args: Array<string>): string => {
   return r.stdout.toString().trim()
 }
 
-/** A bare repo with one commit on main, standing in for the project's remote. */
+let remote: string | undefined
+
+/**
+ * A bare repo with one commit on main, standing in for the project's remote. Made once per file and
+ * shared: the tests only clone and fetch from it, and each git process costs time (see GIT_WORK).
+ */
 const bareRepo = (): string => {
+  if (remote !== undefined) return remote
   const root = realpathSync(tempDir("ab-wt-remote"))
   const seed = join(root, "seed")
   git(root, "init", "--quiet", "-b", "main", seed)
-  Bun.spawnSync(["sh", "-c", "echo hello > README.md"], { cwd: seed })
+  writeFileSync(join(seed, "README.md"), "hello\n")
   git(seed, "add", ".")
   git(seed, "commit", "--quiet", "-m", "first")
   git(root, "clone", "--quiet", "--bare", seed, join(root, "remote.git"))
-  return join(root, "remote.git")
+  remote = join(root, "remote.git")
+  return remote
 }
 
-/** A checkout of a fresh bare repo, under its own temp folder (so its worktrees land there too). */
+/**
+ * The timeout of a test that runs real git: each test starts 10-20 git processes, and on a Mac with
+ * endpoint security (here SentinelOne and Kandji) a process start sometimes takes ~0.5 s, more under
+ * a full `bun test`, so bun's 5 s default is too tight. The git itself takes milliseconds.
+ */
+const GIT_WORK = 30_000
+
+/** A checkout of the bare repo, under its own temp folder (so its worktrees land there too). */
 const checkoutOf = (remote: string): string => {
   const root = realpathSync(tempDir("ab-wt-work"))
   const path = join(root, "suppco")
@@ -90,7 +104,7 @@ describe("worktree: checkout, worktree and cleanup", () => {
     expect(existsSync(join(path, "README.md"))).toBe(true)
     // Already there: kept as it is.
     expect(Result.isSuccess(await run_(ensureCheckout(path, undefined)))).toBe(true)
-  })
+  }, GIT_WORK)
 
   test("a missing checkout with no repo setting fails with why", async () => {
     const path = join(realpathSync(tempDir("ab-wt-none")), "suppco")
@@ -114,7 +128,7 @@ describe("worktree: checkout, worktree and cleanup", () => {
     const { base, ...kept } = made.success
     expect(base).toBe("origin/HEAD")
     expect(Result.isSuccess(again) && again.success).toEqual(kept)
-  })
+  }, GIT_WORK)
 
   test("two tasks with the same ticket and title, at once, each get their own worktree and branch", async () => {
     const checkout = checkoutOf(bareRepo())
@@ -130,7 +144,7 @@ describe("worktree: checkout, worktree and cleanup", () => {
     const again = await run_(ensureWorktree(checkout, makeTask("1", "implementer", "suppco", "LIN-5 Fix login")))
     const { base: _base, ...keptA } = a.success
     expect(Result.isSuccess(again) && again.success).toEqual(keptA)
-  })
+  }, GIT_WORK)
 
   test("prepareWorkspace clones the checkout, then adds the worktree", async () => {
     const remote = bareRepo()
@@ -140,7 +154,7 @@ describe("worktree: checkout, worktree and cleanup", () => {
     expect(existsSync(join(checkout, "README.md"))).toBe(true)
     expect(made.success.branch).toBe("ab-412")
     expect(git(made.success.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("ab-412")
-  })
+  }, GIT_WORK)
 
   test("removeWorktree removes the task's worktree and never the main checkout", async () => {
     const checkout = checkoutOf(bareRepo())
@@ -157,7 +171,7 @@ describe("worktree: checkout, worktree and cleanup", () => {
     const none = await run_(removeWorktree(checkout, "412"))
     expect(Result.isSuccess(none) && none.success).toBe(false)
     expect(worktreePath(checkout, "412")).not.toBe(checkout)
-  })
+  }, GIT_WORK)
 })
 
 describe("worktree: agent-board worktree remove", () => {
@@ -174,7 +188,7 @@ describe("worktree: agent-board worktree remove", () => {
     expect(existsSync(join(checkout, "README.md"))).toBe(true)
     const again = await runCli(["worktree", "remove", "412", "--checkout", checkout], { env, cwd: home })
     expect(again.stdout.trim()).toBe(`no worktree for task 412 at ${made.success.path}`)
-   }, 30_000)
+  }, GIT_WORK)
 })
 
 describe("worktree: the runner", () => {
@@ -231,7 +245,7 @@ describe("worktree: the runner", () => {
     expect(spec.prompt).toContain(`<task>\n${row}\n</task>`)
     expect(spec.prompt).toContain(`You are in ${worktree}, on branch ab-412, cut from origin/HEAD for this task.`)
     expect(board.calls.started[0]!.where).toContain(`worktree ${worktree} on ab-412`)
-   }, 30_000)
+  }, GIT_WORK)
 
   test("a build session with no checkout and no repo setting fails its task with why, and starts nothing", async () => {
     const board = new FakeBoard()

@@ -69,6 +69,8 @@ export const cleanEnv = (extra: Record<string, string> = {}): Record<string, str
   HOME: process.env.HOME ?? tmpdir(),
   TMPDIR: tmpdir(),
   ...(extra.HOME === undefined ? { XDG_STATE_HOME: testStateHome() } : {}),
+  // isolate.ts: git reads the tests' config, not this Mac's.
+  ...(process.env.GIT_CONFIG_GLOBAL === undefined ? {} : { GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: "1" }),
   ...extra,
 })
 
