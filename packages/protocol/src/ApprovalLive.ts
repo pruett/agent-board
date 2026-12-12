@@ -23,16 +23,8 @@ import {
   setRowAgent,
 } from "./PlanSummary.ts"
 
-/** A request root's `ab.approved` (`<project>=<version>`, one per project, space-separated): the version approved in `project`. */
-export const approvedIn = (value: string | undefined, project: string): string | undefined =>
-  (value ?? "").split(" ").flatMap((p) => {
-    const at = p.lastIndexOf("=")
-    return at > 0 && p.slice(0, at) === project ? [p.slice(at + 1)] : []
-  })[0]
-
-/** `value` with `project` approved at `version`, the other projects' entries kept. */
-export const withApproved = (value: string | undefined, project: string, version: number): string =>
-  [...(value ?? "").split(" ").filter((p) => p !== "" && p.slice(0, p.lastIndexOf("=")) !== project), `${project}=${version}`].join(" ")
+/** The label a request's root carries for each project whose PRD for it was approved: `ab.approved.<project>` = version. */
+export const approvedKey = (project: string): string => `${label.approved}.${project}`
 
 export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries> = Layer.effect(
   Approval,
@@ -82,11 +74,15 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
           const found = yield* board.thread(t.root.id)
           const asks = found.replies.filter((r) => r.labels[label.approval] === named && r.labels[label.about] !== undefined)
           const asking = askingIds(t.root.labels[label.asking])
-          for (const a of asks) {
+          // Only each task's latest ask counts: a task that asked about one PRD, was answered and asked
+          // again about another waits on the second, not the first.
+          const latest = new Map<string, (typeof asks)[number]>()
+          for (const a of asks) latest.set(a.labels[label.about]!, a)
+          for (const a of latest.values()) {
             const id = TaskId.make(a.labels[label.about]!)
             const about = a.labels[label.request] === undefined ? undefined : TaskId.make(a.labels[label.request]!)
             if (of !== undefined && about !== of.request) continue
-            if (!asking.includes(id) || out.some((p) => p.ask === id)) continue
+            if (!asking.includes(id)) continue
             const task = yield* board.task(id).pipe(Effect.option)
             if (Option.isSome(task) && task.value.state === "blocked") {
               out.push({ project: named, thread: t.root.id, ask: id, ...(about === undefined ? {} : { request: about }) })
@@ -185,10 +181,9 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
       }
       const approvedAlready = (version: string) =>
         refuse("approve", `${what} is approved already (PRD v${version}); its build tasks exist`)
-      /** The PRD version approved: the note's `ab.approved`, or this project's entry in the request root's. */
-      const approvedNow = board.thread(approvedOn).pipe(
-        Effect.map((t) => (request === undefined ? t.root.labels[label.approved] : approvedIn(t.root.labels[label.approved], project))),
-      )
+      /** The PRD version approved: the note's `ab.approved`, or the request root's `ab.approved.<project>`. */
+      const approvedLabel = request === undefined ? label.approved : approvedKey(project)
+      const approvedNow = board.thread(approvedOn).pipe(Effect.map((t) => t.root.labels[approvedLabel]))
       const already = yield* approvedNow
       if (already !== undefined) return yield* approvedAlready(already)
 
@@ -261,11 +256,9 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
           made.set(row.id, id)
           tasks.push({ row: row.id, id, agent })
         }
-        // Approved only once every row has its task: a failure before this can be run again.
-        const value = request === undefined
-          ? String(version)
-          : withApproved((yield* board.thread(approvedOn)).root.labels[label.approved], project, version)
-        yield* board.addLabels(approvedOn, { [label.approved]: value })
+        // Approved only once every row has its task: a failure before this can be run again. A request's
+        // root has one label per project, so approving two projects of one request at once keeps both.
+        yield* board.addLabels(approvedOn, { [approvedLabel]: String(version) })
         return { version, tasks }
       })
       // A failure or refusal gives the claim up, so approve can run again and finish what this one started.

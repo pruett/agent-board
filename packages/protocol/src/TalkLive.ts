@@ -485,8 +485,12 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         const project = root.labels[label.project]
         if (root.labels[label.phase] !== "review" || root.labels[label.row] === undefined || project === undefined) return
         if (parseNext(root.labels[label.next]).length > 0) return
-        const started = yield* startProjectReview(board, project, role, { whenReviewed: true })
-        if (Option.isSome(started)) yield* board.reply(id, `every task's review is done: the project's review is #${started.value}`)
+        // A request's rows close on their own: its closing review, when its last row is through review.
+        const request = root.labels[label.request]
+        const started = yield* startProjectReview(board, project, role, { whenReviewed: true, request })
+        if (Option.isSome(started)) {
+          yield* board.reply(id, `every task's review is done: the ${request === undefined ? "project" : `request #${request}`}'s review is #${started.value}`)
+        }
       })
 
     /** The labels a phase task carries to the next one: its row (and request), PRD version, PR, workspace and the like. */

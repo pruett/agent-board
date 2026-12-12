@@ -233,6 +233,9 @@ As built (packages/protocol Closing.ts, TalkLive.ts, TakeInLive.ts, ReadLive.ts 
   starts one review of the whole project: a review task with no `ab.row` in `p/<project>/work`,
   routed per `ab.close` (`[routes] review` at approval), its `ab.next` the phases after it (learn).
   It is posted under the id `ab:review:<project>`, so two reviews finishing at once start one.
+  A request approved from its own PRD (`ab.request` on its tasks) closes apart: once its rows are
+  reviewed, its own review starts (`ab:review:<project>:<request>`, labelled `ab.request`), merging
+  that request's PRs and closing the request; the project PRD's rows ignore request tasks.
 - `agent-board project review <name>` (owner or orchestrator; what the close intent runs) starts
   it at once, whatever the rows' state; it gives the same task when one exists.
 - Its prompt is review's `project.md`, with `{{prs}}`: one line per row's PR from the project's

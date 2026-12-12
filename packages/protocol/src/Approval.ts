@@ -6,8 +6,8 @@
  * builds before. Only the owner approves, whatever `strict` says.
  *
  * Every call may name a request (its task id in main): then the plan is that request's PRD
- * (`prd:<request>`) and approving labels the request's root approved in that project (`ab.approved`
- * = `<project>=<version>`, one entry per project) instead of the project's note, so each request is
+ * (`prd:<request>`) and approving labels the request's root approved in that project
+ * (`ab.approved.<project>` = the version, one label per project) instead of the project's note, so each request is
  * approved once per project, on its own (docs/adr/0001-per-request-prd.md). An approval ask records
  * which PRD it is about (`ab.request`), so approving one PRD answers only the asks about it.
  */

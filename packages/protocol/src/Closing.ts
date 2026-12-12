@@ -7,6 +7,12 @@
  * The phases and agents come from `ab.close` on the row's phase tasks (written at approval from
  * config.toml's `[pipeline]` and `[routes] review`). The task is posted under one id per project, so two reviews
  * finishing at once, or `project review` run twice, start one project review.
+ *
+ * A request's rows (tasks with `ab.request`, approved from its own PRD) close apart from the project's:
+ * once every row of that request is reviewed, the board starts the request's closing review
+ * (`ab:review:<project>:<request>`, labelled `ab.request`), which merges that request's PRs and closes
+ * the request. Each request is approved once per project, so each gets one. The project's PRD rows
+ * ignore request tasks and keep the one project review.
  */
 import { Effect, Option } from "effect"
 import type { Board, BoardTask, Labels, TaskId } from "./Board.ts"
@@ -20,19 +26,26 @@ import { nextValue, parseNext, phaseRole } from "./PlanSummary.ts"
  * One line per row's PR, for the project review's prompt (`{{prs}}`): `T1: <PR link> at <head> (task
  * #12, review completed)`, prefixed `#<request> ` for a request's row; a row with no PR recorded says so.
  */
-export const prsText = (report: ProjectReport): string =>
-  report.rows.length === 0
-    ? "No task of this project has a PR recorded."
-    : report.rows.map((r) =>
+export const prsText = (report: ProjectReport, request?: string): string => {
+  // A request's closing review lists only that request's rows; the project's, only the project PRD's.
+  const rows = report.rows.filter((r) => r.request === request)
+  return rows.length === 0
+    ? request === undefined ? "No task of this project has a PR recorded." : `No task of request #${request} has a PR recorded.`
+    : rows.map((r) =>
       `${r.request === undefined ? "" : `#${r.request} `}${r.row}: ${r.pr ?? "no PR recorded"}${r.head === undefined ? "" : ` at ${r.head}`} (task #${r.task}, ${r.phase} ${r.state})`
     ).join("\n")
+}
 
 /** The project's misses for learn's prompt (`{{misses}}`), one `- ` line each; a line saying so when there are none. */
 export const missesText = (report: ProjectReport): string =>
   report.misses.length === 0 ? "No failure, time-out, send-back or question was recorded." : report.misses.map((m) => `- ${m}`).join("\n")
 
-/** The id the project review's message is posted under: one per project. */
-export const projectReviewId = (project: string): string => `ab:review:${project}`
+/** The id the closing review's message is posted under: one per project, and one per request in it. */
+export const projectReviewId = (project: string, request?: string): string =>
+  request === undefined ? `ab:review:${project}` : `ab:review:${project}:${request}`
+
+/** Whether a task belongs to the request's scope: that request's (`ab.request`), or the project PRD's (none). */
+const inScope = (t: BoardTask, request: string | undefined) => t.labels[label.request] === request
 
 const closed = (t: BoardTask) => t.state === "canceled"
 
@@ -52,11 +65,11 @@ export const rowKey = (t: BoardTask): string | undefined => {
  * tasks in `p/<project>/work`, its latest task (a row sent back to build has a newer build task) is
  * a review, completed, with no phase after it. False when the project has no row tasks.
  */
-export const rowsReviewed = (tasks: ReadonlyArray<BoardTask>): boolean => {
+export const rowsReviewed = (tasks: ReadonlyArray<BoardTask>, request?: string): boolean => {
   const latest = new Map<string, BoardTask>()
   for (const t of tasks) {
     const row = rowKey(t)
-    if (row === undefined || t.labels[label.phase] === undefined || closed(t)) continue
+    if (row === undefined || t.labels[label.phase] === undefined || closed(t) || !inScope(t, request)) continue
     const seen = latest.get(row)
     if (seen === undefined || Number(t.id) > Number(seen.id)) latest.set(row, t)
   }
@@ -66,9 +79,9 @@ export const rowsReviewed = (tasks: ReadonlyArray<BoardTask>): boolean => {
   )
 }
 
-/** The project's review task when one was started; none otherwise. */
-export const projectReviewOf = (tasks: ReadonlyArray<BoardTask>): BoardTask | undefined =>
-  tasks.find((t) => t.labels[label.row] === undefined && t.labels[label.phase] === "review" && !closed(t))
+/** The closing review task of the project (of `request`, when named) when one was started; none otherwise. */
+export const projectReviewOf = (tasks: ReadonlyArray<BoardTask>, request?: string): BoardTask | undefined =>
+  tasks.find((t) => t.labels[label.row] === undefined && t.labels[label.phase] === "review" && !closed(t) && inScope(t, request))
 
 /**
  * Start the project's review: one task, made idempotently, routed per `close` (an `ab.close` value:
@@ -79,35 +92,35 @@ export const startProjectReview = (
   board: Board["Service"],
   project: string,
   from: Role,
-  options: { readonly whenReviewed: boolean },
+  options: { readonly whenReviewed: boolean; readonly request?: string | undefined },
 ): Effect.Effect<Option.Option<TaskId>, BoardError> =>
   Effect.gen(function*() {
+    const request = options.request
     const tasks = yield* board.listTasks(workChannel(project), { state: "all" })
-    const already = projectReviewOf(tasks)
+    const already = projectReviewOf(tasks, request)
     if (already !== undefined) return Option.some(already.id)
-    if (options.whenReviewed && !rowsReviewed(tasks)) return Option.none()
-    const close = tasks.map((t) => t.labels[label.close]).find((c) => c !== undefined)
+    if (options.whenReviewed && !rowsReviewed(tasks, request)) return Option.none()
+    const close = tasks.filter((t) => inScope(t, request)).map((t) => t.labels[label.close]).find((c) => c !== undefined)
     const phases = parseNext(close ?? "review:-")
     const [review, ...rest] = phases[0]?.phase === "review" ? phases : [{ phase: "review", agent: undefined }, ...phases]
     const labels: Labels = {
       ...taskLabels({ for: phaseRole("review"), from, kind: "assign", project: Option.some(project), parent: Option.none() }),
       [label.phase]: "review",
+      ...(request === undefined ? {} : { [label.request]: request }),
       ...(review!.agent === undefined ? {} : { [label.agent]: review!.agent }),
       ...(rest.length === 0 ? {} : { [label.next]: nextValue(rest) }),
     }
     // `ab.for` goes on last, once the task is whole, so no runner claims it half-labelled.
     const { [label.for]: forRole, ...early } = labels
-    const posted = yield* board.post(
-      workChannel(project),
-      `review of ${project}: every task's review is done. Ask the owner once to merge all its PRs, merge them in order, and close the project.`,
-      early,
-      projectReviewId(project),
-    ).pipe(
+    const text = request === undefined
+      ? `review of ${project}: every task's review is done. Ask the owner once to merge all its PRs, merge them in order, and close the project.`
+      : `review of request #${request} in ${project}: every task's review of this request is done. Ask the owner once to merge this request's PRs, merge them in order, and close the request (not the project).`
+    const posted = yield* board.post(workChannel(project), text, early, projectReviewId(project, request)).pipe(
       Effect.map(Option.some),
       Effect.catchIf((e) => e.code === "duplicate_id", () => Effect.succeed(Option.none())),
     )
     if (Option.isNone(posted)) {
-      const now = projectReviewOf(yield* board.listTasks(workChannel(project), { state: "all" }))
+      const now = projectReviewOf(yield* board.listTasks(workChannel(project), { state: "all" }), request)
       return Option.fromNullishOr(now?.id)
     }
     const task = yield* board.makeTask(posted.value.id)

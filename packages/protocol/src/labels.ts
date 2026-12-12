@@ -150,7 +150,8 @@ export const label = {
   approvalClaim: "ab.approval.claim",
   /**
    * Project note root (org context): the PRD version the owner approved. On a request's root in main,
-   * when its own PRD was approved (`approve --request`): `<project>=<version>`, one per project, space-separated.
+   * when its own PRD was approved (`approve --request`): one label per project, `ab.approved.<project>` =
+   * the version (`approvedKey`).
    */
   approved: "ab.approved",
   /**

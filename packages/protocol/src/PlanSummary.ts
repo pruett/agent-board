@@ -120,7 +120,8 @@ const list = (cell: string | undefined, split: RegExp): ReadonlyArray<string> =>
 /**
  * The Tasks table: its header's columns (by name, in any order), each row's cells with its line
  * index in the whole document, and what is wrong with it. The first table line must be the header,
- * naming at least id, what and files; without one no row is read. A row with an empty id is a problem.
+ * naming at least id, what and files; without one no row is read. A row with an empty id, or one
+ * holding a `/`, is a problem.
  */
 const tableOf = (prd: string) => {
   const lines = prd.split("\n")
@@ -152,6 +153,11 @@ const tableOf = (prd: string) => {
     const id = cells[columns.indexOf("id")] ?? ""
     if (id === "") {
       problems.push(`a Tasks row has no id: ${lines[at]!.trim()}`)
+      continue
+    }
+    // A request's rows are told apart by `<request>/<row>` (Closing.ts rowKey), so an id can't hold one.
+    if (id.includes("/")) {
+      problems.push(`Tasks row id ${id} has a '/': row ids can't contain one (use T1, T2, ...)`)
       continue
     }
     rows.push({ at, cells })

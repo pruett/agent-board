@@ -13,9 +13,12 @@ already".
 
 Each request may have its own PRD in the project's context channel, under the key
 `prd:<request task id>`, versioned like the project's. Its approval is recorded on the request's
-root, per project (`ab.approved` = `<project>=<version>`, space-separated, since one request can be
-triaged into several projects). Its build tasks carry `ab.request`, and so do the verify and review
-tasks after them; rows are told apart by (`ab.request`, `ab.row`). An approval ask about a request's
+root, one label per project (`ab.approved.<project>` = the version, since one request can be
+triaged into several projects, and two projects approved at once must not overwrite each other). Its build tasks carry `ab.request`, and so do the verify and review
+tasks after them; rows are told apart by (`ab.request`, `ab.row`), so a row id can't contain `/`. When a request's rows
+are all reviewed, the board starts that request's own closing review (`ab:review:<project>:<request>`,
+labelled `ab.request`), which merges that request's PRs and closes the request, not the project; the
+project's PRD rows keep the one project review (`ab:review:<project>`). An approval ask about a request's
 PRD carries `ab.request` too (set when the project holds `prd:<thread root>`), so approving one PRD
 answers only the asks about it. The CLI and gateway name it with
 `--request <id>` / `request`. Without a request, everything is as before: the project's PRD under

@@ -131,6 +131,15 @@ describe("plan summary: from the PRD", () => {
     expect(buildOrder(parseTasks("## Tasks\n\n| id | what | files | after | agent |\n|-|-|-|-|-|\n| A | x | f | Z | |\n").rows).problems).toEqual(["A runs after Z, which is not a row of Tasks"])
   })
 
+  test("a row id with a '/' is refused: a request's rows are told apart by <request>/<row> (T1 fix round 2)", () => {
+    const { rows, problems } = parseTasks("## Tasks\n\n| id | what | files | after | agent |\n|-|-|-|-|-|\n| 3/T1 | x | a.ts | | |\n| T2 | y | b.ts | | |\n")
+    expect(rows.map((r) => r.id)).toEqual(["T2"])
+    expect(problems).toEqual(["Tasks row id 3/T1 has a '/': row ids can't contain one (use T1, T2, ...)"])
+    expect(planSummary("export", 1, PRD.replace("| T1 |", "| 3/T1 |"), plan).problems).toContain(
+      "Tasks row id 3/T1 has a '/': row ids can't contain one (use T1, T2, ...)",
+    )
+  })
+
   test("the plan summary text: goal, open decisions, the swarm table with each phase's agent", () => {
     const r = planSummary("export", 3, PRD, plan)
     expect(r.problems).toEqual([])
@@ -666,7 +675,7 @@ describe("the gate per request: each request's PRD approved on its own (A2)", ()
 
     const doneA = await as("owner", Approval.use((x) => x.approve(P, plan, [], a.request)))
     expect(doneA).toMatchObject({ project: P, request: a.request, version: 1, answered: [a.planTask] })
-    expect((await rootLabels(a.request))["ab.approved"]).toBe(`${P}=1`)
+    expect((await rootLabels(a.request))[`ab.approved.${P}`]).toBe("1")
     // B's ask still waits: approving A answered only A's thread.
     expect((await as("owner", Approval.use((x) => x.pending()))).map((p) => p.ask)).toEqual([b.planTask])
 
@@ -705,9 +714,10 @@ describe("requests in one project stay apart: rows, asks, approvals, prompts and
   const P = "duo"
   const Q = "duo-beta"
   const R = "trio"
+  const S = "quad"
   const prd = (goal: string) => `## Goal *\n\n${goal}\n\n## Decisions *\n\n- none\n\n## Tasks *\n\n| id | what | files | after | agent |\n|----|------|-------|-------|-------|\n| T1 | ${goal} | backend/a.ts | - | |\n\n## Log\n`
   let tb: TestBoard
-  beforeAll(async () => { tb = await startBoard([P, Q, R]) })
+  beforeAll(async () => { tb = await startBoard([P, Q, R, S]) })
   afterAll(() => tb.close())
 
   type Opts = { task?: TaskId; project?: string }
@@ -736,7 +746,7 @@ describe("requests in one project stay apart: rows, asks, approvals, prompts and
     as("orchestrator", Talk.use((t) => t.ask(question, { approval: true })), { task: planTask, project })
 
   test("approving the project's PRD answers only its own ask; a request's ask keeps waiting and names --request", async () => {
-    for (const p of [P, Q, R]) await as("owner", Entries.use((e) => e.makeProject(p)))
+    for (const p of [P, Q, R, S]) await as("owner", Entries.use((e) => e.makeProject(p)))
     await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P }, prd("Project plan"), 0, "draft")))
     const x = await planned("Project plan", [P], false)
     await askApproval(x.planTask, P, "Approve the project plan?")
@@ -769,6 +779,30 @@ describe("requests in one project stay apart: rows, asks, approvals, prompts and
     expect(await as("owner", Approval.use((a) => a.pending()))).toEqual([])
   })
 
+  test("a plan task that asked about the project PRD, was answered and asks again about its request's PRD waits on the second ask only", async () => {
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: S }, prd("Quad project plan"), 0, "draft")))
+    const r = await planned("Quad request", [S], false)
+    // No prd:<request> yet: the first ask is about the project's PRD.
+    const first = await askApproval(r.planTask, S, "Approve the quad plan?")
+    expect(await as("owner", Approval.use((a) => a.pending()))).toEqual([{ project: S, thread: r.request, ask: r.planTask }])
+    await as("owner", Talk.use((t) => t.answer(first.id, "Please put this request in its own PRD instead.")))
+    await tb.takeIn(first.id as never)
+    await as("orchestrator", Board.use((b) => b.claim(r.planTask)), { project: S })
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: S, request: r.request }, prd("Quad request"), 0, "own PRD")))
+    await askApproval(r.planTask, S, "Approve the request's own plan?")
+
+    const waiting = [{ project: S, thread: r.request, ask: r.planTask, request: r.request }]
+    expect(await as("owner", Approval.use((a) => a.pending()))).toEqual(waiting)
+    // Approving the project's PRD answers nobody: the task waits on its request's PRD now.
+    const project = await as("owner", Approval.use((a) => a.approve(S, plan)))
+    expect(project.answered).toEqual([])
+    expect((await thread(r.request)).root.labels["ab.approval"]).toBe(S)
+    expect(await as("owner", Approval.use((a) => a.pending()))).toEqual(waiting)
+    const own = await as("owner", Approval.use((a) => a.approve(S, plan, [], r.request)))
+    expect(own.answered).toEqual([r.planTask])
+    expect(await as("owner", Approval.use((a) => a.pending()))).toEqual([])
+  })
+
   test("one request triaged into two projects is approved in each; a second approve in one is refused", async () => {
     const s = await planned("Shared plan", [P, Q], true)
     await askApproval(s.planTask, P, "Approve it in duo?")
@@ -777,7 +811,9 @@ describe("requests in one project stay apart: rows, asks, approvals, prompts and
     const beta = await as("owner", Approval.use((a) => a.approve(Q, plan, [], s.request)))
     expect(beta).toMatchObject({ project: Q, request: s.request, version: 1 })
     expect(beta.tasks).toHaveLength(1)
-    expect((await thread(s.request)).root.labels["ab.approved"]).toBe(`${P}=1 ${Q}=1`)
+    // One label per project on the request's root: both approvals persist.
+    expect((await thread(s.request)).root.labels).toMatchObject({ [`ab.approved.${P}`]: "1", [`ab.approved.${Q}`]: "1" })
+    expect((await thread(s.request)).root.labels["ab.approved"]).toBeUndefined()
     expect(JSON.stringify(await exit("owner", Approval.use((a) => a.approve(Q, plan, [], s.request)))))
       .toContain(`request #${s.request} in ${Q} is approved already (PRD v1)`)
   })
@@ -802,59 +838,115 @@ describe("requests in one project stay apart: rows, asks, approvals, prompts and
   })
 })
 
-describe("two requests' rows in one project: the project review waits for both (T1 fix round)", () => {
-  const P = "pair"
+describe("a closing review per request: each request's rows close on their own; the project PRD's apart (T1 fix round 2)", () => {
   const prd = (goal: string) => `## Goal *\n\n${goal}\n\n## Decisions *\n\n- none\n\n## Tasks *\n\n| id | what | files | after | agent |\n|----|------|-------|-------|-------|\n| T1 | ${goal} | backend/a.ts | - | |\n\n## Log\n`
+  const projects = ["pair", "pair-rev", "pair-mix"]
   let tb: TestBoard
-  beforeAll(async () => { tb = await startBoard([P]) })
+  beforeAll(async () => { tb = await startBoard(projects) })
   afterAll(() => tb.close())
 
   const layer = (role: Role, opts: { task?: TaskId; project?: string } = {}) => ApprovalLive.pipe(Layer.provideMerge(tb.as(role, opts)))
   const as = <A, E>(role: Role, effect: Effect.Effect<A, E, any>, opts: { task?: TaskId; project?: string } = {}) =>
     Effect.runPromise(effect.pipe(Effect.provide(layer(role, opts))) as Effect.Effect<A, E>)
-  const work = () => as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all" })))
-  const finish = async (request: TaskId, phase: string, text: string) => {
-    const t = (await work()).find((x) =>
-      x.labels["ab.request"] === request && x.labels["ab.phase"] === phase && (x.state === "ready" || x.state === "claimed")
+  const work = (P: string) => as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all" })))
+  /** Claim and finish the open task of `phase` for the request (the project PRD's, with none), its row's or the closing one. */
+  const finish = async (P: string, request: TaskId | undefined, phase: string, text: string, closing = false) => {
+    const t = (await work(P)).find((x) =>
+      x.labels["ab.request"] === request && x.labels["ab.phase"] === phase && (x.labels["ab.row"] === undefined) === closing &&
+      (x.state === "ready" || x.state === "claimed")
     )!
     const role = phase === "build" ? "implementer" : "reviewer"
     if (t.state === "ready") await as(role, Board.use((b) => b.claim(t.id)), { project: P })
     await as(role, Talk.use((talk) => talk.done(text)), { project: P, task: t.id })
     return t
   }
-  const projectReview = async () => (await work()).filter((t) => t.labels["ab.row"] === undefined && t.labels["ab.phase"] === "review")
+  const finishRow = async (P: string, request: TaskId | undefined, pr: number) => {
+    await finish(P, request, "build", `PR https://github.com/acme/api/pull/${pr} at 4f1c2a9e0b7d3c6a5e8f9b0a1c2d3e4f5a6b7c${pr}`)
+    await finish(P, request, "verify", "proven")
+    return finish(P, request, "review", "approve")
+  }
+  const closingReviews = async (P: string) => (await work(P)).filter((t) => t.labels["ab.row"] === undefined && t.labels["ab.phase"] === "review")
+  const approveRequest = async (P: string, goal: string) => {
+    const request = await tb.request(goal)
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P, request: request.id }, prd(goal), 0, "draft")))
+    await as("owner", Approval.use((x) => x.approve(P, plan, [], request.id)))
+    return request.id
+  }
 
-  test("B's T1 review done while A's T1 build is open starts no project review; A's done starts it", async () => {
+  test("B's rows done while A's build is open start B's closing review only; A's done start A's", async () => {
+    const P = projects[0]!
     await as("owner", Entries.use((e) => e.makeProject(P)))
-    const requests: Array<TaskId> = []
-    for (const goal of ["Pair A", "Pair B"]) {
-      const request = await tb.request(goal)
-      await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P, request: request.id }, prd(goal), 0, "draft")))
-      await as("owner", Approval.use((x) => x.approve(P, plan, [], request.id)))
-      requests.push(request.id)
-    }
-    const [a, b] = requests as [TaskId, TaskId]
+    const a = await approveRequest(P, "Pair A")
+    const b = await approveRequest(P, "Pair B")
 
-    await finish(b, "build", "PR https://github.com/acme/api/pull/7 at 4f1c2a9e0b7d3c6a5e8f9b0a1c2d3e4f5a6b7c8d")
-    const verify = await finish(b, "verify", "proven")
-    // verify and review carry the request, so B's row stays B's.
-    expect(verify.labels["ab.request"]).toBe(b)
-    const review = await finish(b, "review", "approve")
+    const review = await finishRow(P, b, 7)
     expect(review.labels).toMatchObject({ "ab.request": b, "ab.row": "T1" })
-    expect(await projectReview()).toEqual([])
-    const buildA = (await work()).find((t) => t.labels["ab.request"] === a && t.labels["ab.phase"] === "build")!
+    const [ofB, ...none] = await closingReviews(P)
+    expect(none).toEqual([])
+    expect(ofB!.labels).toMatchObject({ "ab.request": b, "ab.phase": "review", "ab.project": P })
+    expect(ofB!.text).toContain(`review of request #${b} in ${P}`)
+    expect(ofB!.text).toContain("close the request (not the project)")
+    const buildA = (await work(P)).find((t) => t.labels["ab.request"] === a && t.labels["ab.phase"] === "build")!
     expect(buildA.state).toBe("ready")
 
-    // The report keeps the two T1 rows apart.
+    // The report keeps the two T1 rows apart; B's closing review lists only B's PR.
     const report = await as("owner", Read.use((r) => r.report(P)))
     expect(report.rows.map((r) => [r.request, r.row, r.phase, r.state]).sort()).toEqual(
       [[a, "T1", "build", "ready"], [b, "T1", "review", "completed"]].sort(),
     )
-    expect(prsText(report)).toContain(`#${b} T1: https://github.com/acme/api/pull/7`)
+    expect(prsText(report, b)).toBe(`#${b} T1: https://github.com/acme/api/pull/7 at 4f1c2a9e0b7d3c6a5e8f9b0a1c2d3e4f5a6b7c7 (task #${review.id}, review completed)`)
+    expect(prsText(report, a)).toContain(`#${a} T1: no PR recorded`)
+    expect(prsText(report)).toBe("No task of this project has a PR recorded.")
 
-    await finish(a, "build", "PR https://github.com/acme/api/pull/8 at 4f1c2a9e0b7d3c6a5e8f9b0a1c2d3e4f5a6b7c8e")
-    await finish(a, "verify", "proven")
-    await finish(a, "review", "approve")
-    expect(await projectReview()).toHaveLength(1)
+    await finishRow(P, a, 8)
+    const all = await closingReviews(P)
+    expect(all.map((t) => t.labels["ab.request"]).sort()).toEqual([a, b].sort())
+  })
+
+  for (const [name, P] of [["A then B", projects[0]!], ["B then A", projects[1]!]] as const) {
+    test(`${name}: the first request finishes through its closing review, then the second is approved and gets its own`, async () => {
+      if (P === projects[1]) await as("owner", Entries.use((e) => e.makeProject(P)))
+      const first = await approveRequest(P, `${name} first`)
+      await finishRow(P, first, 11)
+      const [one] = (await closingReviews(P)).filter((t) => t.labels["ab.request"] === first)
+      expect(one!.state).toBe("ready")
+      await finish(P, first, "review", "merged #11; request closed", true)
+
+      const second = await approveRequest(P, `${name} second`)
+      const buildSecond = (await work(P)).find((t) => t.labels["ab.request"] === second && t.labels["ab.phase"] === "build")!
+      expect(buildSecond.state).toBe("ready")
+      // The first's closing review is done; the second has none until its rows are reviewed.
+      expect((await closingReviews(P)).filter((t) => t.labels["ab.request"] === second)).toEqual([])
+      await finishRow(P, second, 12)
+      const [two] = (await closingReviews(P)).filter((t) => t.labels["ab.request"] === second)
+      expect(two!.state).toBe("ready")
+      expect(two!.id).not.toBe(one!.id)
+      expect(two!.text).toContain(`review of request #${second} in ${P}`)
+    })
+  }
+
+  test("the project PRD's rows ignore a request's rows: each closes with its own review, the project's as before", async () => {
+    const P = projects[2]!
+    await as("owner", Entries.use((e) => e.makeProject(P)))
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P }, prd("Project plan"), 0, "draft")))
+    await as("owner", Approval.use((x) => x.approve(P, plan)))
+    const r = await approveRequest(P, "Mixed request")
+
+    // The request's T1 done first: its closing review, not the project's (whose T1 build is open).
+    await finishRow(P, r, 21)
+    expect((await closingReviews(P)).map((t) => t.labels["ab.request"])).toEqual([r])
+
+    await finishRow(P, undefined, 22)
+    const project = (await closingReviews(P)).filter((t) => t.labels["ab.request"] === undefined)
+    expect(project).toHaveLength(1)
+    expect(project[0]!.text).toBe(
+      `review of ${P}: every task's review is done. Ask the owner once to merge all its PRs, merge them in order, and close the project.`,
+    )
+    const report = await as("owner", Read.use((x) => x.report(P)))
+    expect(prsText(report)).toContain("T1: https://github.com/acme/api/pull/22")
+    expect(prsText(report)).not.toContain("pull/21")
+    expect(prsText(report, r)).not.toContain("pull/22")
+    // `project review` run again finds the project's own review, not the request's.
+    expect(await as("orchestrator", Approval.use((x) => x.reviewProject(P)))).toBe(project[0]!.id)
   })
 })

@@ -371,7 +371,7 @@ export const buildPhasePrompt = (input: PhasePromptInput): Result.Result<string,
       ? ""
       : section("Sent back", `Verify or review sent this task back. Its findings:\n\n<findings>\n${thread.returned.trim()}\n</findings>`),
     proof: thread?.proof?.trim() ?? "Verify recorded no proof on the board: every acceptance item is missing its evidence.",
-    prs: input.report === undefined ? "The board has no report of this project's PRs." : prsText(input.report),
+    prs: input.report === undefined ? "The board has no report of this project's PRs." : prsText(input.report, thread?.request),
     misses: input.report === undefined ? "The board has no report of this project's misses." : missesText(input.report),
     ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
     ...(input.thread === undefined ? {} : taskValues(input.thread, input.phases.intents)),
