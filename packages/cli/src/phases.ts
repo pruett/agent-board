@@ -6,7 +6,7 @@
  *                  [phases.<name>] takes, output, time_box   one table per phase
  *                  [intents.<intent>] meaning, goes_to, do    the six intents
  *     phases/<name>/prompt.md                            the phase's prompt
- *     phases/<name>/*.md                                 other files its prompt names (plan's prd.md)
+ *     phases/<name>/*.md                                 other files its prompt names (review's project.md)
  *     phases/<name>/skills/<skill>/SKILL.md              the phase's skills (skills.ts)
  *
  * `agent-board config init` writes them from the template (packages/cli/template/); `--update` adds
@@ -87,7 +87,7 @@ const loadPhase = (name: string, table: unknown, configPath: string, dir: string
     const decoded = Schema.decodeUnknownResult(PhaseTable)(table)
     if (Result.isFailure(decoded)) return yield* failed(`phase ${name}: ${where}: ${oneLine(decoded.failure)}; ${updateHint}`)
     const md = yield* readMarkdown(dir)
-    // The files the template gives this phase are required: plan's prd.md, review's project.md.
+    // The files the template gives this phase are required: review's project.md.
     const needed = ["prompt.md", ...Object.keys(templateFiles).filter((f) => f.startsWith(`phases/${name}/`)).map((f) => path.basename(f))]
     const lacking = [...new Set(needed)].filter((file) => md[file] === undefined)
     if (lacking.length > 0) {

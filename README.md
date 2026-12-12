@@ -193,7 +193,7 @@ repo:
                        [pipeline] order · [phases.<name>] takes/output/time_box · [intents.<name>]
   config.schema.json   written by agent-board config init, for editors
   phases/
-    plan/prompt.md  plan/prd.md
+    plan/prompt.md
     build/prompt.md
     verify/prompt.md
     review/prompt.md  review/project.md
@@ -290,7 +290,7 @@ still apply, under the file's own `roles`. Roles themselves are fixed by the pro
 
 **Phases** (docs/design/phases.md): plan → build → verify → review → learn, each a
 `[phases.<name>]` table in `config.toml` (`takes`, `output`, `time_box`) and a folder
-`~/.config/agent-board/phases/<name>/` (`prompt.md`; plan's `prd.md`, the PRD template; review's
+`~/.config/agent-board/phases/<name>/` (`prompt.md`, plan's with the PRD template inline; review's
 `project.md`, the prompt of the project's review, used for a phase task with no Tasks row; any
 `skills/<skill>/SKILL.md`). The order is `[pipeline] order` and the intents (`meaning`, `goes_to`,
 `do`) are `[intents.<intent>]`, both in `config.toml`. A new table with its folder adds a phase.

@@ -27,7 +27,7 @@ Five phases, in this default order (`[pipeline] order` in config.toml):
                              [intents.<name>] meaning (Jev's criteria), goes_to, do
         config.schema.json   written by config init, for editors
         phases/
-          plan/prompt.md  plan/prd.md
+          plan/prompt.md
           build/prompt.md
           verify/prompt.md
           review/prompt.md  review/project.md
@@ -72,7 +72,7 @@ Five phases, in this default order (`[pipeline] order` in config.toml):
 - Commands: `prd show`, `prd update --reason --file`, `prd append <section> <text>`. Every
   write names the version it read; a stale write is refused (re-read and retry).
 - A PRD write posts a notice to every running task in the project: "PRD v3 → v4: <reason>".
-- PRD template (`phases/plan/prd.md`, sections marked * are required to move on): Source*,
+- PRD template (inline in `phases/plan/prompt.md`, sections marked * are required to move on): Source*,
   Goal*, Kind*, Acceptance, Scope, Verify plan, Decisions*, Design, Research notes, Unknowns,
   Tasks*, Log. Tasks is one row per build task:
   `id | slice | what | files | after | agent | base | verify`. `parseTasks` reads columns by name;

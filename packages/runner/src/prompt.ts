@@ -314,7 +314,7 @@ export const uniqueSkills = (skills: ReadonlyArray<Skill>): ReadonlyArray<Skill>
  *
  * Filled: `{{phase}}`; `{{routes}}` (from `[routes]` and `[agents]`); `{{other_intents}}` (each
  * intent's `do` from config.toml's [intents], those with one); `{{<stem>_template}}` for each other Markdown file
- * in the phase's folder (`{{prd_template}}` from prd.md); `{{org_rules}}` (the org rules doc under
+ * in the phase's folder; `{{org_rules}}` (the org rules doc under
  * `## Org rules`; without one, the board's notes for the role; nothing when there are neither);
  * `{{prd}}` and `{{prd_version}}` (the project's current PRD); `{{open_projects}}` (an `## Open
  * projects` section, one `name: goal · ticket` line each); `{{skills}}` (`skillsText` for the

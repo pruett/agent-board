@@ -77,13 +77,14 @@ export class Approval extends Context.Service<Approval, {
   /**
    * The orchestrator (the plan) or the owner: start a PRD's build without the owner's approval
    * (`plan start`, PRD A4, D2, D3). Only when the PRD's `Gate:` line is `none`; a Gate naming a
-   * reserved action (deploy, secrets, spending, delete-remote, prod-write), or a missing or unknown
-   * one, is refused: "ask the owner: agent-board ask --approval". Makes the build tasks as `approve`
+   * reserved action (deploy, secrets, spending, delete-remote, prod-write) is refused: "ask the
+   * owner: agent-board ask --approval"; a missing or unknown one is refused with how to fix the line. Makes the build tasks as `approve`
    * does (then verify and review, as for any row), each labelled `ab.started-by` with the caller's
    * role, and replies in the request's thread in main (for the project's PRD, the thread the calling
    * task serves) naming the tasks and `agent-board cancel <task>`. It does not label the PRD
    * approved: "approved" stays the owner's word. Run again at the same PRD version, it gives the
-   * same tasks and posts no second notice; refused once approved, or started at another version.
+   * same tasks and posts no second notice. At a later PRD version, or after an approve, rows that
+   * have a build task keep it and only the other rows get one; refused when every row has its task.
    */
   start(project: string, plan: PlanRoutes, request?: TaskId): Effect.Effect<Started, ProtocolError>
   /** Owner only: the projects waiting on the owner's approval, oldest thread first; none for anyone else. */

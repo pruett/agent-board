@@ -175,7 +175,9 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
      * One build task per Tasks row of the PRD at `version`, after the rows its `after` names, each
      * carrying the phases after build: what `approve` and `start` both start. Tasks an earlier, failed
      * call made from another version of this PRD (never started) are withdrawn first; another
-     * request's tasks (or the project PRD's, for a request) are left alone.
+     * request's tasks (or the project PRD's, for a request) are left alone. With `have` (rows that
+     * have a build task already, from an earlier version), nothing is withdrawn and only the other
+     * rows get a task: a changed PRD adds work without replacing work under way.
      */
     const startRows = (
       project: string,
@@ -186,10 +188,11 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
       from: "owner" | "orchestrator",
       why: string,
       extra: Labels = {},
+      have: ReadonlyMap<string, TaskId> = new Map(),
     ) =>
       Effect.gen(function*() {
         const summed = planSummary(project, version, text, plan, request)
-        const stale = yield* board.listTasks(workChannel(project), { state: "open", labels: { [label.phase]: summed.phases[0]! } })
+        const stale = have.size > 0 ? [] : yield* board.listTasks(workChannel(project), { state: "open", labels: { [label.phase]: summed.phases[0]! } })
         for (const t of stale) {
           if (t.labels[label.request] !== request) continue
           if (t.labels[label.prdVersion] !== String(version) && t.labels[label.parent] === undefined) {
@@ -202,9 +205,10 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
         const ticketLabel: Labels = ticket !== undefined && /^([A-Z][A-Z0-9]*-\d+|#\d+)$/.test(ticket) ? { [label.ticket]: ticket } : {}
         // The phases that close the project once every row's review is done, carried on every phase task.
         const closing = projectPhases(plan.order).map((p) => ({ phase: p, agent: routeFor(plan.routes, p) }))
-        const made = new Map<string, TaskId>()
+        const made = new Map<string, TaskId>(have)
         const tasks: Array<{ row: string; id: TaskId; agent: string | undefined }> = []
         for (const row of order) {
+          if (have.has(row.id)) continue
           const [first, ...rest] = summed.phases
           const agent = agentFor(row, first!, plan.routes)
           const labels: Labels = {
@@ -326,7 +330,8 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
       if (role !== "owner" && role !== "orchestrator") {
         return yield* refuse(verb, `only the orchestrator (the plan) or the owner starts a plan; ${role === "lead" ? "a lead" : `an ${role}`} asks for approval (agent-board ask --approval)`)
       }
-      const noteId = yield* projectNoteOf(verb, project)
+      // Refused when there is no such open project.
+      yield* projectNoteOf(verb, project)
       if (request !== undefined) {
         const found = yield* board.task(request).pipe(Effect.option)
         if (Option.isNone(found)) return yield* refuse(verb, `there is no request #${request}`)
@@ -345,10 +350,7 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
           })),
         )
       const askOwner = "ask the owner: agent-board ask --approval"
-      const approvedOn = request ?? noteId
-      const approvedLabel = request === undefined ? label.approved : approvedKey(project)
-      const approved = (yield* board.thread(approvedOn)).root.labels[approvedLabel]
-      if (approved !== undefined) return yield* refuse(verb, `${what} is approved already (PRD v${approved}); its build tasks exist`)
+      const fixGate = `write the Gate line and save it: agent-board prd update${request === undefined ? "" : ` --request ${request}`}`
 
       const claim = yield* claimApproval(project, request, verb)
       const work = Effect.gen(function*() {
@@ -362,20 +364,26 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
           const why = checked.gate.kind === "gated"
             ? `says Gate: ${gateText(checked.gate)}, a reserved action`
             : checked.gateProblems.join("; ")
-          return yield* refuse(verb, `the PRD of ${what} (v${prd.version}) ${checked.gate.kind === "gated" ? why : `can't start: ${why}`}; ${askOwner}`)
+          return yield* refuse(verb, `the PRD of ${what} (v${prd.version}) ${checked.gate.kind === "gated" ? `${why}; ${askOwner}` : `can't start: ${why}; ${fixGate}`}`)
         }
         if (checked.problems.length > 0) {
           return yield* refuse(verb, `the PRD of ${what} (v${prd.version}) is not ready: ${checked.problems.join("; ")}`)
         }
-        // Started once per PRD: a build of another PRD version (started or approved before) is refused, not replaced.
+        // The PRD changes as the work goes: a row that has a build task (approved, or started at an
+        // earlier version, whatever its state) keeps it, and a later start makes tasks only for the other rows.
         const earlier = yield* board.listTasks(workChannel(project), { state: "all", ...(request === undefined ? {} : { labels: { [label.request]: request } }) })
-        const other = earlier.find((t) =>
-          t.labels[label.request] === request && t.labels[label.row] !== undefined && t.labels[label.prdVersion] !== String(prd.version)
-        )
-        if (other !== undefined) {
-          return yield* refuse(verb, `${what} was started already at PRD v${other.labels[label.prdVersion]} (#${other.id}); a change goes to the owner (${askOwner})`)
+        const have = new Map<string, TaskId>()
+        for (const t of earlier) {
+          const row = t.labels[label.row]
+          if (t.labels[label.request] !== request || row === undefined || t.labels[label.phase] !== checked.phases[0]) continue
+          // This version's own started tasks are made again by id (a start run twice gives the same tasks).
+          if (t.labels[label.prdVersion] === String(prd.version) && t.labels[label.startedBy] !== undefined) continue
+          have.set(row, t.id)
         }
-        const tasks = yield* startRows(project, plan, request, prd.version, prd.text, "orchestrator", `start of ${what}`, { [label.startedBy]: role })
+        if (have.size > 0 && checked.swarm.every((line) => have.has(line.row.id))) {
+          return yield* refuse(verb, `every row of ${what}'s Tasks (PRD v${prd.version}) has its build task already: there is nothing to start`)
+        }
+        const tasks = yield* startRows(project, plan, request, prd.version, prd.text, "orchestrator", `start of ${what}`, { [label.startedBy]: role }, have)
         return { version: prd.version, tasks }
       })
       const { version, tasks } = yield* work.pipe(Effect.ensuring(Effect.ignore(board.addLabels(claim, { [label.retired]: "yes" }))))

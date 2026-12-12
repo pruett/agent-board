@@ -7,7 +7,6 @@
 import { Result } from "effect"
 import configText from "../template/config.toml" with { type: "text" }
 import planPrompt from "../template/phases/plan/prompt.md" with { type: "text" }
-import planPrd from "../template/phases/plan/prd.md" with { type: "text" }
 import buildPrompt from "../template/phases/build/prompt.md" with { type: "text" }
 import verifyPrompt from "../template/phases/verify/prompt.md" with { type: "text" }
 import reviewPrompt from "../template/phases/review/prompt.md" with { type: "text" }
@@ -27,7 +26,6 @@ export const templateConfig: Readonly<Record<string, unknown>> = Result.getOrThr
 /** The template's other files, by their path in the folder. */
 export const templateFiles: Readonly<Record<string, string>> = {
   "phases/plan/prompt.md": planPrompt,
-  "phases/plan/prd.md": planPrd,
   "phases/build/prompt.md": buildPrompt,
   "phases/verify/prompt.md": verifyPrompt,
   "phases/review/prompt.md": reviewPrompt,

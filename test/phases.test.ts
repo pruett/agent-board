@@ -78,8 +78,8 @@ describe("phases", () => {
         expect(phase.prompt.length).toBeGreaterThan(0)
       }
       expect(set.phases.build!.config.time_box).toBe("45m")
-      expect(Object.keys(set.phases.plan!.files)).toEqual(["prd"])
-      expect(set.phases.plan!.files.prd).toContain("Tasks*         One row per build task: id | slice | what | files | after | agent | base | verify.")
+      expect(Object.keys(set.phases.plan!.files)).toEqual([])
+      expect(set.phases.plan!.prompt).toContain("Tasks*         One row per build task: id | slice | what | files | after | agent | base | verify.")
       expect(Object.keys(set.phases.review!.files)).toEqual(["project"])
     })
 
