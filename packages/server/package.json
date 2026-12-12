@@ -1,0 +1,17 @@
+{
+  "name": "@agent-board/server",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@agent-board/protocol": "workspace:*",
+    "@vercel/board": "0.74.1",
+    "effect": "4.2.1",
+    "pg": "^8.16.3"
+  }
+}

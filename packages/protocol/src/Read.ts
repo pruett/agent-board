@@ -1,165 +1,140 @@
-/**
- * Reading the board as the chain sees it: what waits for me, a project's task breakdown, one
- * task's history. Read only.
- */
-import { Context, type Effect, Schema, type Stream } from "effect"
-import { MessageId, TaskId, TaskState } from "./Board.ts"
-import { Role } from "./chain.ts"
+/** Read verbs: inbox, projectTasks, readThread, and projectReport. */
+import { Effect } from "effect"
+import { Board, type BoardTask } from "./Board.ts"
 import type { BoardError } from "./errors.ts"
+import {
+  Caller,
+  type ClosingTask,
+  label,
+  mainChannel,
+  projectChannel,
+  type ProjectReport,
+  type RowReport,
+  type Task,
+  type TaskId,
+  type Thread,
+  workChannel,
+} from "./model.ts"
+import { toTask } from "./tasks.ts"
 
-/** Why a task exists: the owner's request, an assignment, a question going up, or a child's failure raised to its parent. */
-export const TaskKind = Schema.Literals(["request", "assign", "ask", "failed"])
-export type TaskKind = typeof TaskKind.Type
+export const inbox = Effect.fn("Protocol.inbox")(function*(): Effect.fn.Return<ReadonlyArray<Task>, BoardError, Board | Caller> {
+  const caller = yield* Caller
+  const board = yield* Board
+  if (caller.role === "owner") {
+    const open = yield* board.listTasks(mainChannel, { state: "open" })
+    return open.filter((t) => Boolean(t.labels[label.asking] || t.labels[label.approval] || t.labels[label.for] === "owner")).map(toTask)
+  }
+  const channels = caller.project
+    ? [projectChannel(caller.project), workChannel(caller.project)]
+    : caller.role === "orchestrator"
+    ? [mainChannel, "p/"]
+    : ["p/"]
+  const out: Array<Task> = []
+  for (const ch of channels) {
+    const list = yield* board
+      .listTasks(ch, { state: "open", labels: { [label.for]: caller.role } })
+      .pipe(Effect.catchIf((e) => e.status === 403 || e.status === 404, () => Effect.succeed([])))
+    for (const t of list) out.push(toTask(t))
+  }
+  return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || Number(a.id) - Number(b.id))
+})
 
-/** Enough to name a task: its id and the channel it is in. */
-export class TaskRef extends Schema.Class<TaskRef>("@agent-board/protocol/TaskRef")({
-  id: TaskId,
-  channel: Schema.String,
-}) {}
+export const projectTasks = Effect.fn("Protocol.projectTasks")(function*(
+  project: string,
+  state: "open" | "all" = "open",
+): Effect.fn.Return<ReadonlyArray<Task>, BoardError, Board> {
+  const board = yield* Board
+  const [work, proj] = yield* Effect.all([
+    board.listTasks(workChannel(project), { state }).pipe(Effect.catchIf((e) => e.status === 404, () => Effect.succeed([]))),
+    board.listTasks(projectChannel(project), { state }).pipe(Effect.catchIf((e) => e.status === 404, () => Effect.succeed([]))),
+  ])
+  return [...proj, ...work].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || Number(a.id) - Number(b.id)).map(toTask)
+})
 
-/** A task in the chain's terms: who it is for, who made it, what it says, and where it stands. */
-export class Task extends Schema.Class<Task>("@agent-board/protocol/Task")({
-  id: TaskId,
-  channel: Schema.String,
-  for: Role,
-  from: Role,
-  kind: TaskKind,
-  project: Schema.Option(Schema.String),
-  /** The task it was assigned or asked from, if any. */
-  parent: Schema.Option(TaskId),
-  state: TaskState,
-  brief: Schema.String,
-  result: Schema.Option(Schema.String),
-}) {}
+const optionalRelatedTaskResult = Effect.fnUntraced(function*(id: TaskId | undefined, expectedPhase?: string) {
+  if (!id) return undefined
+  const prev = yield* Board.use((b) => b.task(id)).pipe(
+    Effect.catchIf((e) => e.status === 404, () => Effect.succeed(undefined)),
+  )
+  if (!prev || (expectedPhase && prev.labels[label.phase] !== expectedPhase)) return undefined
+  return prev.result
+})
 
-/** A task and the tasks assigned from it, all the way down. */
-export interface TaskTree {
-  readonly task: Task
-  readonly children: ReadonlyArray<TaskTree>
-}
+export const readThread = Effect.fn("Protocol.readThread")(function*(id: TaskId): Effect.fn.Return<Thread, BoardError, Board> {
+  const board = yield* Board
+  const [t, raw] = yield* Effect.all([board.task(id), board.thread(id)])
+  const messages = raw.replies.map((r) => ({
+    id: r.id,
+    from: r.labels[label.from] ?? r.author,
+    text: r.text,
+    at: r.at,
+  }))
+  const returned = yield* optionalRelatedTaskResult(t.labels[label.returned] as TaskId | undefined)
+  const proof = t.labels[label.phase] === "review"
+    ? yield* optionalRelatedTaskResult(t.labels[label.parent] as TaskId | undefined, "verify")
+    : undefined
 
-/** One line of a task's thread: who said it, when, and what. */
-export class ThreadMessage extends Schema.Class<ThreadMessage>("@agent-board/protocol/ThreadMessage")({
-  /** The message's id: what an agent names to pass on the owner's reply (answer --response). */
-  id: MessageId,
-  from: Schema.String,
-  at: Schema.DateTimeUtc,
-  text: Schema.String,
-}) {}
+  return {
+    task: toTask(t),
+    messages,
+    ...(returned ? { returned } : {}),
+    ...(proof ? { proof } : {}),
+  }
+})
 
-/** A task's whole record: the task and every message in its thread, oldest first. */
-export class Thread extends Schema.Class<Thread>("@agent-board/protocol/Thread")({
-  task: Task,
-  messages: Schema.Array(ThreadMessage),
-  /** The tasks assigned from this one, oldest first, each with where it stands and its result. */
-  assigned: Schema.optionalKey(Schema.Array(Task)),
-  /** A phase task's phase (`ab.phase`), when it is one. */
-  phase: Schema.optionalKey(Schema.String),
-  /** The git branch made for the task (`ab.branch`), when one was. */
-  branch: Schema.optionalKey(Schema.String),
-  /** Where the task's session works (`ab.workspace`), when set. */
-  workspace: Schema.optionalKey(Schema.String),
-  /** The project's ticket a build task's branch is named for (`ab.ticket`), when set. */
-  ticket: Schema.optionalKey(Schema.String),
-  /** The `[agents]` entry a phase task is routed to (`ab.agent`); absent when open for any bot. */
-  agent: Schema.optionalKey(Schema.String),
-  /** A phase task's PRD Tasks row (`ab.row`); absent on a project-level one (the project's review, learn). */
-  row: Schema.optionalKey(Schema.String),
-  /** The request whose PRD the task works from (`ab.request`); absent for the project's PRD. */
-  request: Schema.optionalKey(Schema.String),
-  /** What its branch is cut from (`ab.base`), when known. */
-  base: Schema.optionalKey(Schema.String),
-  /** The row's PR (`ab.pr`) and its head commit (`ab.head`), as build's or a later phase's `done` named them. */
-  pr: Schema.optionalKey(Schema.String),
-  head: Schema.optionalKey(Schema.String),
-  /** A build task verify or review sent back: that task's findings (its full failure result). */
-  returned: Schema.optionalKey(Schema.String),
-  /** A review task: the verify task's result it follows, the proof. */
-  proof: Schema.optionalKey(Schema.String),
-}) {}
+export const projectReport = Effect.fn("Protocol.projectReport")(function*(
+  project: string,
+): Effect.fn.Return<ProjectReport, BoardError, Board> {
+  const board = yield* Board
+  const [work, proj] = yield* Effect.all([
+    board.listTasks(workChannel(project), { state: "all" }).pipe(Effect.catchIf((e) => e.status === 404, () => Effect.succeed([]))),
+    board.listTasks(projectChannel(project), { state: "all" }).pipe(Effect.catchIf((e) => e.status === 404, () => Effect.succeed([]))),
+  ])
 
-/** One Tasks row of a project, as `report` reads it: its latest phase task and what happened on the way. */
-export class RowReport extends Schema.Class<RowReport>("@agent-board/protocol/RowReport")({
-  row: Schema.String,
-  /** The request whose PRD the row is of (`ab.request`); absent for the project's PRD. */
-  request: Schema.optionalKey(Schema.String),
-  /** The row's latest phase task, its phase and where it stands. */
-  task: TaskId,
-  phase: Schema.String,
-  state: TaskState,
-  pr: Schema.optionalKey(Schema.String),
-  head: Schema.optionalKey(Schema.String),
-  branch: Schema.optionalKey(Schema.String),
-  workspace: Schema.optionalKey(Schema.String),
-  /** Failures across the row's phase tasks (`ab.failures`), time-outs among them, and send-backs to build. */
-  failures: Schema.Number,
-  timedOut: Schema.Number,
-  returns: Schema.Number,
-}) {}
+  const latestByRow = new Map<string, BoardTask>()
+  const failuresByRow = new Map<string, number>()
+  const returnsByRow = new Map<string, number>()
+  const closing: Array<ClosingTask> = []
+  const misses: Array<string> = []
 
-/** A project-level phase task (the project's review, learn): its id, phase and where it stands. */
-export class ClosingTask extends Schema.Class<ClosingTask>("@agent-board/protocol/ClosingTask")({
-  task: TaskId,
-  phase: Schema.String,
-  state: TaskState,
-}) {}
+  for (const t of work) {
+    const phase = t.labels[label.phase]
+    if (!phase || t.state === "canceled") continue
+    const row = t.labels[label.row]
+    if (!row) {
+      closing.push({ task: t.id, phase, state: t.state })
+      continue
+    }
+    const prev = latestByRow.get(row)
+    if (!prev || Number(t.id) > Number(prev.id)) latestByRow.set(row, t)
+    const f = Number(t.labels[label.failures] ?? "0")
+    if (f > (failuresByRow.get(row) ?? 0)) failuresByRow.set(row, f)
+    const r = Number(t.labels[label.returns] ?? "0")
+    if (r > (returnsByRow.get(row) ?? 0)) returnsByRow.set(row, r)
+    if (t.state === "failed") misses.push(`${row} ${phase} #${t.id} failed${t.result ? `: ${t.result}` : ""}`)
+  }
 
-/**
- * A project read whole (`agent-board report --project`): one line per Tasks row, its project-level
- * tasks, and its misses, one line each: a failure, a time-out, a send-back to build, or a question
- * a phase task asked, with the task and its words.
- */
-export class ProjectReport extends Schema.Class<ProjectReport>("@agent-board/protocol/ProjectReport")({
-  project: Schema.String,
-  /** The request it is scoped to (`report --project <p> --request <r>`): only that request's tasks; absent, the whole project. */
-  request: Schema.optionalKey(Schema.String),
-  rows: Schema.Array(RowReport),
-  closing: Schema.Array(ClosingTask),
-  misses: Schema.Array(Schema.String),
-}) {}
+  for (const t of proj) {
+    const phase = t.labels[label.phase]
+    if (!phase || t.state === "canceled") continue
+    if (phase === "learn") closing.push({ task: t.id, phase, state: t.state })
+    if (t.labels[label.about]) misses.push(`escalated #${t.id} (about #${t.labels[label.about]}): ${t.text.split("\n")[0]}`)
+  }
 
-/** A question waiting on the owner: the task it holds up, the thread in main to answer in, and the question. */
-export class OwnerQuestion extends Schema.Class<OwnerQuestion>("@agent-board/protocol/OwnerQuestion")({
-  /** The task blocked on the answer (the orchestrator's request, or a question passed up to it). */
-  task: Task,
-  /** The owner's thread in main where the question was asked and the answer goes. */
-  thread: TaskId,
-  question: Schema.String,
-  at: Schema.DateTimeUtc,
-}) {}
+  const rows: Array<RowReport> = [...latestByRow.entries()]
+    .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+    .map(([row, t]) => ({
+      row,
+      task: t.id,
+      phase: t.labels[label.phase]!,
+      state: t.state,
+      ...(t.labels[label.agent] ? { agent: t.labels[label.agent] } : {}),
+      ...(t.labels[label.pr] ? { pr: t.labels[label.pr] } : {}),
+      ...(t.labels[label.head] ? { head: t.labels[label.head] } : {}),
+      ...(t.labels[label.branch] ? { branch: t.labels[label.branch] } : {}),
+      failures: failuresByRow.get(row) ?? 0,
+      returns: returnsByRow.get(row) ?? 0,
+    }))
 
-/** Something changed on the board: in this channel, to this task when it concerns one, at this time. */
-export class BoardChange extends Schema.Class<BoardChange>("@agent-board/protocol/BoardChange")({
-  channel: Schema.String,
-  /** The task the event concerns, when it concerns one. */
-  task: Schema.Option(TaskId),
-  at: Schema.DateTimeUtc,
-}) {}
-
-/** The read-only verbs: inbox, tree, thread, requests, watch. */
-export class Read extends Context.Service<Read, {
-  /**
-   * The open tasks addressed to the caller's role, in the channels it can see. For the owner: the
-   * tasks blocked on the owner's answer, each named in its thread in main (`ab.asking`).
-   */
-  inbox(): Effect.Effect<ReadonlyArray<Task>, BoardError>
-  /** A project's tasks as a tree, from the orchestrator's assignment down. */
-  tree(project: string): Effect.Effect<ReadonlyArray<TaskTree>, BoardError>
-  /** One task and its thread. */
-  thread(id: TaskId): Effect.Effect<Thread, BoardError>
-  /**
-   * Owner only: the orchestrator's tasks for the owner's threads, newest first; open ones and the
-   * closed ones from the last `days` (default 7). Any other role gets an empty list.
-   */
-  requests(days?: number): Effect.Effect<ReadonlyArray<Task>, BoardError>
-  /** A project's rows, project-level tasks and misses, from its phase tasks. Read only, open to every role. */
-  report(project: string, request?: string): Effect.Effect<ProjectReport, BoardError>
-  /** Owner only: the questions waiting on the owner, oldest first, with each one's text. Any other role gets none. */
-  questions(): Effect.Effect<ReadonlyArray<OwnerQuestion>, BoardError>
-  /**
-   * Every change the caller may see, from now on; ends only when the scope closes. Reconnects
-   * itself: a failed poll is retried with backoff from where the feed left off. A refusal (4xx)
-   * fails the stream.
-   */
-  watch(): Stream.Stream<BoardChange, BoardError>
-}>()("@agent-board/protocol/Read") {}
+  return { project, rows, closing, misses }
+})

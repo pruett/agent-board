@@ -7,9 +7,12 @@
     "./verbs": "./src/verbs.ts",
     "./errors": "./src/errors.ts"
   },
+  "scripts": {
+    "typecheck": "tsc -p ."
+  },
   "dependencies": {
-    "@agent-board/bot-tokens": "workspace:*",
     "@agent-board/protocol": "workspace:*",
+    "@agent-board/server": "workspace:*",
     "effect": "4.2.1"
   }
 }

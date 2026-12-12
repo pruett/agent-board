@@ -9,70 +9,25 @@
         "effect": "4.2.1",
       },
       "devDependencies": {
-        "@agent-board/board-server": "workspace:*",
-        "@agent-board/bot-tokens": "workspace:*",
         "@agent-board/cli": "workspace:*",
         "@agent-board/gateway": "workspace:*",
-        "@agent-board/host-headless": "workspace:*",
-        "@agent-board/host-herdr": "workspace:*",
-        "@agent-board/host-rex": "workspace:*",
         "@agent-board/protocol": "workspace:*",
-        "@agent-board/runner": "workspace:*",
-        "@board/auth-token": "workspace:*",
-        "@board/blob-fs": "workspace:*",
+        "@agent-board/server": "workspace:*",
         "@types/bun": "^1.4.5",
         "@types/node": "^24",
-        "experimental-a2": "0.24.0",
         "typescript": "^5.9.0",
-      },
-    },
-    "adapters/auth-token": {
-      "name": "@board/auth-token",
-      "dependencies": {
-        "@effect/platform-bun": "4.2.1",
-        "@vercel/board": "0.74.1",
-      },
-    },
-    "adapters/blob-fs": {
-      "name": "@board/blob-fs",
-      "dependencies": {
-        "@vercel/board": "0.74.1",
-      },
-    },
-    "packages/board-server": {
-      "name": "@agent-board/board-server",
-      "dependencies": {
-        "@board/auth-token": "workspace:*",
-        "@board/blob-fs": "workspace:*",
-        "@vercel/board": "0.74.1",
-        "effect": "4.2.1",
-        "pg": "^8.23.1",
-      },
-    },
-    "packages/bot-tokens": {
-      "name": "@agent-board/bot-tokens",
-      "dependencies": {
-        "@agent-board/protocol": "workspace:*",
-        "effect": "4.2.1",
-        "pg": "^8.23.1",
       },
     },
     "packages/cli": {
       "name": "@agent-board/cli",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "bin": {
         "agent-board": "src/main.ts",
       },
       "dependencies": {
-        "@agent-board/board-server": "workspace:*",
-        "@agent-board/bot-tokens": "workspace:*",
         "@agent-board/gateway": "workspace:*",
-        "@agent-board/host-headless": "workspace:*",
-        "@agent-board/host-herdr": "workspace:*",
-        "@agent-board/host-rex": "workspace:*",
         "@agent-board/protocol": "workspace:*",
-        "@agent-board/runner": "workspace:*",
-        "@board/auth-token": "workspace:*",
+        "@agent-board/server": "workspace:*",
         "@effect/platform-bun": "4.2.1",
         "effect": "4.2.1",
       },
@@ -80,29 +35,8 @@
     "packages/gateway": {
       "name": "@agent-board/gateway",
       "dependencies": {
-        "@agent-board/bot-tokens": "workspace:*",
         "@agent-board/protocol": "workspace:*",
-        "effect": "4.2.1",
-      },
-    },
-    "packages/host-headless": {
-      "name": "@agent-board/host-headless",
-      "dependencies": {
-        "@agent-board/runner": "workspace:*",
-        "effect": "4.2.1",
-      },
-    },
-    "packages/host-herdr": {
-      "name": "@agent-board/host-herdr",
-      "dependencies": {
-        "@agent-board/runner": "workspace:*",
-        "effect": "4.2.1",
-      },
-    },
-    "packages/host-rex": {
-      "name": "@agent-board/host-rex",
-      "dependencies": {
-        "@agent-board/runner": "workspace:*",
+        "@agent-board/server": "workspace:*",
         "effect": "4.2.1",
       },
     },
@@ -113,11 +47,13 @@
         "effect": "4.2.1",
       },
     },
-    "packages/runner": {
-      "name": "@agent-board/runner",
+    "packages/server": {
+      "name": "@agent-board/server",
       "dependencies": {
         "@agent-board/protocol": "workspace:*",
+        "@vercel/board": "0.74.1",
         "effect": "4.2.1",
+        "pg": "^8.16.3",
       },
     },
   },
@@ -125,27 +61,13 @@
     "@vercel/board@0.74.1": "patches/@vercel%2Fboard@0.74.1.patch",
   },
   "packages": {
-    "@agent-board/board-server": ["@agent-board/board-server@workspace:packages/board-server"],
-
-    "@agent-board/bot-tokens": ["@agent-board/bot-tokens@workspace:packages/bot-tokens"],
-
     "@agent-board/cli": ["@agent-board/cli@workspace:packages/cli"],
 
     "@agent-board/gateway": ["@agent-board/gateway@workspace:packages/gateway"],
 
-    "@agent-board/host-headless": ["@agent-board/host-headless@workspace:packages/host-headless"],
-
-    "@agent-board/host-herdr": ["@agent-board/host-herdr@workspace:packages/host-herdr"],
-
-    "@agent-board/host-rex": ["@agent-board/host-rex@workspace:packages/host-rex"],
-
     "@agent-board/protocol": ["@agent-board/protocol@workspace:packages/protocol"],
 
-    "@agent-board/runner": ["@agent-board/runner@workspace:packages/runner"],
-
-    "@board/auth-token": ["@board/auth-token@workspace:adapters/auth-token"],
-
-    "@board/blob-fs": ["@board/blob-fs@workspace:adapters/blob-fs"],
+    "@agent-board/server": ["@agent-board/server@workspace:packages/server"],
 
     "@effect/platform-bun": ["@effect/platform-bun@4.2.1", "", { "dependencies": { "@effect/platform-node-shared": "4.2.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-Qlb5gRX487De7gpTTcBkpBhkLqbX2LLF9PXkXDXu1Ayz6FQ7pmWc6396aa/6tGbf1rcOl5ETlprzsGQXMOflMw=="],
 
@@ -172,8 +94,6 @@
     "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
 
     "execa": ["execa@5.1.1", "", { "dependencies": { "cross-spawn": "^7.0.3", "get-stream": "^6.0.0", "human-signals": "^2.1.0", "is-stream": "^2.0.0", "merge-stream": "^2.0.0", "npm-run-path": "^4.0.1", "onetime": "^5.1.2", "signal-exit": "^3.0.3", "strip-final-newline": "^2.0.0" } }, "sha512-8uSpZZocAZRBAPIEINJj3Lo9HyGitllczc27Eh5YYojjMFMn8yHMDMaUHE2Jqfq05D/wucwI4JGURyXt1vchyg=="],
-
-    "experimental-a2": ["experimental-a2@0.24.0", "", { "peerDependencies": { "@earendil-works/pi-ai": "^1.0.2", "@earendil-works/pi-coding-agent": "^1.0.2", "@opentelemetry/api": "^1.9.0", "@upstash/qstash": "^2.11.0", "@vercel/queue": "*", "ai": "^7.0.0", "ioredis": "^5.4.0", "libfx": "^0.0.12", "pg": "^8.11.0", "react": "^19.0.0", "redis": "^5.8.0 || ^6.0.0" }, "optionalPeers": ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "@opentelemetry/api", "@upstash/qstash", "@vercel/queue", "ai", "ioredis", "libfx", "pg", "react", "redis"] }, "sha512-r9nCbSy6wvWdJBY+2wGqXi3h0UvQTAL4YZ708bp4Gul2es7R4Veg2NPsMDADqQqfgWGyUz8C3LNoKh+ge8qOTg=="],
 
     "get-stream": ["get-stream@6.0.1", "", {}, "sha512-ts6Wi+2j3jQjqi70w5AlN8DFnkSwC+MqmxEzdEALB2qXZYV3X/b1CTfgPLGJNMeAWxdPfU8FO1ms3NUfaHCPYg=="],
 

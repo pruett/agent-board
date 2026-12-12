@@ -1,69 +1,95 @@
-/** Shared pieces of every command: text in (inline, `--file`, or `-` for stdin), plain or JSON out. */
-import { Console, Effect, FileSystem, Option, Schema } from "effect"
+/** Shared CLI flags, text resolution (inline / --file / stdin `-`), and human output formatters. */
+import { readFileSync } from "node:fs"
+import { Console, Effect, Option } from "effect"
 import { Argument, Flag } from "effect/cli"
-import { type Task, Task as TaskSchema, type TaskTree } from "@agent-board/protocol"
+import type { ProjectReport, Task, Thread } from "@agent-board/protocol"
 import { Refused, Usage } from "./errors.ts"
 
-/** `--json`: print data instead of sentences. */
-export const json = Flag.Boolean("json").pipe(Flag.withDescription("Print JSON instead of plain text"), Flag.withDefault(false))
+export const jsonFlag = Flag.Boolean("json").pipe(Flag.withDescription("Print JSON"), Flag.withDefault(false))
+export const fileFlag = Flag.String("file").pipe(Flag.withDescription("Read text from file (or - for stdin)"), Flag.optional)
+export const projectFlag = Flag.String("project").pipe(Flag.withDescription("Project name"), Flag.optional)
+export const taskFlag = Flag.String("task").pipe(Flag.withDescription("Task ID"), Flag.optional)
+export const textArg = Argument.String("text").pipe(Argument.withDescription("Text (or - for stdin)"), Argument.optional)
 
-/** `--file <path>`: take the text from a file. */
-export const file = Flag.String("file").pipe(
-  Flag.withDescription("Read the text from this file"),
-  Flag.optional,
-)
+export const resolveText = Effect.fnUntraced(function*(
+  arg: Option.Option<string>,
+  file: Option.Option<string>,
+  label = "text",
+): Effect.fn.Return<string, Usage | Refused> {
+  const readStdin = () =>
+    Effect.tryPromise({
+      try: () => Bun.stdin.text(),
+      catch: (e) => new Refused({ message: `could not read stdin: ${e instanceof Error ? e.message : String(e)}` }),
+    })
+  if (Option.isSome(file)) {
+    if (Option.isSome(arg)) return yield* new Usage({ message: `pass ${label} or --file, not both` })
+    const text = file.value === "-"
+      ? yield* readStdin()
+      : yield* Effect.try({
+          try: () => readFileSync(file.value, "utf8"),
+          catch: (e) => new Refused({ message: `could not read ${file.value}: ${e instanceof Error ? e.message : String(e)}` }),
+        })
+    if (!text.trim()) return yield* new Usage({ message: `${label} is empty` })
+    return text
+  }
+  if (Option.isNone(arg)) return yield* new Usage({ message: `missing ${label} (pass it as an argument or --file)` })
+  const text = arg.value === "-" ? yield* readStdin() : arg.value
+  if (!text.trim()) return yield* new Usage({ message: `${label} is empty` })
+  return text
+})
 
-/** A text argument that may be left out when `--file` gives it, or `-` for stdin. */
-export const textArg = (name: string, description: string) =>
-  Argument.String(name).pipe(Argument.withDescription(`${description}; - reads stdin`), Argument.optional)
-
-/** The text from the argument, `--file`, or stdin; exactly one of them. */
-export const resolveText = (
-  name: string,
-  inline: Option.Option<string>,
-  path: Option.Option<string>,
-): Effect.Effect<string, Usage | Refused, FileSystem.FileSystem> =>
-  Effect.gen(function*() {
-    if (Option.isSome(inline) && Option.isSome(path)) {
-      return yield* new Usage({ message: `give the ${name} as an argument or with --file, not both` })
-    }
-    if (Option.isSome(path)) {
-      const fs = yield* FileSystem.FileSystem
-      return yield* fs.readFileString(path.value).pipe(
-        Effect.mapError(() => new Refused({ message: `could not read ${path.value}` })),
-      )
-    }
-    if (Option.isNone(inline)) return yield* new Usage({ message: `missing ${name}: give it as an argument, with --file, or - for stdin` })
-    if (inline.value === "-") {
-      return yield* Effect.tryPromise({
-        try: () => Bun.stdin.text(),
-        catch: () => new Refused({ message: "could not read stdin" }),
-      })
-    }
-    return inline.value
-  }).pipe(
-    Effect.flatMap((text) =>
-      text.trim() === "" ? Effect.fail(new Usage({ message: `the ${name} is empty` })) : Effect.succeed(text)
-    ),
-  )
-
-/** Print a value as JSON, one document. */
 export const printJson = (value: unknown) => Console.log(JSON.stringify(value, null, 2))
+export const firstLine = (s: string): string => s.split("\n")[0]!.trim()
 
-const taskCodec = Schema.toCodecJson(TaskSchema)
-
-/** A task as JSON, the protocol's own encoding. */
-export const taskJson = (task: Task): unknown => Schema.encodeSync(taskCodec)(task)
-
-/** A task tree as JSON: `{ task, children }` all the way down. */
-export const treeJson = (tree: TaskTree): unknown => ({ task: taskJson(tree.task), children: tree.children.map(treeJson) })
-
-/** The first line of a text, cut to `max` characters. */
-export const firstLine = (text: string, max = 100): string => {
-  const line = text.trim().split("\n")[0] ?? ""
-  return line.length > max ? line.slice(0, max - 1) + "…" : line
+export const taskLine = (t: Task): string => {
+  const tags = [
+    t.project,
+    t.phase,
+    t.row,
+    t.agent ? `@${t.agent}` : undefined,
+    t.awaitingApproval ? "awaiting approval" : undefined,
+  ].filter(Boolean).join(" · ")
+  return `#${t.id} [${t.state}]${tags ? ` (${tags})` : ""} ${firstLine(t.text)}`
 }
 
-/** One task on one line: `#12 assign lead→implementer [demo] ready: <brief>`. */
-export const taskLine = (t: Task): string =>
-  `#${t.id} ${t.kind} ${t.from}→${t.for}${Option.match(t.project, { onNone: () => "", onSome: (p) => ` [${p}]` })} ${t.state}: ${firstLine(t.brief)}`
+export const formatThread = (th: Thread): string => {
+  const lines = [
+    taskLine(th.task),
+    `from: ${th.task.from} -> ${th.task.for} in ${th.task.channel}`,
+    ...(th.task.pr ? [`pr: ${th.task.pr}${th.task.head ? ` (${th.task.head})` : ""}`] : []),
+    ...(th.task.branch ? [`branch: ${th.task.branch}${th.task.base ? ` (base ${th.task.base})` : ""}`] : []),
+    ...(th.task.result ? [`result: ${th.task.result}`] : []),
+    "",
+    th.task.text,
+  ]
+  if (th.returned) lines.push("", "## Returned findings", th.returned)
+  if (th.proof) lines.push("", "## Verify proof", th.proof)
+  if (th.messages.length > 0) {
+    lines.push("", "## Messages")
+    for (const m of th.messages) lines.push(`[${m.at}] ${m.from}: ${m.text}`)
+  }
+  return lines.join("\n")
+}
+
+export const formatReport = (r: ProjectReport): string => {
+  const lines = [`Report: ${r.project}`]
+  if (r.rows.length === 0) {
+    lines.push("  (no build rows yet)")
+  } else {
+    for (const row of r.rows) {
+      const extra = [row.agent, row.pr, row.failures ? `failures:${row.failures}` : undefined, row.returns ? `returns:${row.returns}` : undefined]
+        .filter(Boolean)
+        .join("  ")
+      lines.push(`  ${row.row}  #${row.task}  ${row.phase} [${row.state}]${extra ? `  ${extra}` : ""}`)
+    }
+  }
+  if (r.closing.length > 0) {
+    lines.push("", "Closing:")
+    for (const c of r.closing) lines.push(`  #${c.task}  ${c.phase} [${c.state}]`)
+  }
+  if (r.misses.length > 0) {
+    lines.push("", "Misses:")
+    for (const m of r.misses) lines.push(`  - ${m}`)
+  }
+  return lines.join("\n")
+}
