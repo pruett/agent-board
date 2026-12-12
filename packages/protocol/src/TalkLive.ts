@@ -250,8 +250,8 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
 
     /**
      * A question's default and when it is due (`ab.default`, `ab.due`), from the clock now and the
-     * owner's working day; none without a default. Refused with `approval` (the owner approves with
-     * a verb, not a reply) and when the default does not fit a label.
+     * owner's working day; none without a default. Refused with `approval` (only the owner approves:
+     * a default reply never does) and when the default does not fit a label.
      */
     const defaultLabels = (options: AskOptions) =>
       Effect.gen(function*() {
@@ -308,7 +308,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         const of = `${project}${request === undefined ? "" : ` --request ${request}`}`
         const text = project === undefined
           ? `${question}${defaultLine(withDefault)}`
-          : `approval for ${project}${request === undefined ? "" : `, request #${request}`}: ${question}\n\nRead it with \`agent-board plan show ${of}\`; approve with \`agent-board plan approve ${of}\` (\`--agent T2=<agent>\` to change a task's agent).`
+          : `approval for ${project}${request === undefined ? "" : `, request #${request}`}: ${question}\n\nRead it with \`agent-board plan show ${of}\`; reply \`approve\` here, or approve with \`agent-board plan approve ${of}\` (\`--agent T2=<agent>\` to change a task's agent).`
         yield* fits("ask", text, "❓ ")
         yield* board.block(id, summary(question))
         const approvalLabel: Labels = project === undefined ? {} : { [label.approval]: project }
@@ -355,7 +355,8 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
       const root = yield* ownerThread("relay", id)
       const pending = yield* board.thread(root).pipe(Effect.map((t) => askingIds(t.root.labels[label.asking])))
       if (!pending.includes(id)) return yield* refuse("relay", `#${id} is not waiting on the owner`)
-      // The owner's words, as the owner's reply naming the question: the take-in watch lets the task go, as for any reply.
+      // The owner's words, as the owner's reply naming the question: the take-in watch lets the task go, as for any reply,
+      // and an approval word ("approve") on an approval ask approves the plan, as the owner's own reply would.
       yield* board.reply(root, text, { [label.from]: "owner", [label.answers]: id, [label.via]: "orchestrator" })
     })
 

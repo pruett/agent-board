@@ -266,12 +266,24 @@ export const runner = Command.make(
     if (served.includes("orchestrator")) {
       yield* Effect.logInfo(classifier === undefined ? "no TypeSafe key: requests go in without a proposed intent" : "Jev proposes each request's intent")
     }
+    // The take-in watch approves a plan on the owner's plain reply with this machine's [routes] and
+    // pipeline order, read at each approve, as `plan approve` reads them.
+    const routes = config.agents().pipe(
+      Effect.mapError((e) => e.reason),
+      Effect.flatMap((a) =>
+        a.phases === undefined
+          ? Effect.fail(a.phasesError ?? "no phases loaded")
+          : Effect.succeed({ routes: a.file.routes ?? {}, order: a.phases.order })
+      ),
+    )
     // One claim loop per role, so each role's log lines and session slots read on their own.
     const each = served.map((role) =>
       runRunner.pipe(
         Effect.provide(Runner.layer({ ...config, roles: [role] })),
         Effect.provide(
-          protocolLayer(boardConfig, caller(role), claims, role === "orchestrator" ? classifier : undefined),
+          role === "orchestrator"
+            ? protocolLayer(boardConfig, caller(role), claims, classifier, routes)
+            : protocolLayer(boardConfig, caller(role), claims),
         ),
         Effect.annotateLogs({ serving: role }),
       )

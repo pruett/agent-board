@@ -9,6 +9,7 @@ import { prdTicket } from "./Doc.ts"
 import { Entries, projectOfNote, type Scope } from "./Entries.ts"
 import { NotAllowed } from "./errors.ts"
 import { askingIds, label, taskLabels } from "./internal.ts"
+import { OwnerApproval } from "./TakeIn.ts"
 import {
   agentFor,
   buildOrder,
@@ -316,3 +317,26 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
     return Approval.of({ summary, approve, pending, reviewProject })
   }),
 )
+
+/**
+ * Approval for the owner, from the take-in watch (PRD A1, U1): the watch runs in the orchestrator's
+ * runner, as the orchestrator, so approve runs here with the caller's role set to the owner, on the
+ * owner's own reply. `routes` are the machine's `[routes]` and pipeline order, read at each approve.
+ */
+export const OwnerApprovalLive = (
+  routes: Effect.Effect<PlanRoutes, string>,
+): Layer.Layer<OwnerApproval, never, Board | Caller | Entries> =>
+  Layer.effect(
+    OwnerApproval,
+    Effect.gen(function*() {
+      const caller = yield* Caller
+      const approval = yield* Approval.pipe(Effect.provide(ApprovalLive.pipe(Layer.provide(Caller.layer({ ...caller, role: "owner" })))))
+      return OwnerApproval.of({
+        approve: (project, request) =>
+          routes.pipe(
+            Effect.mapError((reason) => new NotAllowed({ role: "owner", verb: "approve", reason: `this machine has no plan routes: ${reason}` })),
+            Effect.flatMap((plan) => approval.approve(project, plan, [], request)),
+          ),
+      })
+    }),
+  )

@@ -19,6 +19,8 @@ import {
   BoardError,
   Caller,
   ReadLive,
+  approvalWords,
+  isApprovalWord,
 } from "@agent-board/protocol"
 import { TestClock } from "effect/testing"
 import { startBoard, type TestBoard } from "./support/protocol-board.ts"
@@ -541,5 +543,13 @@ describe("protocol-default-answers", () => {
     expect((await refused({ default: "  " })).reason).toContain("--default needs an answer")
     expect(await stateOf(id)).toBe("claimed")
     await Effect.runPromise(Talk.use((t) => t.done("ok")).pipe(Effect.provide(tb.as("orchestrator", { task: id }))))
+  })
+})
+
+describe("the owner's approval words (PRD D1)", () => {
+  test("the whole trimmed reply, case and trailing punctuation ignored; anything longer is an answer", () => {
+    for (const yes of ["approve", "Approved", " YES ", "ok.", "Go!", "lgtm!!", "Approve."]) expect(isApprovalWord(yes)).toBe(true)
+    for (const no of ["yes but use B", "approve it", "okay", "go ahead", "", "not ok", "¿ok"]) expect(isApprovalWord(no)).toBe(false)
+    expect(approvalWords).toEqual(["approve", "approved", "yes", "ok", "go", "lgtm"])
   })
 })
