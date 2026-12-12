@@ -1,8 +1,9 @@
 /**
  * Closing a project (docs/design/phases.md, "Review: per PR, then the project"): once every Tasks
  * row's review is done, the board starts one project-level review task (no `ab.row`) in
- * `p/<project>/work`. That session asks the owner once for all the PRs, merges them, and closes the
- * loop; its `done` starts the phases after it (learn) like any phase task, from `ab.next`.
+ * `p/<project>/work`. That session merges all the PRs and closes the loop: with the project's `merge`
+ * setting `auto` (org rule Q2, 2026-12-11) without asking, else (`owner`, the default) on the owner's
+ * one yes for them all, the mode written on the task as `ab.merge`; its `done` starts the phases after it (learn) like any phase task, from `ab.next`.
  *
  * The phases and agents come from `ab.close` on the row's phase tasks (written at approval from
  * config.toml's `[pipeline]` and `[routes] review`). The task is posted under one id per project, so two reviews
@@ -17,6 +18,7 @@
 import { Effect, Option } from "effect"
 import type { Board, BoardTask, Labels, TaskId } from "./Board.ts"
 import { type Role, workChannel } from "./chain.ts"
+import { mergeModeOf } from "./EntriesLive.ts"
 import type { BoardError } from "./errors.ts"
 import { label, taskLabels } from "./internal.ts"
 import type { ProjectReport } from "./Read.ts"
@@ -94,7 +96,8 @@ export const projectReviewOf = (tasks: ReadonlyArray<BoardTask>, request?: strin
 /**
  * Start the project's review: one task, made idempotently, routed per `close` (an `ab.close` value:
  * `review:codex learn:-`); open for any bot when no value names an agent. With `whenReviewed`, only
- * once every row's review is done. Returns the task, or none when it was not started.
+ * once every row's review is done. Its text and `ab.merge` follow the project's `merge` setting: `auto`
+ * merges without asking the owner; `owner` asks them once. Returns the task, or none when it was not started.
  */
 export const startProjectReview = (
   board: Board["Service"],
@@ -109,20 +112,25 @@ export const startProjectReview = (
     if (already !== undefined) return Option.some(already.id)
     if (options.whenReviewed && !rowsReviewed(tasks, request)) return Option.none()
     const close = tasks.filter((t) => inScope(t, request)).map((t) => t.labels[label.close]).find((c) => c !== undefined)
+    const merge = yield* mergeModeOf(board, project)
     const phases = parseNext(close ?? "review:-")
     const [review, ...rest] = phases[0]?.phase === "review" ? phases : [{ phase: "review", agent: undefined }, ...phases]
     const labels: Labels = {
       ...taskLabels({ for: phaseRole("review"), from, kind: "assign", project: Option.some(project), parent: Option.none() }),
       [label.phase]: "review",
+      [label.merge]: merge,
       ...(request === undefined ? {} : { [label.request]: request }),
       ...(review!.agent === undefined ? {} : { [label.agent]: review!.agent }),
       ...(rest.length === 0 ? {} : { [label.next]: nextValue(rest) }),
     }
     // `ab.for` goes on last, once the task is whole, so no runner claims it half-labelled.
     const { [label.for]: forRole, ...early } = labels
+    const how = merge === "auto"
+      ? (prs: string) => `Merge ${prs} in the tasks' after order without asking the owner, read each merge back,`
+      : (prs: string) => `Ask the owner once to merge ${prs}, merge them in order,`
     const text = request === undefined
-      ? `review of ${project}: every task's review is done. Ask the owner once to merge all its PRs, merge them in order, and close the project.`
-      : `review of request #${request} in ${project}: every task's review of this request is done. Ask the owner once to merge this request's PRs, merge them in order, and close the request (not the project).`
+      ? `review of ${project}: every task's review is done. ${how("all its PRs")} and close the project.`
+      : `review of request #${request} in ${project}: every task's review of this request is done. ${how("this request's PRs")} and close the request (not the project).`
     const posted = yield* board.post(workChannel(project), text, early, projectReviewId(project, request)).pipe(
       Effect.map(Option.some),
       Effect.catchIf((e) => e.code === "duplicate_id", () => Effect.succeed(Option.none())),

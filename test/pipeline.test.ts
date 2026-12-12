@@ -4,8 +4,8 @@
  * ab.phase choosing the prompt with no role setting, the worktree written on the build task and
  * inherited by verify and review, and claims only for agents this machine runs. Then one owner
  * request on a real board in memory, with runners on a fake host and the test playing each agent:
- * plan → approval → two builds → verify → review; and a one-line request that goes to merged with
- * no owner action (Gate none, plan start).
+ * plan → approval → two builds → verify → review; a one-line request that goes to closed with no
+ * owner action (Gate none, plan start, merge = auto); and one in a merge = owner project, still asked.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
@@ -430,30 +430,31 @@ describe("pipeline: one owner request, end to end on the board", () => {
     expect(t1Tasks.map((t) => t.labels["ab.phase"]).sort()).toEqual(["build", "review", "verify"])
   }, 60_000)
 
-  test("A9: a one-line request goes to merged with no owner action: a short PRD with Gate none, plan start, build → verify → review", async () => {
-    const LINE = "Fix the typo in the README's first line"
-    const SHORT = [
+  /**
+   * One line from the owner, run as A9 runs it: Jev's take-in, a short PRD with Gate: none started
+   * without asking, then build → verify → review on their own, each reviewer approving (PRD D5). Ends
+   * when the request's closing review is started; returns it, its session and the owner's replies.
+   */
+  const oneLine = async (line: string, pr: number) => {
+    const short = [
       "## Source *", "", "The owner's one-line request.", "", "## Goal *", "", "The README's first line reads right.", "",
       "## Kind *", "", "chore, short", "", "Gate: none (docs only)", "",
       "## Acceptance", "", "- A1. README.md's first line has no typo. Check: head -1 README.md", "",
       "## Tasks *", "", "| id | what | files | after | agent |", "|----|------|-------|-------|-------|",
       "| T1 | Fix the typo | README.md | - | claude |", "", "## Log", "",
     ].join("\n")
-    const owners = async (request: TaskId) =>
-      (await as("owner", Board.use((b) => b.thread(request)))).replies.filter((r) => r.labels["ab.from"] === "owner")
-
     // The owner's one line is the only thing the owner does.
-    const posted = await as("owner", Talk.use((t) => t.request(LINE)))
+    const posted = await as("owner", Talk.use((t) => t.request(line)))
     const request = posted.id as TaskId
     const jev = Layer.succeed(Classifier, Classifier.of({ propose: () => Effect.succeed(Option.some({ intent: "work" as const, probability: 0.97, project: Option.some(P) })) }))
     await Effect.runPromise(TakeIn.use((i) => i.thread(MessageId.make(posted.id))).pipe(Effect.provide(TakeInLive.pipe(Layer.provide(Layer.merge(tb.boardAs("orchestrator"), jev))))))
     const planSession = await waitFor("the plan session", () => sessions(request)[0])
-    expect(planSession.prompt).toContain(`<owner_request>\n${LINE}\n</owner_request>`)
+    expect(planSession.prompt).toContain(`<owner_request>\n${line}\n</owner_request>`)
     expect(planSession.prompt).toContain("`agent-board plan start <project>`")
 
     // The plan agent sizes it short, writes Gate: none, and starts it without asking.
     await as("orchestrator", Talk.use((t) => t.triage({ intent: "work", summary: "README typo", projects: [P] })), { task: request })
-    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P, request }, SHORT, 0, "short plan")))
+    await as("orchestrator", Entries.use((e) => e.docUpdate({ project: P, request }, short, 0, "short plan")))
     const started = await as("orchestrator", Approval.use((a) => a.start(P, plan, request)), { task: request })
     expect(started.tasks.map((t) => [t.row, t.agent])).toEqual([["T1", "claude"]])
     const t1 = started.tasks[0]!.id
@@ -466,23 +467,74 @@ describe("pipeline: one owner request, end to end on the board", () => {
     // Build, verify and review run on their own; the reviewer's approve merges (PRD D5).
     const build = await waitFor("the build session", () => sessions(t1)[0])
     expect(build.prompt.startsWith("You are at the build phase of agent-board.")).toBe(true)
-    await as("implementer", Talk.use((t) => t.done("PR https://github.com/acme/shop/pull/9 opened at 9a8b7c6; checks pass")), { project: P, task: t1 })
+    await as("implementer", Talk.use((t) => t.done(`PR https://github.com/acme/shop/pull/${pr} opened at 9a8b7c6; checks pass`)), { project: P, task: t1 })
     for (const [phase, result] of [["verify", "verified"], ["review", "approve: merged to main at 9a8b7c6"]] as const) {
       const next = await waitFor(`the ${phase} task`, async () =>
-        (await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all", labels: { "ab.request": request, "ab.phase": phase } }))))[0])
+        (await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all", labels: { "ab.request": request, "ab.phase": phase, "ab.row": "T1" } }))))[0])
       const session = await waitFor(`the ${phase} session`, () => sessions(next.id)[0])
       expect(session.prompt.startsWith(`You are at the ${phase} phase of agent-board.`)).toBe(true)
       await as("reviewer", Talk.use((t) => t.done(result)), { project: P, task: next.id as TaskId })
     }
-
-    // Merged, and nothing ever waited on the owner: no approval or question for them, no reply from them.
     const rows = await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all", labels: { "ab.request": request, "ab.row": "T1" } })))
     expect(rows.map((t) => [t.labels["ab.phase"], t.state]).sort()).toEqual([["build", "completed"], ["review", "completed"], ["verify", "completed"]])
-    expect(await owners(request)).toEqual([])
+
+    // The row's review was the request's last: the board starts its closing review (no ab.row).
+    const closing = await waitFor("the request's closing review", async () =>
+      (await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all", labels: { "ab.request": request, "ab.phase": "review" } }))))
+        .find((t) => t.labels["ab.row"] === undefined))
+    const closingSession = await waitFor("the closing review session", () => sessions(closing.id)[0])
+    expect(closingSession.prompt.startsWith(`You are at the review phase of agent-board, for request #${request} in ${P} only`)).toBe(true)
+    return { request, closing, closingSession }
+  }
+
+  /** Every reply from the owner in these threads, and every task in the project asked as an owner call. */
+  const ownerTouches = async (threads: ReadonlyArray<TaskId>) => {
+    const replies = []
+    for (const id of threads) replies.push(...(await as("owner", Board.use((b) => b.thread(id)))).replies.filter((r) => r.labels["ab.from"] === "owner"))
+    const tasks = [
+      ...await as("owner", Board.use((b) => b.listTasks(`p/${P}/work`, { state: "all" }))),
+      ...await as("owner", Board.use((b) => b.listTasks(`p/${P}`, { state: "all" }))),
+    ]
+    return { replies, ownerCalls: tasks.filter((t) => t.labels["ab.owner-call"] !== undefined || t.labels["ab.for"] === "owner") }
+  }
+
+  test("A9: a one-line request goes to closed with no owner action: Gate none, plan start, build → verify → review, and the closing review merges without asking (merge = auto)", async () => {
+    await as("owner", Entries.use((e) => e.set({ project: P }, "merge", "auto")))
+    const { request, closing, closingSession } = await oneLine("Fix the typo in the README's first line", 9)
+
+    // merge = auto: the closing review merges in order without asking the owner, and its prompt says so.
+    expect(closing.labels["ab.merge"]).toBe("auto")
+    expect(closing.text).toContain("Merge this request's PRs in the tasks' after order without asking the owner, read each merge back, and close the request")
+    expect(closing.text).not.toContain("Ask the owner")
+    expect(closingSession.prompt).toContain("Your job is to merge them all without asking the owner, and close the loop.")
+    expect(closingSession.prompt).toContain("3. Merge in the order the tasks' \"after\" gives.")
+    expect(closingSession.prompt).not.toContain("--owner-call")
+
+    // The closing review merges and closes; learn, after it, runs on its own too.
+    await as("reviewer", Talk.use((t) => t.done(`merged https://github.com/acme/shop/pull/9; request #${request} closed`)), { project: P, task: closing.id as TaskId })
+    expect((await task(closing.id)).state).toBe("completed")
+    const learn = (await as("owner", Board.use((b) => b.listTasks(`p/${P}`, { state: "all", labels: { "ab.request": request, "ab.phase": "learn" } }))))[0]!
+    await waitFor("the learn session", () => sessions(learn.id)[0])
+    await as("orchestrator", Talk.use((t) => t.done("nothing to learn")), { project: P, task: learn.id as TaskId })
+    expect((await task(learn.id)).state).toBe("completed")
+
+    // Closed, and nothing ever waited on the owner: no approval, question or owner call, no reply from them.
     const root = (await as("owner", Board.use((b) => b.thread(request)))).root
     expect(root.labels["ab.approval"]).toBeUndefined()
     expect(root.labels["ab.asking"]).toBeUndefined()
     expect((await as("owner", Approval.use((a) => a.pending()))).filter((p) => p.thread === request)).toEqual([])
-    expect(rows.every((t) => t.labels["ab.owner-call"] === undefined)).toBe(true)
+    const touched = await ownerTouches([request, closing.id as TaskId, learn.id as TaskId])
+    expect(touched.replies).toEqual([])
+    expect(touched.ownerCalls).toEqual([])
+  }, 60_000)
+
+  test("a project with merge = owner still asks: the request's closing review asks the owner once (ask --owner-call) to merge", async () => {
+    await as("owner", Entries.use((e) => e.set({ project: P }, "merge", "owner")))
+    const { closing, closingSession } = await oneLine("Fix the typo in the README's second line", 10)
+    expect(closing.labels["ab.merge"]).toBe("owner")
+    expect(closing.text).toContain("Ask the owner once to merge this request's PRs, merge them in order, and close the request")
+    expect(closingSession.prompt).toContain("Your job is to ask the owner once to merge them all, merge them on the owner's yes, and close the loop.")
+    expect(closingSession.prompt).toContain("`agent-board ask --owner-call`")
+    expect(closingSession.prompt).toContain("3. On the owner's yes, merge in the order")
   }, 60_000)
 })

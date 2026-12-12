@@ -331,7 +331,8 @@ export const uniqueSkills = (skills: ReadonlyArray<Skill>): ReadonlyArray<Skill>
  * (verify's result, for review), `{{prs}}` (one line per row's PR, `prsText`) and `{{misses}}`
  * (`missesText`), both from `report`. What a project-level phase works on (`scopeValues`):
  * `{{review_scope}}`, `{{close_ticket}}`, `{{made_by}}`, `{{closed_scope}}` and `{{request_flag}}` (` --request <r>` for a
- * request's closing review and learn; nothing, and the old text, for the project's).
+ * request's closing review and learn; nothing, and the old text, for the project's). How the closing
+ * review merges (`mergeValues`, from its `ab.merge`): `{{merge_job}}`, `{{merge_ask}}` and `{{merge_start}}`.
  *
  * Which prompt: a phase task with no Tasks row (no `ab.row`; the project's review) gets the folder's
  * `project.md` when it has one; every other task gets `prompt.md`.
@@ -376,6 +377,7 @@ export const buildPhasePrompt = (input: PhasePromptInput): Result.Result<string,
     prs: input.report === undefined ? "The board has no report of this project's PRs." : prsText(input.report, thread?.request),
     misses: input.report === undefined ? "The board has no report of this project's misses." : missesText(input.report, thread?.request),
     ...scopeValues(thread),
+    ...mergeValues(thread),
     ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
     ...(input.thread === undefined ? {} : taskValues(input.thread, input.phases.intents)),
     ...(input.thread?.branch === undefined ? {} : { branch: input.thread.branch }),
@@ -430,6 +432,25 @@ const scopeValues = (thread: Thread | undefined): Record<string, string> => {
     request_flag: ` --request ${request}`,
   }
 }
+
+/**
+ * How the closing review merges, from its `ab.merge`: `auto` merges in order without asking the owner;
+ * anything else (`owner`, or none on an older task) asks the owner once for all the PRs, as before.
+ */
+const mergeValues = (thread: Thread | undefined): Record<string, string> =>
+  thread?.merge === "auto"
+    ? {
+      merge_job: "merge them all without asking the owner",
+      merge_ask: "This project merges verified and reviewed work without asking the owner (its `merge` setting\n" +
+        "   is auto): no `ask` for the merge. Go on to step 3.",
+      merge_start: "Merge",
+    }
+    : {
+      merge_job: "ask the owner once to merge them all, merge them on the owner's yes",
+      merge_ask: "Ask the owner once, for all the PRs together: `agent-board ask --owner-call` with one line\n" +
+        "   per PR (link, checks passed, threads resolved, flag state). Then stop.",
+      merge_start: "On the owner's yes, merge",
+    }
 
 /** The task's placeholders, and the classifier's proposal when its thread has one. */
 const taskValues = (thread: Thread, intents: IntentsFile): Record<string, string> => {

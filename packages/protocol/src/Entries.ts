@@ -19,13 +19,22 @@ export const Scope = Schema.Union([
 ])
 export type Scope = typeof Scope.Type
 
-/** The settings we know: the repo, a working directory per machine, and a model per role. None is required. */
+/**
+ * The settings we know: the repo, how the closing review merges (`merge`: `auto` merges without asking
+ * the owner, `owner`, the default, asks once), a working directory per machine, and a model per role.
+ * None is required.
+ */
 export const SettingKey = Schema.Union([
   Schema.Literal("repo"),
+  Schema.Literal("merge"),
   Schema.TemplateLiteral(["working_directory.", Schema.String]),
   Schema.TemplateLiteral([Role, ".model"]),
 ])
 export type SettingKey = typeof SettingKey.Type
+
+/** The `merge` setting's values: `auto` merges verified and reviewed work without asking the owner; `owner` asks once. */
+export const MergeMode = Schema.Literals(["auto", "owner"])
+export type MergeMode = typeof MergeMode.Type
 
 /** A setting: one key, one value. */
 export const Setting = Schema.Struct({ kind: Schema.Literal("setting"), key: SettingKey, value: Schema.String })

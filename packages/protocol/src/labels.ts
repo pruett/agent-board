@@ -161,4 +161,9 @@ export const label = {
    * carried to the phases after; on an approval ask, the request PRD it asks about. Absent for the project's PRD.
    */
   request: "ab.request",
+  /**
+   * A closing review task (the project's or a request's): how its PRs merge, from the project's `merge`
+   * setting when it started: `auto` (merge without asking the owner) or `owner` (ask the owner once).
+   */
+  merge: "ab.merge",
 } as const
