@@ -23,6 +23,17 @@ import {
   setRowAgent,
 } from "./PlanSummary.ts"
 
+/** A request root's `ab.approved` (`<project>=<version>`, one per project, space-separated): the version approved in `project`. */
+export const approvedIn = (value: string | undefined, project: string): string | undefined =>
+  (value ?? "").split(" ").flatMap((p) => {
+    const at = p.lastIndexOf("=")
+    return at > 0 && p.slice(0, at) === project ? [p.slice(at + 1)] : []
+  })[0]
+
+/** `value` with `project` approved at `version`, the other projects' entries kept. */
+export const withApproved = (value: string | undefined, project: string, version: number): string =>
+  [...(value ?? "").split(" ").filter((p) => p !== "" && p.slice(0, p.lastIndexOf("=")) !== project), `${project}=${version}`].join(" ")
+
 export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries> = Layer.effect(
   Approval,
   Effect.gen(function*() {
@@ -57,22 +68,29 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
       return planSummary(project, prd.version, prd.text, plan, request)
     })
 
-    /** The approval asks for a project (in one request's thread, when named) still waiting on the owner, in main. */
-    const waiting = (project?: string, request?: TaskId) =>
+    /**
+     * The approval asks still waiting on the owner, in main. With `of`, only those about that PRD: the
+     * project's (asks with no `ab.request`) or one request's (asks labelled with it, in its thread).
+     */
+    const waiting = (of?: { readonly project: string; readonly request: TaskId | undefined }) =>
       Effect.gen(function*() {
         const out: Array<PendingApproval> = []
         for (const t of yield* board.threads(mainChannel)) {
           const named = t.root.labels[label.approval]
-          if (named === undefined || (project !== undefined && named !== project)) continue
-          if (request !== undefined && t.root.id !== request) continue
+          if (named === undefined || (of !== undefined && named !== of.project)) continue
+          if (of?.request !== undefined && t.root.id !== of.request) continue
           const found = yield* board.thread(t.root.id)
           const asks = found.replies.filter((r) => r.labels[label.approval] === named && r.labels[label.about] !== undefined)
           const asking = askingIds(t.root.labels[label.asking])
           for (const a of asks) {
             const id = TaskId.make(a.labels[label.about]!)
+            const about = a.labels[label.request] === undefined ? undefined : TaskId.make(a.labels[label.request]!)
+            if (of !== undefined && about !== of.request) continue
             if (!asking.includes(id) || out.some((p) => p.ask === id)) continue
             const task = yield* board.task(id).pipe(Effect.option)
-            if (Option.isSome(task) && task.value.state === "blocked") out.push({ project: named, thread: t.root.id, ask: id })
+            if (Option.isSome(task) && task.value.state === "blocked") {
+              out.push({ project: named, thread: t.root.id, ask: id, ...(about === undefined ? {} : { request: about }) })
+            }
           }
         }
         return out
@@ -167,14 +185,18 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
       }
       const approvedAlready = (version: string) =>
         refuse("approve", `${what} is approved already (PRD v${version}); its build tasks exist`)
-      const already = (yield* board.thread(approvedOn)).root.labels[label.approved]
+      /** The PRD version approved: the note's `ab.approved`, or this project's entry in the request root's. */
+      const approvedNow = board.thread(approvedOn).pipe(
+        Effect.map((t) => (request === undefined ? t.root.labels[label.approved] : approvedIn(t.root.labels[label.approved], project))),
+      )
+      const already = yield* approvedNow
       if (already !== undefined) return yield* approvedAlready(already)
 
       // One approve per project (request) at a time, from before any --agent write to the last build task.
       const claim = yield* claimApproval(project, request)
       const work = Effect.gen(function*() {
         // An approve that finished while this one waited to claim.
-        const now = (yield* board.thread(approvedOn)).root.labels[label.approved]
+        const now = yield* approvedNow
         if (now !== undefined) return yield* approvedAlready(now)
         let prd = yield* entries.doc(scope)
         if (prd.version === 0) return yield* refuse("approve", `${what} has no PRD yet: the plan saves one, then asks for approval`)
@@ -240,7 +262,10 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
           tasks.push({ row: row.id, id, agent })
         }
         // Approved only once every row has its task: a failure before this can be run again.
-        yield* board.addLabels(approvedOn, { [label.approved]: String(version) })
+        const value = request === undefined
+          ? String(version)
+          : withApproved((yield* board.thread(approvedOn)).root.labels[label.approved], project, version)
+        yield* board.addLabels(approvedOn, { [label.approved]: value })
         return { version, tasks }
       })
       // A failure or refusal gives the claim up, so approve can run again and finish what this one started.
@@ -251,16 +276,19 @@ export const ApprovalLive: Layer.Layer<Approval, never, Board | Caller | Entries
       // The owner's reply to each approval ask, naming it: the take-in watch (TakeIn) wakes the task that asked.
       const answered: Array<TaskId> = []
       const list = tasks.map((t) => `${t.row} #${t.id} (${t.agent ?? "open"})`).join(", ")
-      for (const p of yield* waiting(project, request)) {
+      for (const p of yield* waiting({ project, request })) {
         yield* board.reply(p.thread, `approved ${what} at PRD v${version}: build started, ${list}`, {
           [label.from]: "owner",
           [label.answers]: p.ask,
         })
         answered.push(p.ask)
       }
+      // A thread stops showing as waiting on this project once none of its asks (about any PRD) still waits.
+      const still = (yield* waiting()).filter((p) => p.project === project && !answered.includes(p.ask))
       for (const t of yield* board.threads(mainChannel)) {
         if (request !== undefined && t.root.id !== request) continue
-        if (t.root.labels[label.approval] === project) yield* board.removeLabels(t.root.id, [label.approval])
+        if (t.root.labels[label.approval] !== project || still.some((p) => p.thread === t.root.id)) continue
+        yield* board.removeLabels(t.root.id, [label.approval])
       }
       return { project, ...(request === undefined ? {} : { request }), version, tasks, answered }
     })

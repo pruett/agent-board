@@ -65,6 +65,8 @@ export class Thread extends Schema.Class<Thread>("@agent-board/protocol/Thread")
   agent: Schema.optionalKey(Schema.String),
   /** A phase task's PRD Tasks row (`ab.row`); absent on a project-level one (the project's review, learn). */
   row: Schema.optionalKey(Schema.String),
+  /** The request whose PRD the task works from (`ab.request`); absent for the project's PRD. */
+  request: Schema.optionalKey(Schema.String),
   /** What its branch is cut from (`ab.base`), when known. */
   base: Schema.optionalKey(Schema.String),
   /** The row's PR (`ab.pr`) and its head commit (`ab.head`), as build's or a later phase's `done` named them. */
@@ -79,6 +81,8 @@ export class Thread extends Schema.Class<Thread>("@agent-board/protocol/Thread")
 /** One Tasks row of a project, as `report` reads it: its latest phase task and what happened on the way. */
 export class RowReport extends Schema.Class<RowReport>("@agent-board/protocol/RowReport")({
   row: Schema.String,
+  /** The request whose PRD the row is of (`ab.request`); absent for the project's PRD. */
+  request: Schema.optionalKey(Schema.String),
   /** The row's latest phase task, its phase and where it stands. */
   task: TaskId,
   phase: Schema.String,

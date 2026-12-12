@@ -3,6 +3,7 @@ import { Duration, Effect, Layer, Option, Schedule, Stream } from "effect"
 import { Board, TaskId } from "./Board.ts"
 import type { BoardError } from "./errors.ts"
 import { Caller } from "./Caller.ts"
+import { rowKey } from "./Closing.ts"
 import { mainChannel, projectChannel, workChannel } from "./chain.ts"
 import { allProjects, askingIds, label, protocolTasks, readyFor, toTask } from "./internal.ts"
 import { BoardChange, ClosingTask, OwnerQuestion, ProjectReport, Read, RowReport, Task, type TaskTree, Thread, ThreadMessage } from "./Read.ts"
@@ -96,7 +97,7 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
         Effect.orElseSucceed(() => []),
       )
       const fromLabels: Record<string, string> = Object.fromEntries(
-        (["phase", "branch", "workspace", "ticket", "row", "base", "pr", "head", "agent"] as const).flatMap((k) =>
+        (["phase", "branch", "workspace", "ticket", "row", "request", "base", "pr", "head", "agent"] as const).flatMap((k) =>
           root.labels[label[k]] === undefined ? [] : [[k, root.labels[label[k]]!]]
         ),
       )
@@ -138,18 +139,22 @@ export const ReadLive: Layer.Layer<Read, never, Board | Caller> = Layer.effect(
       ])
       const phased = work.filter((t) => t.labels[label.phase] !== undefined && t.state !== "canceled")
         .sort((a, b) => Number(a.id) - Number(b.id))
+      // One row per (request, Tasks row): two requests' T1 rows in one project are two rows.
       const byRow = new Map<string, Array<(typeof phased)[number]>>()
       for (const t of phased) {
-        const row = t.labels[label.row]
-        if (row !== undefined) byRow.set(row, [...(byRow.get(row) ?? []), t])
+        const key = rowKey(t)
+        if (key !== undefined) byRow.set(key, [...(byRow.get(key) ?? []), t])
       }
       const count = (ts: ReadonlyArray<(typeof phased)[number]>, f: (t: (typeof phased)[number]) => number) => ts.reduce((n, t) => n + f(t), 0)
-      const rows = [...byRow.entries()].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([row, ts]) => {
+      const rows = [...byRow.entries()].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([, ts]) => {
         const latest = ts.at(-1)!
+        const row = latest.labels[label.row]!
+        const request = latest.labels[label.request]
         const last = (k: string) => ts.map((t) => t.labels[k]).findLast((v) => v !== undefined)
         const pick = (name: "pr" | "head" | "branch" | "workspace", k: string) => (last(k) === undefined ? {} : { [name]: last(k)! })
         return new RowReport({
           row,
+          ...(request === undefined ? {} : { request }),
           task: latest.id,
           phase: latest.labels[label.phase]!,
           state: latest.state,

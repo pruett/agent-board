@@ -246,7 +246,11 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
           `re-read it (${docShowCommand(key)}) and retry on the new version`,
       })
 
-    /** Tell each running task in the scope's project (every project, for the org) that the document changed. */
+    /**
+     * Tell each running task in the scope's project (every project, for the org) that the document
+     * changed: for a PRD, only the tasks working from it (`ab.request` the scope's request, or none
+     * for the project's PRD).
+     */
     const notify = Effect.fnUntraced(function*(scope: Scope, key: DocKey, text: string) {
       const channels = scope === "org" ? [allProjects] : [projectChannel(scope.project), workChannel(scope.project)]
       const told: Array<TaskId> = []
@@ -258,6 +262,7 @@ export const EntriesLive: Layer.Layer<Entries, never, Board | Caller> = Layer.ef
         )
         for (const t of running) {
           if (told.includes(t.id)) continue
+          if (scope !== "org" && t.labels[label.request] !== scope.request) continue
           // A notice that can't be posted doesn't undo the write: the task reads the document anyway.
           const posted = yield* board.reply(t.id, text, { [label.notice]: key }).pipe(
             Effect.as(true),

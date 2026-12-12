@@ -54,7 +54,7 @@ export const show = Command.make(
           asCaller(() =>
             Read.use((r) => r.thread(id)).pipe(
               Effect.mapError(refused),
-              Effect.flatMap((thread) => phaseDocs(thread.task.project).pipe(Effect.map((docs) => ({ thread, ...docs })))),
+              Effect.flatMap((thread) => phaseDocs(thread.task.project, thread.request).pipe(Effect.map((docs) => ({ thread, ...docs })))),
               // A project-level task (no Tasks row) reads the project whole, as the runner does.
               Effect.flatMap((context) =>
                 context.thread.row === undefined && Option.isSome(context.thread.task.project)

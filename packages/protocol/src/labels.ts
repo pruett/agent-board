@@ -149,10 +149,13 @@ export const label = {
    */
   approvalClaim: "ab.approval.claim",
   /**
-   * Project note root (org context), or a request's root in main when its own PRD was approved
-   * (`approve --request`): the PRD version the owner approved.
+   * Project note root (org context): the PRD version the owner approved. On a request's root in main,
+   * when its own PRD was approved (`approve --request`): `<project>=<version>`, one per project, space-separated.
    */
   approved: "ab.approved",
-  /** Build task root: the request whose PRD (`prd:<request>`) it was approved from; absent for the project's PRD. */
+  /**
+   * The request whose PRD (`prd:<request>`) a task works from: set on build tasks at approval and
+   * carried to the phases after; on an approval ask, the request PRD it asks about. Absent for the project's PRD.
+   */
   request: "ab.request",
 } as const

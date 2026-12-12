@@ -516,7 +516,7 @@ const prepare = (config: RunnerConfig, supervising: Supervising, claim: Claim, r
       : undefined
     const phasePrompt = phase === undefined ? undefined : standingPhasePrompt(
       (yield* Effect.fromResult(agentPhasePrompt(agents, {
-        ...(yield* phaseDocs(task.project)),
+        ...(yield* phaseDocs(task.project, thread.request)),
         phase,
         role: task.for,
         notes: resolved.notes,

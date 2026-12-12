@@ -2,10 +2,9 @@
  * The one human gate (docs/design/phases.md, "The one human gate"), at the end of the plan phase:
  * `plan list` lists the plans waiting on the owner; `plan show <project>` prints the plan summary the
  * board makes from the project's PRD; `plan approve <project> [--agent T2=<agent>]` (or `approve`)
- * approves it, owner only, and starts one build task per row of its Tasks. show and approve read
- * `[routes]` and the pipeline's order from this machine's config. `--request <id>` names one request's
- * own PRD in the project, approved on its own; without it, the project's PRD. Both read
- * `[routes]` and the pipeline's order from this machine's config; in remote mode (an owner token),
+ * approves it, owner only, and starts one build task per row of its Tasks. `--request <id>` names
+ * one request's own PRD in the project, approved on its own; without it, the project's PRD. show and
+ * approve read `[routes]` and the pipeline's order from this machine's config; in remote mode (an owner token),
  * the gateway's `plan_list`, `plan_show` and `plan_approve` verbs do, with the gateway machine's.
  */
 import { Console, Effect, Option } from "effect"
@@ -57,12 +56,22 @@ export const planList = Command.make(
     const waiting = yield* remoteOr(
       (remote) => callGateway(remote, "plan_list", {}),
       asCaller(() => Approval.use((a) => a.pending()).pipe(Effect.mapError(refused))).pipe(
-        Effect.map((all) => all.map((p) => ({ project: p.project, ask: p.ask as string, thread: p.thread as string }))),
+        Effect.map((all) =>
+          all.map((p) => ({
+            project: p.project,
+            ask: p.ask as string,
+            thread: p.thread as string,
+            ...(p.request === undefined ? {} : { request: p.request as string }),
+          }))
+        ),
       ),
     )
     if (json) return yield* printJson(waiting)
     if (waiting.length === 0) return yield* Console.log("no plans wait for your approval")
-    for (const w of waiting) yield* Console.log(`${w.project}  asked in #${w.ask}: agent-board plan show ${w.project}; agent-board plan approve ${w.project}`)
+    for (const w of waiting) {
+      const of = w.request === undefined ? w.project : `${w.project} --request ${w.request}`
+      yield* Console.log(`${of}  asked in #${w.ask}: agent-board plan show ${of}; agent-board plan approve ${of}`)
+    }
   }),
 ).pipe(Command.withDescription("Owner only: the plans waiting for your approval, oldest first"))
 

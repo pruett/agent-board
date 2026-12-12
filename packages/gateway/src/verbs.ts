@@ -719,26 +719,34 @@ const plan_show = verb({
 })
 
 /** One project whose PRD waits for the owner's approval, as `plan_list` gives it. */
-export const PlanWaiting = Schema.Struct({ project: Schema.String, ask: Schema.String, thread: Schema.String })
+export const PlanWaiting = Schema.Struct({
+  project: Schema.String,
+  ask: Schema.String,
+  thread: Schema.String,
+  /** The request whose own PRD waits; absent for the project's PRD. */
+  request: Schema.optionalKey(Schema.String),
+})
 
 const plan_list = verb({
   name: "plan_list",
   description:
-    "The owner's: the projects whose PRD waits for your approval, oldest first (empty when none): each project, the plan task that asked (ask) and its thread in main. Call it to learn a plan is ready; then prd_show and plan_show for the project, and plan_approve once the owner says so. Only an owner token may.",
+    "The owner's: the projects whose PRD waits for your approval, oldest first (empty when none): each project, the plan task that asked (ask), its thread in main, and request when the ask is about that request's own PRD. Call it to learn a plan is ready; then prd_show and plan_show for the project (with request, when given), and plan_approve once the owner says so. Only an owner token may.",
   payload: Schema.Struct({}),
   success: Schema.Array(PlanWaiting),
   posting: false,
   who: "owner",
   handler: () =>
     asBot(ApprovalService.use((a) => a.pending())).pipe(
-      Effect.map((all) => all.map((p) => ({ project: p.project, ask: p.ask, thread: p.thread }))),
+      Effect.map((all) =>
+        all.map((p) => ({ project: p.project, ask: p.ask, thread: p.thread, ...(p.request === undefined ? {} : { request: p.request }) }))
+      ),
     ),
 })
 
 const plan_approve = verb({
   name: "plan_approve",
   description:
-    "The owner's: approve a project's plan, as `agent-board plan approve` does. The board labels it approved and starts one build task per row of its Tasks (each then verified and reviewed). agents: change a row's agent first, as <row>=<agent> (T2=grok-cloud), which writes a new PRD version. request: a request's task id, to approve that request's own PRD (approved once per request, whatever else in the project is approved). Only an owner token may; refused when the PRD has problems (see plan_show) or is approved already.",
+    "The owner's: approve a project's plan, as `agent-board plan approve` does. The board labels it approved and starts one build task per row of its Tasks (each then verified and reviewed). agents: change a row's agent first, as <row>=<agent> (T2=grok-cloud), which writes a new PRD version. request: a request's task id, to approve that request's own PRD (approved once per request in each project, whatever else is approved). Only an owner token may; refused when the PRD has problems (see plan_show) or is approved already.",
   payload: Schema.Struct({
     project: ProjectIn,
     request: Schema.optionalKey(TaskIdIn),

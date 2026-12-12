@@ -7,7 +7,7 @@
 import { Clock, Effect, Layer, Option } from "effect"
 import { Board, type BoardTask, type Labels, type Message, MessageId, TaskId } from "./Board.ts"
 import { Caller } from "./Caller.ts"
-import { channelAbove, channelBelow, childrenOf, mainChannel, parentOf, projectChannel, refusal, type Verb } from "./chain.ts"
+import { channelAbove, channelBelow, childrenOf, mainChannel, parentOf, projectChannel, projectContextChannel, refusal, type Verb } from "./chain.ts"
 import { startProjectReview } from "./Closing.ts"
 import { nextValue, parseNext, phaseRole, prOf } from "./PlanSummary.ts"
 import { type BoardError, NoCurrentTask, NotAllowed } from "./errors.ts"
@@ -191,6 +191,12 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         )
     }
 
+    /** The request `root` when the project holds its own PRD (`prd:<root>`, docs/adr/0001-per-request-prd.md); none otherwise. */
+    const requestPrd = (project: string, root: TaskId) =>
+      board.threads(projectContextChannel(project), { [label.entry]: "doc", [label.key]: `prd:${root}` }).pipe(
+        Effect.map((found) => (found.length > 0 ? root : undefined)),
+      )
+
     /**
      * A question from a phase task (build, verify, review) goes to a short plan run with intent
      * `change`, in the project: a task for the orchestrator (which runs the plan phase) about this one, that
@@ -208,6 +214,7 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
             [label.phase]: "plan",
             [label.intent]: "change",
             ...(mine.labels[label.row] === undefined ? {} : { [label.row]: mine.labels[label.row]! }),
+            ...(mine.labels[label.request] === undefined ? {} : { [label.request]: mine.labels[label.request]! }),
             ...extra,
           },
         })
@@ -295,14 +302,19 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         }
         const root = source.value
         const project = approval ? yield* approvalProject(id, mine) : undefined
+        // The PRD the approval is about: the request's own (`prd:<request>`, the owner's thread's root)
+        // when the project has one, else the project's. The ask records it, so approve answers only its own.
+        const request = project === undefined ? undefined : yield* requestPrd(project, root)
+        const of = `${project}${request === undefined ? "" : ` --request ${request}`}`
         const text = project === undefined
           ? `${question}${defaultLine(withDefault)}`
-          : `approval for ${project}: ${question}\n\nRead it with \`agent-board plan show ${project}\`; approve with \`agent-board plan approve ${project}\` (\`--agent T2=<agent>\` to change a task's agent).`
+          : `approval for ${project}${request === undefined ? "" : `, request #${request}`}: ${question}\n\nRead it with \`agent-board plan show ${of}\`; approve with \`agent-board plan approve ${of}\` (\`--agent T2=<agent>\` to change a task's agent).`
         yield* fits("ask", text, "❓ ")
         yield* board.block(id, summary(question))
         const approvalLabel: Labels = project === undefined ? {} : { [label.approval]: project }
+        const requestLabel: Labels = request === undefined ? {} : { [label.request]: request }
         // Labelled with the task it is about, so the question in the owner's thread points back down the chain.
-        yield* board.reply(root, `❓ ${text}`, { [label.kind]: "ask", [label.about]: id, ...ownerCall, ...approvalLabel, ...withDefault })
+        yield* board.reply(root, `❓ ${text}`, { [label.kind]: "ask", [label.about]: id, ...ownerCall, ...approvalLabel, ...requestLabel, ...withDefault })
         if (project !== undefined) yield* board.addLabels(root, approvalLabel)
         // One entry per question: several can wait in one thread (two leads' questions passed up).
         const pending = yield* board.thread(root).pipe(Effect.map((t) => askingIds(t.root.labels[label.asking])))
@@ -477,9 +489,10 @@ export const TalkLive: Layer.Layer<Talk, never, Board | Caller> = Layer.effect(
         if (Option.isSome(started)) yield* board.reply(id, `every task's review is done: the project's review is #${started.value}`)
       })
 
-    /** The labels a phase task carries to the next one: its row, PRD version, PR, workspace and the like. */
+    /** The labels a phase task carries to the next one: its row (and request), PRD version, PR, workspace and the like. */
     const carriedLabels = [
       label.row,
+      label.request,
       label.prdVersion,
       label.branch,
       label.workspace,

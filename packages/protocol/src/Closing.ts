@@ -18,13 +18,13 @@ import { nextValue, parseNext, phaseRole } from "./PlanSummary.ts"
 
 /**
  * One line per row's PR, for the project review's prompt (`{{prs}}`): `T1: <PR link> at <head> (task
- * #12, review completed)`; a row with no PR recorded says so.
+ * #12, review completed)`, prefixed `#<request> ` for a request's row; a row with no PR recorded says so.
  */
 export const prsText = (report: ProjectReport): string =>
   report.rows.length === 0
     ? "No task of this project has a PR recorded."
     : report.rows.map((r) =>
-      `${r.row}: ${r.pr ?? "no PR recorded"}${r.head === undefined ? "" : ` at ${r.head}`} (task #${r.task}, ${r.phase} ${r.state})`
+      `${r.request === undefined ? "" : `#${r.request} `}${r.row}: ${r.pr ?? "no PR recorded"}${r.head === undefined ? "" : ` at ${r.head}`} (task #${r.task}, ${r.phase} ${r.state})`
     ).join("\n")
 
 /** The project's misses for learn's prompt (`{{misses}}`), one `- ` line each; a line saying so when there are none. */
@@ -37,14 +37,25 @@ export const projectReviewId = (project: string): string => `ab:review:${project
 const closed = (t: BoardTask) => t.state === "canceled"
 
 /**
- * Whether every row of the project is through its review: for each `ab.row` among the phase tasks in
- * `p/<project>/work`, its latest task (a row sent back to build has a newer build task) is a review,
- * completed, with no phase after it. False when the project has no row tasks.
+ * Which row a phase task is of: its `ab.row`, within its request (`ab.request`) when it has one, so
+ * two requests' T1 rows in one project stay apart. None for a project-level task.
+ */
+export const rowKey = (t: BoardTask): string | undefined => {
+  const row = t.labels[label.row]
+  if (row === undefined) return undefined
+  const request = t.labels[label.request]
+  return request === undefined ? row : `${request}/${row}`
+}
+
+/**
+ * Whether every row of the project is through its review: for each row (`rowKey`) among the phase
+ * tasks in `p/<project>/work`, its latest task (a row sent back to build has a newer build task) is
+ * a review, completed, with no phase after it. False when the project has no row tasks.
  */
 export const rowsReviewed = (tasks: ReadonlyArray<BoardTask>): boolean => {
   const latest = new Map<string, BoardTask>()
   for (const t of tasks) {
-    const row = t.labels[label.row]
+    const row = rowKey(t)
     if (row === undefined || t.labels[label.phase] === undefined || closed(t)) continue
     const seen = latest.get(row)
     if (seen === undefined || Number(t.id) > Number(seen.id)) latest.set(row, t)

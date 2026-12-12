@@ -13,7 +13,11 @@ already".
 
 Each request may have its own PRD in the project's context channel, under the key
 `prd:<request task id>`, versioned like the project's. Its approval is recorded on the request's
-root (`ab.approved`), and its build tasks carry `ab.request`. The CLI and gateway name it with
+root, per project (`ab.approved` = `<project>=<version>`, space-separated, since one request can be
+triaged into several projects). Its build tasks carry `ab.request`, and so do the verify and review
+tasks after them; rows are told apart by (`ab.request`, `ab.row`). An approval ask about a request's
+PRD carries `ab.request` too (set when the project holds `prd:<thread root>`), so approving one PRD
+answers only the asks about it. The CLI and gateway name it with
 `--request <id>` / `request`. Without a request, everything is as before: the project's PRD under
 `prd`, approved on the project's note.
 
@@ -26,5 +30,5 @@ settings and notes.
 ## Consequences
 
 - Two requests in one project are planned and approved independently.
-- Running tasks in the project hear about every PRD write in it, request PRDs included.
-- Phase prompts still read the project's PRD; feeding a build task its request's PRD comes later.
+- A PRD write is told only to the running tasks working from it: `ab.request` the request's, or none for the project's PRD.
+- Phase prompts read the PRD of the task's request when it carries `ab.request`, else the project's.

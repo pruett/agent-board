@@ -6,11 +6,13 @@
  * builds before. Only the owner approves, whatever `strict` says.
  *
  * Every call may name a request (its task id in main): then the plan is that request's PRD
- * (`prd:<request>`) and approving labels the request's root approved instead of the project's note,
- * so each request in a project is approved once, on its own (docs/adr/0001-per-request-prd.md).
+ * (`prd:<request>`) and approving labels the request's root approved in that project (`ab.approved`
+ * = `<project>=<version>`, one entry per project) instead of the project's note, so each request is
+ * approved once per project, on its own (docs/adr/0001-per-request-prd.md). An approval ask records
+ * which PRD it is about (`ab.request`), so approving one PRD answers only the asks about it.
  */
 import { Context, Effect, Option } from "effect"
-import type { MessageId, TaskId } from "./Board.ts"
+import { type MessageId, TaskId } from "./Board.ts"
 import { type OpenProject, openProject } from "./Doc.ts"
 import { Entries } from "./Entries.ts"
 import type { ProtocolError, StaleVersion } from "./errors.ts"
@@ -40,6 +42,8 @@ export interface PendingApproval {
   readonly project: string
   readonly thread: MessageId
   readonly ask: TaskId
+  /** The request whose PRD the ask is about (`ab.request` on the ask); absent for the project's PRD. */
+  readonly request?: TaskId
 }
 
 export class Approval extends Context.Service<Approval, {
@@ -76,16 +80,20 @@ export interface PhaseDocs {
 }
 
 /**
- * The board documents a phase prompt needs (runner/prompt.ts `PhasePromptInput`): the project's PRD
- * when there is a project, the org rules doc, and each open project as `name: goal · ticket`. A
- * document that can't be read is left out, never a reason to fail.
+ * The board documents a phase prompt needs (runner/prompt.ts `PhasePromptInput`): the PRD when there
+ * is a project (the request's own, `prd:<request>`, for a task carrying `ab.request`; else the
+ * project's), the org rules doc, and each open project as `name: goal · ticket`. A document that
+ * can't be read is left out, never a reason to fail.
  */
-export const phaseDocs = (project: Option.Option<string>): Effect.Effect<PhaseDocs, never, Entries> =>
+export const phaseDocs = (project: Option.Option<string>, request?: string): Effect.Effect<PhaseDocs, never, Entries> =>
   Effect.gen(function*() {
     const entries = yield* Entries
     const prd = Option.isNone(project)
       ? undefined
-      : yield* entries.doc({ project: project.value }).pipe(Effect.option, Effect.map(Option.getOrUndefined))
+      : yield* entries.doc(request === undefined ? { project: project.value } : { project: project.value, request: TaskId.make(request) }).pipe(
+        Effect.option,
+        Effect.map(Option.getOrUndefined),
+      )
     const rules = yield* entries.doc("org").pipe(Effect.option, Effect.map(Option.getOrUndefined))
     const names = yield* entries.projects().pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>))
     const openProjects = yield* Effect.forEach(names, (name) =>
