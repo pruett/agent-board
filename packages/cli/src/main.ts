@@ -9,6 +9,7 @@ import { CliError, CliOutput, Command, Flag, GlobalFlag } from "effect/cli"
 import { skillDoc, version } from "./assets.ts"
 import { adminCommands } from "./commands/admin.ts"
 import { planCommands } from "./commands/plan.ts"
+import { skillCmd } from "./commands/skill.ts"
 import { workCommands } from "./commands/work.ts"
 import { errorJson } from "./errors.ts"
 
@@ -20,7 +21,7 @@ const Skill = GlobalFlag.Action({
 export const agentBoard = Command.make("agent-board").pipe(
   Command.withDescription("Agent Board: thin 5-phase SDLC protocol, CLI, server, and cloud gateway over Vercel Board"),
   Command.withGlobalFlags([Skill]),
-  Command.withSubcommands([...workCommands, ...planCommands, ...adminCommands]),
+  Command.withSubcommands([...workCommands, ...planCommands, ...adminCommands, skillCmd]),
 )
 
 const wantsJson = (args: ReadonlyArray<string>): boolean => {

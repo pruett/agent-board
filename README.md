@@ -59,7 +59,8 @@ agent-board board serve                      # run Vercel Board on Postgres
 agent-board gateway serve                    # run HTTP + MCP gateway for cloud bots
 agent-board token new --role implementer --project myapp --machine devin-1
 
-agent-board --skill                          # print the full skill for any coding harness
+agent-board skill setup                      # install thin skill stub for Claude Code, Codex, OpenCode, Pi, etc.
+agent-board skill show                       # print the full skill (same as `agent-board --skill`)
 agent-board inbox                            # what needs attention
 agent-board request "Add retry to exports" --project myapp
 agent-board plan show myapp

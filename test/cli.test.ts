@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { Effect, Redacted } from "effect"
 import { makeGateway } from "@agent-board/gateway"
@@ -113,5 +113,63 @@ describe("CLI direct mode, config.toml, remote gateway mode, --skill, and board 
     const rep = await runCli(["report", "cliapp", "--json"], directOwner)
     expect(rep.code, rep.stderr).toBe(0)
     expect(JSON.parse(rep.stdout).rows[0].pr).toBe("https://github.com/acme/cliapp/pull/9")
+  })
+
+  test("skill setup, status, show, remove, conflict detection, and Claude symlink", async () => {
+    const fakeHome = tempDir("ab-skill-home")
+    mkdirSync(join(fakeHome, ".claude"), { recursive: true })
+    mkdirSync(join(fakeHome, ".codex"), { recursive: true })
+    const env = { HOME: fakeHome }
+
+    // show matches skill/SKILL.md
+    const shown = await runCli(["skill", "show"], env)
+    expect(shown.code, shown.stderr).toBe(0)
+    expect(shown.stdout.trim()).toBe(readFileSync(resolve(ROOT, "skill/SKILL.md"), "utf8").trim())
+
+    // status starts missing
+    const st0 = await runCli(["skill", "status", "--json"], env)
+    expect(st0.code, st0.stderr).toBe(0)
+    expect(JSON.parse(st0.stdout).every((r: { state: string }) => r.state === "missing")).toBe(true)
+
+    // dry-run makes no writes
+    const dry = await runCli(["skill", "setup", "--dry-run", "--json"], env)
+    expect(dry.code, dry.stderr).toBe(0)
+    expect(existsSync(join(fakeHome, ".agents/skills/agent-board/SKILL.md"))).toBe(false)
+
+    // setup installs stub in ~/.agents/skills and symlinks ~/.claude/skills/agent-board
+    const up = await runCli(["skill", "setup", "--json"], env)
+    expect(up.code, up.stderr).toBe(0)
+    const stubPath = join(fakeHome, ".agents/skills/agent-board/SKILL.md")
+    const claudeLink = join(fakeHome, ".claude/skills/agent-board")
+    expect(existsSync(stubPath)).toBe(true)
+    expect(readFileSync(stubPath, "utf8")).toContain('agent-board-stub: "1"')
+    expect(lstatSync(claudeLink).isSymbolicLink()).toBe(true)
+    expect(readlinkSync(claudeLink)).toBe("../../.agents/skills/agent-board")
+
+    // second setup is idempotent (all current)
+    const up2 = await runCli(["skill", "setup", "--json"], env)
+    expect(up2.code, up2.stderr).toBe(0)
+    expect(JSON.parse(up2.stdout).results.every((r: { action: string }) => r.action === "current")).toBe(true)
+
+    // status reports current for both Claude and Codex
+    const st1 = await runCli(["skill", "status", "--json"], env)
+    expect(st1.code, st1.stderr).toBe(0)
+    expect(JSON.parse(st1.stdout).every((r: { state: string }) => r.state === "current")).toBe(true)
+
+    // unmanaged skill causes conflict unless --force is passed
+    writeFileSync(stubPath, "---\nname: agent-board\n---\nHand-written\n", "utf8")
+    const conflict = await runCli(["skill", "setup", "--json"], env)
+    expect(conflict.code).not.toBe(0)
+    expect(readFileSync(stubPath, "utf8")).toContain("Hand-written")
+
+    const forced = await runCli(["skill", "setup", "--force", "--json"], env)
+    expect(forced.code, forced.stderr).toBe(0)
+    expect(readFileSync(stubPath, "utf8")).toContain('agent-board-stub: "1"')
+
+    // remove cleans up both symlink and stub dir
+    const rm = await runCli(["skill", "remove", "--json"], env)
+    expect(rm.code, rm.stderr).toBe(0)
+    expect(existsSync(stubPath)).toBe(false)
+    expect(existsSync(claudeLink)).toBe(false)
   })
 })
