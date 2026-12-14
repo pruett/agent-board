@@ -112,9 +112,9 @@ describe("bot tokens", () => {
   test("issue, list, resolve, rotate, revoke, and validate roles", async () => {
     const out = await Effect.runPromise(
       Effect.gen(function*() {
-        const issued = yield* issueBotToken({ role: "implementer", project: "myapp", machine: "devin-1" })
+        const issued = yield* issueBotToken({ role: "builder", project: "myapp", machine: "devin-1" })
         const resolved = yield* resolveBotToken(issued.plaintext)
-        expect(resolved.caller).toEqual({ role: "implementer", project: "myapp", machine: "devin-1" })
+        expect(resolved.caller).toEqual({ role: "builder", project: "myapp", machine: "devin-1" })
 
         const rotated = yield* rotateBotToken(issued.token.id)
         const oldCheck = yield* Effect.result(resolveBotToken(issued.plaintext))
@@ -150,13 +150,33 @@ describe("bot tokens", () => {
           machine: "codex-1",
         })
 
+        const verifier = yield* issueBotToken({ role: "verifier", project: "myapp", phase: "verify", agent: "claude", machine: "claude-1" })
+        expect(verifier.token.label).toBe("verifier myapp verify @claude on claude-1")
+        const resolvedVerifier = yield* resolveBotToken(verifier.plaintext)
+        expect(resolvedVerifier.caller).toEqual({
+          role: "verifier",
+          project: "myapp",
+          phase: "verify",
+          agent: "claude",
+          machine: "claude-1",
+        })
+
         const mismatchedPhase = yield* Effect.result(
-          issueBotToken({ role: "implementer", project: "myapp", phase: "verify", machine: "x" }),
+          issueBotToken({ role: "builder", project: "myapp", phase: "verify", machine: "x" }),
         )
         expect(mismatchedPhase._tag).toBe("Failure")
         if (mismatchedPhase._tag === "Failure") {
           expect(mismatchedPhase.failure._tag).toBe("Server.InvalidBotToken")
-          expect(mismatchedPhase.failure.message).toContain("requires role reviewer")
+          expect(mismatchedPhase.failure.message).toContain("requires role verifier")
+        }
+
+        const reviewerVerifyMismatch = yield* Effect.result(
+          issueBotToken({ role: "reviewer", project: "myapp", phase: "verify", machine: "x" }),
+        )
+        expect(reviewerVerifyMismatch._tag).toBe("Failure")
+        if (reviewerVerifyMismatch._tag === "Failure") {
+          expect(reviewerVerifyMismatch.failure._tag).toBe("Server.InvalidBotToken")
+          expect(reviewerVerifyMismatch.failure.message).toContain("requires role verifier")
         }
 
         const ownerPhase = yield* Effect.result(issueBotToken({ role: "owner", phase: "plan", machine: "x" }))
@@ -170,11 +190,14 @@ describe("bot tokens", () => {
         return yield* listBotTokens()
       }).pipe(Effect.provide(BotTokenStore.memoryLayer)),
     )
-    expect(out.length).toBe(2)
-    expect(out.find((t) => t.role === "implementer")?.revoked).toBeInstanceOf(Date)
+    expect(out.length).toBe(3)
+    expect(out.find((t) => t.role === "builder")?.revoked).toBeInstanceOf(Date)
     const rev = out.find((t) => t.role === "reviewer")
     expect(rev?.phase).toBe("review")
     expect(rev?.agent).toBe("codex")
+    const ver = out.find((t) => t.role === "verifier")
+    expect(ver?.phase).toBe("verify")
+    expect(ver?.agent).toBe("claude")
   })
 })
 

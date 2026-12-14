@@ -5,7 +5,7 @@ import pg, { type QueryResult } from "pg"
 import { AgentName, type CallerInfo, PhaseName, phaseRole, Role, type Role as RoleType } from "@agent-board/protocol"
 import { sha256Hex } from "./auth.ts"
 
-export const botRoles = ["implementer", "reviewer", "owner"] as const satisfies ReadonlyArray<RoleType>
+export const botRoles = ["builder", "verifier", "reviewer", "owner"] as const satisfies ReadonlyArray<RoleType>
 export type BotRole = (typeof botRoles)[number]
 export const isServedRole = (role: string): role is BotRole => (botRoles as ReadonlyArray<string>).includes(role)
 
@@ -263,6 +263,7 @@ export const makePostgresBotTokenStore = Effect.fn("Server.makePostgresBotTokenS
   yield* run("create table", tableSql)
   yield* run("add phase column", `alter table ${botTokensTable} add column if not exists phase text`)
   yield* run("add agent column", `alter table ${botTokensTable} add column if not exists agent text`)
+  yield* run("migrate implementer role", `update ${botTokensTable} set role = 'builder' where role = 'implementer'`)
   const one = (what: string, text: string, values: unknown[]) =>
     run(what, text, values).pipe(
       Effect.flatMap((r) => (r.rows[0] ? decodeRow(r.rows[0]).pipe(Effect.map(Option.some)) : Effect.succeed(Option.none()))),

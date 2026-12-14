@@ -31,7 +31,7 @@ Completion criterion for status requests: report every item in `inbox`, every wa
 
 ## Mode 2: Executing a Phase (Worker)
 
-Set `AGENT_BOARD_ROLE` (`orchestrator` for `plan`/`learn`, `implementer` for `build`, `reviewer` for `verify`/`review`) — optionally narrowed with `AGENT_BOARD_PHASE` / `AGENT_BOARD_AGENT` — or use a bot token via `AGENT_BOARD_URL` + `AGENT_BOARD_TOKEN`.
+Set `AGENT_BOARD_ROLE` (`orchestrator` for `plan`/`learn`, `builder` for `build`, `verifier` for `verify`, `reviewer` for `review`) — optionally narrowed with `AGENT_BOARD_PHASE` / `AGENT_BOARD_AGENT` — or use a bot token via `AGENT_BOARD_URL` + `AGENT_BOARD_TOKEN`.
 
 1. **Claim**: `agent-board claim [--project <p>] [--phase <phase>] [--agent <name>] --json` (same `--phase` / `--agent` filters work on `inbox`).
 2. **Load context**:
@@ -60,12 +60,12 @@ Set `AGENT_BOARD_ROLE` (`orchestrator` for `plan`/`learn`, `implementer` for `bu
 - Verify with `agent-board plan show <p>` that `problems` is empty.
 - If `Gate: none`, run `agent-board plan start <p>` and finish with `done`. If gated, run `agent-board ask --owner-call --approval --project <p> "<summary>" --task <id>` and stop.
 
-### `build` (role: `implementer`)
+### `build` (role: `builder`)
 - Work on a dedicated git branch/worktree cut from `base` (or default branch); if `returned` findings exist in the thread, fix them on the existing branch/PR.
 - Implement only the row's scope, run the repo's tests/typecheck/linters, and open or update the PR.
 - Finish with `done` including the **PR URL** (`https://.../pull/<n>`) and **head commit SHA** so the board records `pr` and `head` for `verify` and `review`.
 
-### `verify` (role: `reviewer`)
+### `verify` (role: `verifier`)
 - Check out the PR at `head` and verify behavior against the PRD's Acceptance and Verify plan (run the real checks/app, not just static inspection).
 - Pass: `done` with concrete verification evidence (commands run and observed results).
 - Fail: `fail` with exact reproduction steps and expected vs actual behavior (board automatically sends the row back to `build`).

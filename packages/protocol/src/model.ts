@@ -12,7 +12,7 @@ export type Labels = typeof Labels.Type
 export const TaskState = Schema.Literals(["waiting", "ready", "claimed", "blocked", "completed", "failed", "canceled"])
 export type TaskState = typeof TaskState.Type
 
-export const roles = ["owner", "orchestrator", "implementer", "reviewer"] as const
+export const roles = ["owner", "orchestrator", "builder", "verifier", "reviewer"] as const
 export const Role = Schema.Literals(roles)
 export type Role = typeof Role.Type
 

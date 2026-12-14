@@ -32,7 +32,7 @@ describe("CLI direct mode, config.toml, remote gateway mode, --skill, and board 
     tb = await startTestBoard()
     const built = await Effect.runPromise(
       Effect.gen(function*() {
-        const bot = yield* issueBotToken({ role: "implementer", project: "cliapp", machine: "bot-1" })
+        const bot = yield* issueBotToken({ role: "builder", project: "cliapp", machine: "bot-1" })
         const owner = yield* issueBotToken({ role: "owner", machine: "laptop" })
         const g = yield* makeGateway({
           boardUrl: tb.url,
@@ -118,13 +118,15 @@ describe("CLI direct mode, config.toml, remote gateway mode, --skill, and board 
     expect(rep.code, rep.stderr).toBe(0)
     expect(JSON.parse(rep.stdout).rows[0].pr).toBe("https://github.com/acme/cliapp/pull/9")
 
-    // Direct mode supports AGENT_BOARD_PHASE (inferring role) and --phase/--agent filters
+    // Direct mode supports AGENT_BOARD_PHASE (inferring verifier role) and --phase/--agent filters
     const directVerifyInbox = await runCli(["inbox", "--project", "cliapp", "--json"], {
       ...directOwner,
       AGENT_BOARD_PHASE: "verify",
     })
     expect(directVerifyInbox.code, directVerifyInbox.stderr).toBe(0)
-    expect((JSON.parse(directVerifyInbox.stdout) as Array<{ phase: string }>).map((t) => t.phase)).toEqual(["verify"])
+    expect((JSON.parse(directVerifyInbox.stdout) as Array<{ phase: string; for: string }>).map((t) => [t.phase, t.for])).toEqual([
+      ["verify", "verifier"],
+    ])
 
     const directReviewClaim = await runCli(["claim", "--project", "cliapp", "--phase", "review", "--json"], {
       ...directOwner,

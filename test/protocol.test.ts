@@ -101,15 +101,15 @@ describe("protocol end-to-end 5-phase SDLC", () => {
     }
 
     await tb.runAs("orchestrator", startPlan("alpha"))
-    const claimed = await tb.runAs("implementer", claim({ project: "alpha" }))
+    const claimed = await tb.runAs("builder", claim({ project: "alpha" }))
     expect(claimed).not.toBeNull()
 
     const v2 = await tb.runAs("orchestrator", appendDoc({ project: "alpha" }, "Log", "- Updated scope", 1, "scope tweak"))
     expect(v2).toEqual({ doc: "prd", from: 1, version: 2, notified: 1 })
-    const threadAfterUpdate = await tb.runAs("implementer", readThread(claimed!.task.id))
+    const threadAfterUpdate = await tb.runAs("builder", readThread(claimed!.task.id))
     expect(threadAfterUpdate.messages.some((m) => m.text === "PRD v1 → v2: scope tweak")).toBe(true)
 
-    const v3 = await tb.runAs("implementer", remember("Remembered something", "alpha"))
+    const v3 = await tb.runAs("builder", remember("Remembered something", "alpha"))
     expect(v3.version).toBe(3)
     expect((await tb.runAs("owner", readDoc({ project: "alpha" }))).text).toContain("Remembered something")
 
@@ -119,7 +119,7 @@ describe("protocol end-to-end 5-phase SDLC", () => {
 
     const r1 = await tb.runAs("owner", writeDoc("org", "# Rules\n\n## Log\n", 0, "init rules"))
     expect(r1.version).toBe(1)
-    const orgLog = await tb.runAs("implementer", remember("Agent learned org rule"))
+    const orgLog = await tb.runAs("builder", remember("Agent learned org rule"))
     expect(orgLog.version).toBe(2)
     expect((await tb.runAs("owner", readDoc("org"))).text).toContain("Agent learned org rule")
   })
@@ -171,19 +171,19 @@ describe("protocol end-to-end 5-phase SDLC", () => {
     expect(initialTasks.find((t) => t.row === "T1")?.state).toBe("ready")
     expect(initialTasks.find((t) => t.row === "T2")?.state).toBe("waiting")
 
-    const b1 = await tb.runAs("implementer", claim({ project: "beta" }))
+    const b1 = await tb.runAs("builder", claim({ project: "beta" }))
     expect(b1?.task.row).toBe("T1")
-    await tb.runAs("implementer", done("Opened https://github.com/acme/beta/pull/7 at 1234567abcdef", b1!.task.id))
+    await tb.runAs("builder", done("Opened https://github.com/acme/beta/pull/7 at 1234567abcdef", b1!.task.id))
 
-    const b2 = await tb.runAs("implementer", claim({ project: "beta" }))
+    const b2 = await tb.runAs("builder", claim({ project: "beta" }))
     expect(b2?.task.row).toBe("T2")
-    await tb.runAs("implementer", done("Opened https://github.com/acme/beta/pull/8 at fedcba7654321", b2!.task.id))
+    await tb.runAs("builder", done("Opened https://github.com/acme/beta/pull/8 at fedcba7654321", b2!.task.id))
 
     for (const expectedRow of ["T1", "T2"]) {
-      const v = await tb.runAs("reviewer", claim({ project: "beta" }))
+      const v = await tb.runAs("verifier", claim({ project: "beta" }))
       expect(v?.task.phase).toBe("verify")
       expect(v?.task.row).toBe(expectedRow)
-      await tb.runAs("reviewer", done(`Verified ${expectedRow}: all checks green`, v!.task.id))
+      await tb.runAs("verifier", done(`Verified ${expectedRow}: all checks green`, v!.task.id))
     }
 
     for (const expectedRow of ["T1", "T2"]) {
@@ -228,29 +228,29 @@ describe("protocol end-to-end 5-phase SDLC", () => {
     const started = await tb.runAs("orchestrator", startPlan("gamma"))
     expect(started.tasks.length).toBe(1)
 
-    const b1 = await tb.runAs("implementer", claim({ project: "gamma" }))
-    await tb.runAs("implementer", fail("flaky test run 1", b1!.task.id))
+    const b1 = await tb.runAs("builder", claim({ project: "gamma" }))
+    await tb.runAs("builder", fail("flaky test run 1", b1!.task.id))
 
-    const b1Retry = await tb.runAs("implementer", claim({ project: "gamma" }))
+    const b1Retry = await tb.runAs("builder", claim({ project: "gamma" }))
     expect(b1Retry?.task.id).toBe(b1!.task.id)
 
-    const q = await tb.runAs("implementer", ask("Log at warn?", { task: b1Retry!.task.id }))
+    const q = await tb.runAs("builder", ask("Log at warn?", { task: b1Retry!.task.id }))
     await tb.runAs("orchestrator", answer(q.id, "Yes"))
 
-    const b1AfterAnswer = await tb.runAs("implementer", claim({ project: "gamma" }))
+    const b1AfterAnswer = await tb.runAs("builder", claim({ project: "gamma" }))
     expect(b1AfterAnswer?.task.id).toBe(b1!.task.id)
-    await tb.runAs("implementer", done("PR https://github.com/acme/gamma/pull/2 at deadbeef1234", b1AfterAnswer!.task.id))
+    await tb.runAs("builder", done("PR https://github.com/acme/gamma/pull/2 at deadbeef1234", b1AfterAnswer!.task.id))
 
-    const v1 = await tb.runAs("reviewer", claim({ project: "gamma" }))
-    await tb.runAs("reviewer", fail("Missing timeout check", v1!.task.id))
+    const v1 = await tb.runAs("verifier", claim({ project: "gamma" }))
+    await tb.runAs("verifier", fail("Missing timeout check", v1!.task.id))
 
-    const b2 = await tb.runAs("implementer", claim({ project: "gamma" }))
+    const b2 = await tb.runAs("builder", claim({ project: "gamma" }))
     expect(b2?.task.phase).toBe("build")
-    expect((await tb.runAs("implementer", readThread(b2!.task.id))).returned).toContain("Missing timeout check")
-    await tb.runAs("implementer", done("PR https://github.com/acme/gamma/pull/2 at cafebabe1234", b2!.task.id))
+    expect((await tb.runAs("builder", readThread(b2!.task.id))).returned).toContain("Missing timeout check")
+    await tb.runAs("builder", done("PR https://github.com/acme/gamma/pull/2 at cafebabe1234", b2!.task.id))
 
-    const v2 = await tb.runAs("reviewer", claim({ project: "gamma" }))
-    await tb.runAs("reviewer", fail("Still broken on edge case", v2!.task.id))
+    const v2 = await tb.runAs("verifier", claim({ project: "gamma" }))
+    await tb.runAs("verifier", fail("Still broken on edge case", v2!.task.id))
 
     const escalated = await tb.runAs("orchestrator", claim({ project: "gamma" }))
     expect(escalated?.task.phase).toBe("plan")
@@ -272,10 +272,10 @@ describe("protocol end-to-end 5-phase SDLC", () => {
     await tb.runAs("orchestrator", startPlan("delta"))
     await tb.runAs("orchestrator", done("Started T1", deltaReq.id))
 
-    const b = await tb.runAs("implementer", claim({ project: "delta" }))
-    await tb.runAs("implementer", done("PR https://github.com/acme/delta/pull/1 at 1111111aaaaaa", b!.task.id))
-    const v = await tb.runAs("reviewer", claim({ project: "delta" }))
-    await tb.runAs("reviewer", done("Verified", v!.task.id))
+    const b = await tb.runAs("builder", claim({ project: "delta" }))
+    await tb.runAs("builder", done("PR https://github.com/acme/delta/pull/1 at 1111111aaaaaa", b!.task.id))
+    const v = await tb.runAs("verifier", claim({ project: "delta" }))
+    await tb.runAs("verifier", done("Verified", v!.task.id))
     const r = await tb.runAs("reviewer", claim({ project: "delta" }))
     await tb.runAs("reviewer", done("LGTM", r!.task.id))
 
@@ -311,35 +311,35 @@ describe("protocol end-to-end 5-phase SDLC", () => {
     await tb.runAs("orchestrator", startPlan("routed", { routes: { verify: "claude", review: "codex" } }))
 
     // Agent filter sees matching agent + open tasks, skips other agents
-    const devinInbox = await tb.runAs("implementer", inbox({ project: "routed", agents: ["devin-cloud"] }))
+    const devinInbox = await tb.runAs("builder", inbox({ project: "routed", agents: ["devin-cloud"] }))
     expect(devinInbox.map((t) => t.row)).toEqual(["T1", "T3"])
 
-    const claudeBuild = await tb.runAs("implementer", claim({ project: "routed", phases: ["build"], agents: ["claude"] }))
+    const claudeBuild = await tb.runAs("builder", claim({ project: "routed", phases: ["build"], agents: ["claude"] }))
     expect(claudeBuild?.task.row).toBe("T2")
-    await tb.runAs("implementer", done("PR https://github.com/acme/routed/pull/2 at 2222222aaaaaa", claudeBuild!.task.id))
+    await tb.runAs("builder", done("PR https://github.com/acme/routed/pull/2 at 2222222aaaaaa", claudeBuild!.task.id))
 
-    const devinBuild = await tb.runAs("implementer", claim({ project: "routed", phases: ["build"], agents: ["devin-cloud"] }))
+    const devinBuild = await tb.runAs("builder", claim({ project: "routed", phases: ["build"], agents: ["devin-cloud"] }))
     expect(devinBuild?.task.row).toBe("T1")
-    await tb.runAs("implementer", done("PR https://github.com/acme/routed/pull/1 at 1111111aaaaaa", devinBuild!.task.id))
+    await tb.runAs("builder", done("PR https://github.com/acme/routed/pull/1 at 1111111aaaaaa", devinBuild!.task.id))
 
-    // Move T2 through verify so both verify (T1, claude) and review (T2, codex) are ready at the same time
-    const verifyT2 = await tb.runAs("reviewer", claim({ project: "routed", phases: ["verify"], agents: ["claude"] }))
+    // Move T2 through verify so both verify (T1, verifier/claude) and review (T2, reviewer/codex) are ready
+    const verifyT2 = await tb.runAs("verifier", claim({ project: "routed", phases: ["verify"], agents: ["claude"] }))
     expect(verifyT2?.task.phase).toBe("verify")
     expect(verifyT2?.task.row).toBe("T2")
-    await tb.runAs("reviewer", done("Verified T2", verifyT2!.task.id))
+    await tb.runAs("verifier", done("Verified T2", verifyT2!.task.id))
 
-    // Now T1 is ready in verify (claude) and T2 is ready in review (codex) — both have ab.for = reviewer
+    // Verifier only sees verify (T1), reviewer only sees review (T2)
     const reviewOnlyInbox = await tb.runAs("reviewer", inbox({ project: "routed", phases: ["review"] }))
     expect(reviewOnlyInbox.map((t) => [t.row, t.phase, t.agent])).toEqual([["T2", "review", "codex"]])
 
-    const verifyOnlyInbox = await tb.runAs("reviewer", inbox({ project: "routed", phases: ["verify"] }))
+    const verifyOnlyInbox = await tb.runAs("verifier", inbox({ project: "routed", phases: ["verify"] }))
     expect(verifyOnlyInbox.map((t) => [t.row, t.phase, t.agent])).toEqual([["T1", "verify", "claude"]])
 
     const claimedReview = await tb.runAs("reviewer", claim({ project: "routed", phases: ["review"], agents: ["codex"] }))
     expect(claimedReview?.task.row).toBe("T2")
     expect(claimedReview?.task.phase).toBe("review")
 
-    const claimedVerify = await tb.runAs("reviewer", claim({ project: "routed", phases: ["verify"], agents: ["claude"] }))
+    const claimedVerify = await tb.runAs("verifier", claim({ project: "routed", phases: ["verify"], agents: ["claude"] }))
     expect(claimedVerify?.task.row).toBe("T1")
     expect(claimedVerify?.task.phase).toBe("verify")
   })

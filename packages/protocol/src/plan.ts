@@ -53,7 +53,13 @@ export type Gate =
   | { readonly kind: "unknown"; readonly text: string; readonly words: ReadonlyArray<string> }
 
 export const phaseRole = (phase: string): Exclude<Role, "owner"> =>
-  phase === "plan" || phase === "learn" ? "orchestrator" : phase === "verify" || phase === "review" ? "reviewer" : "implementer"
+  phase === "plan" || phase === "learn"
+    ? "orchestrator"
+    : phase === "verify"
+    ? "verifier"
+    : phase === "review"
+    ? "reviewer"
+    : "builder"
 
 const projectOnly = ["plan", "learn"]
 

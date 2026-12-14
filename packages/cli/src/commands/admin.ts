@@ -147,7 +147,7 @@ const withBotStore = Effect.fnUntraced(function*<A, E>(
 const tokenNew = Command.make(
   "new",
   {
-    role: Flag.String("role").pipe(Flag.withDescription("Bot role (implementer, reviewer, owner)")),
+    role: Flag.String("role").pipe(Flag.withDescription("Bot role (builder, verifier, reviewer, owner)")),
     project: projectFlag,
     phase: Flag.String("phase").pipe(Flag.withDescription("Restrict token to one SDLC phase (e.g. build, verify, review)"), Flag.optional),
     agent: Flag.String("agent").pipe(Flag.withDescription("Restrict token to one routed agent name (e.g. devin-cloud, codex)"), Flag.optional),
