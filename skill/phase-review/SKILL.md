@@ -17,7 +17,8 @@ this file.
 
 ## Inputs
 
-- The PRD: `~/.agent-board/prd/<slug>/prd.md`, from the slug in the user's message. With only a PR, the
+- The PRD: `~/.agent-board/prd/<slug>/prd.md`, from the slug in the user's message. With only a
+  PR, the
   PR body's Why names the slug and the task.
 - The task: the row of the PRD's Tasks with the id the user names.
 - The PR: the one the PRD's Log names for this task, or the one the user gives. Check out its
@@ -38,21 +39,27 @@ migrations and anything that cannot be undone get the hard look; a copy change d
 1. Requirements. From the task, its acceptance items and the PRD's Design, write a numbered
    list. Beside each, name the code that implements it, the test that proves it or "untested",
    and its row in Verify's proof or "no evidence". Behavior in the diff that maps to no
-   requirement is scope creep.
+   requirement is scope creep. A number the PR body claims is a requirement: its evidence is
+   the run count, the range and what limits it.
    Done when every behavior the diff adds maps to a requirement or is marked scope creep.
 
 2. Test the tests. For each test in the diff, picture the behavior broken: a wrong value, a
    skipped or doubled effect. A test that would still pass proves nothing; show it by running
-   it against the broken behavior. Flag every assertion the diff removed or loosened; each
+   it against the broken behavior. Then picture the internals changed and the behavior kept:
+   a test that would fail is tied to the implementation. Flag an expected value that the code
+   under test computed. Flag every assertion the diff removed or loosened; each
    needs a requirement that changed. On a second look after returned work, each fix carries a
    test that failed before it.
    Done when each requirement's test has been judged this way.
 
 3. Break it. Most changes that look risky are safe because of one fact, such as "this call only
    drops cache entries that are already dead"; state it and try to make it false with real
-   code. Then try to make the change fail a requirement. Look where a search stops: the pinned
+   code. Say how far the proof got: read at a file:line, walked step by step, run, or
+   reproduced in the app. For each guard or check the diff deletes, read the commit that added
+   it. Then try to make the change fail a requirement. Look where a search stops: the pinned
    library's own source, the JSON an endpoint returns, a database column, a flag, code three
-   calls downstream, and timing (a late reply, a retry, two requests at once). A defect counts
+   calls downstream, and timing (a late reply, a retry, two requests at once, a write that stops
+   halfway and runs again). A defect counts
    only with a run that shows it: a failing test, a repro script, or command output, with the
    output the requirement calls for beside it. Keep your tests local.
    Done when the safety fact is proven by a run or written down as unproven, and every defect
@@ -60,7 +67,9 @@ migrations and anything that cannot be undone get the hard look; a copy change d
 
 4. Read the shape. Read the diff for reader load: a wrapper with one caller, a layer that only
    forwards, state the reader must hold in their head, a second flag that must stay in step
-   with the first. Hold it to the standards below and to the PRD's binding Design (contracts,
+   with the first, a stored value that could be computed, a trailing boolean that picks a
+   mode, a shim or old path left beside the new one. Hold it to the standards below and to the
+   PRD's binding Design (contracts,
    shared types, data model). A shape finding names the concrete problem and the smaller
    shape. Stay inside the diff, and accept a pattern the codebase uses everywhere.
    - Types. Data from outside (JSON, env, database rows, CLI args) is parsed once, where it
@@ -69,6 +78,10 @@ migrations and anything that cannot be undone get the hard look; a copy change d
    - Interfaces. Small, with the behavior behind them. A wrapper, layer or option exists
      because two callers need it today. Dependencies come in as arguments.
    - Suppressions. An `eslint-disable` or `@ts-ignore` only where the rule is about style.
+   - Faults. Each new guard, retry, catch or default handles a state that is legitimate; a
+     finding names the place the fault began.
+   - Comments. A comment says what the code cannot: behavior forced by a dependency, platform
+     or protocol, a public API's contract, or a link to the issue behind a constraint.
    Done when each shape finding names a line and a smaller shape.
 
 5. Threads and checks. Read the PR's state: `gh pr view <n> --json
@@ -111,3 +124,6 @@ send-back, each Act on item in a few words. Then end with one of:
 - A send-back: the Act on list, each item with its evidence, and the line that returns the
   work: `/phase-build <slug> <task id>`.
 - Why you could not review, or the question you are waiting on.
+
+With no PRD, skip the Log line; to return work, write `/phase-build` followed by the PR link
+and the Act on list.

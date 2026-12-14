@@ -23,8 +23,10 @@ merge. A PR that needs a change to its code is not yours to fix: tell the user w
    threads resolved, flag state). Then stop.
 
 3. On the user's yes, merge in the order the tasks' "after" gives. Read each merge back with
-   `gh pr view <n> --json state,mergedAt`; a queued merge is still open.
-   Done when every PR reads MERGED.
+   `gh pr view <n> --json state,mergedAt`; a queued merge is still open. After the last merge, run the
+   repo's full checks on the default branch at the merge SHA, or read its CI run for that SHA.
+   A failure there goes to the user with its output.
+   Done when every PR reads MERGED and the default branch's checks have passed at that SHA.
 
 4. Close the loop. Close the ticket the PRD's Source names, with the PR links. Remove the
    worktrees and branches this work made, and leave any that another session is in. Write the

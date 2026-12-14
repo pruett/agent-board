@@ -22,7 +22,8 @@ Phases, in order: plan, build (you are here), verify, review, learn.
   Log has a send-back for this task, see Returned work.
 
 Work in the row's repo on a branch cut from the row's base, never on the default branch. Use a
-worktree when the checkout has other work in it. Change only the files the task names.
+worktree when the checkout has other work in it. Change only the files the task names, and their
+tests.
 
 ## Building
 
@@ -31,7 +32,8 @@ Take the steps in order. Each ends on a "done when"; meet it before you start th
 1. Ground. Read the task, the acceptance and verify items it covers, the PRD's Kind, its views
    in the PRD's Design section, and the code it touches. For a bug, run the PRD's repro.
    Find the reference: the nearest existing code that already does this job. Read the repo's
-   AGENTS.md for its check commands.
+   AGENTS.md for its check commands. Where the PRD has no Design, name the data the change
+   reads and writes before you write a test.
    Done when you can name, for each acceptance item, the file you will change, and the
    reference's file:line.
 
@@ -53,7 +55,8 @@ Take the steps in order. Each ends on a "done when"; meet it before you start th
    - Bug: commit the failing test before the fix. Keep only lines the repro shows are needed;
      revert what a disproved guess added.
    - Refactor: keep the pin green after every step. Move every caller and delete the old API
-     in this PR, with no shim. After a rename, search strings and docs for the old name. A bug
+     in this PR, with no shim. Past a handful of call sites, move them with a script and
+     commit the script. After a rename, search strings and docs for the old name. A bug
      or missing feature you find goes under Unsure, unfixed.
    Done when every check from step 2 passes.
 
@@ -67,11 +70,14 @@ Take the steps in order. Each ends on a "done when"; meet it before you start th
      The code refuses or reports the error; it never returns a default answer.
    - A job that runs later or retries: the row changes between enqueue and run.
    - Input from a person or a shell: the usual other form, such as an optional field left out.
+   - A write in several steps, or a command a person runs again: it stops halfway, then runs
+     again. The second run finishes the work from the state it finds.
    Done when each case in your diff has a test, or one line with the file:line that shows it
    cannot happen.
 
 5. Prove it. Run the task's verify command and the repo's full checks, and keep the output in a
-   file. A failure is yours until you have named the failing test and shown it fails the same
+   file. For a bug, run the PRD's repro again. A failure is yours until you have named the
+   failing test and shown it fails the same
    way on the base. For a change a person sees, run the app and take a screenshot of each
    changed screen at 390 and 1440 pixels wide, in each state the acceptance items name. For a
    number you measured (a speedup, a regression), run each side at least five times,
@@ -112,12 +118,15 @@ simpler design.
 
 Ask the user, with the question and what you would do, when:
 - the task and the PRD leave open a choice that matters,
-- meeting the task needs a file the task does not name, or a library, approach or shape other
+- meeting the task needs a file other than the ones the task names and their tests, or a
+  library, approach or shape other
   than the one the PRD names,
-- two fixes for the same failure have both failed,
+- two fixes for the same failure have both failed: first write down what both assumed and
+  test it, then ask with what you found,
 - the work needs a reserved action the PRD's Gate does not name: deploy, secrets, spending,
   delete-remote or prod-write.
-Record the answer in the PRD: the decision under Decisions and a dated line in its Log. For a
+Record the answer in the PRD: the decision under Decisions and a dated line in its Log; with
+a brief, put it under Unsure in the PR. For a
 choice inside the task's files that you can undo, choose, and list it under Unsure.
 
 Read-only queries are never a question: when the task needs data, run SELECT, WITH or
@@ -139,6 +148,9 @@ Code:
   and fake only what you cannot run locally.
 - Faults. Fix a fault at the first place the code went wrong. Add a guard, retry or default
   only where the state it handles is legitimate.
+- Shape. Parse outside data (JSON, env, database rows, CLI args) once, where it enters, into a
+  named type. Keep one flag where two would have to agree, and compute a value in place of
+  storing a second copy. Inline a wrapper that has one caller.
 
 Writing (PR body, commit messages, comments, your final report):
 - One idea per sentence, active voice, the everyday word.
@@ -150,8 +162,8 @@ Writing (PR body, commit messages, comments, your final report):
 ## Finishing
 
 Add one dated line to the PRD's Log: the task id, the PR link and the head SHA, or why the
-build stopped. Then end with one of:
+build stopped. A brief has no Log: skip the line. Then end with one of:
 - The PR link, the head SHA, the result line of each check, and the line that starts the next
-  phase: `/phase-verify <slug> <task id>`.
+  phase: `/phase-verify <slug> <task id>`, or `/phase-verify <PR>` for a brief.
 - Why the build failed, with the output that shows it.
 - The question you are waiting on.

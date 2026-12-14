@@ -17,7 +17,8 @@ Phases, in order: plan (you are here), build, verify, review, learn.
 
 - The request: the user's message, word for word. It may link a ticket.
 - The slug: a short kebab-case name for this work. Use the one the user gives, or choose one.
-- The PRD's path: `~/.agent-board/prd/<slug>/prd.md`. When that file exists, this is a change to work
+- The PRD's path: `~/.agent-board/prd/<slug>/prd.md`. When that file exists, this is a change to
+  work
   under way: see Keeping the PRD current.
 
 ## Writing the PRD
@@ -37,28 +38,41 @@ Take the steps in order. Meet each step's "done when" before you start the next.
 2. Research. Read the linked ticket and its comments. Trace every system the request touches:
    screen, endpoint, job, table, flag, analytics event. Read primary sources (the code, the
    schema, the vendor's own docs, the running system) and cite each fact with file:line or a
-   link. For a bug, reproduce it first and find the first place the code goes wrong; put the
-   repro command and that file:line in Research notes. Read every field your claim depends on
+   link. Read the commits and PRs that last changed that code, and any earlier fix that was
+   reverted. For a bug, reproduce it first and find the first place the code goes wrong; put the
+   repro command and that file:line in Research notes, then list every other place with the
+   same fault: each becomes scope or a scope exclusion. Read every field your claim depends on
    in full, never a cut-off preview. When the code does not explain what you see, re-read the
    data before you write an Unknown. Read-only production queries (SELECT, WITH, EXPLAIN) need
    no approval: run them now.
    Done when each system the change touches is listed, every fact has a citation, and a bug has
-   a repro you ran and a root cause.
+   a repro you ran, a root cause and its other sites listed.
 
 3. Name things. Use the words the code and the repo's GLOSSARY.md use, one term per thing in
    every section. Where the user's words and the code disagree, record a decision.
    Done when each term in Goal has one meaning.
 
-4. Write the acceptance items. Each is one thing an observer can check and could find false:
+4. Write the acceptance items, the scope and the verify plan. Each item is one thing an observer
+   can check and could find false:
    where to look (a screen, a command, an endpoint) and the state that proves it. Test each
    rule in the request against a concrete edge case, such as an empty list, a second click or
    a signed-out user. Each edge case becomes an acceptance item, a scope exclusion or a
-   decision. Build writes a failing check from each item and verify proves each one.
-   Done when every item names where to look and the state that proves it.
+   decision. An item about speed names the metric, the command that measures it, the baseline
+   you measured now and the number that fails. Build writes a failing check from each item and
+   verify proves each one.
+   For a full plan, then write Scope: what may change, what must not, and every exclusion the
+   edge cases produced. And write the Verify plan: for each item, how verify will drive it in
+   the running app. For a refactor, the Verify plan names the command whose output must stay
+   the same, with that output saved now beside the PRD, so verify compares old against new.
+   Done when every item names where to look and the state that proves it, and a full plan has
+   its Scope and Verify plan.
 
 5. Shape and draw. Full plans only. Name the data the tasks share before you plan any task:
-   the types, the table columns, the API contract. Sketch two shapes for the change and choose
-   the one where each piece of state has one owner. Record the shape you chose, the one you
+   the types, the table columns, the API contract. Write the call site first, with real data,
+   then the types it needs. Sketch two shapes for the change, each drawn as if the requirement
+   had been there from the start, and choose the one where each piece of state has one owner.
+   What the chosen shape makes dead is deleted in the first slice. Record the shape you chose,
+   the one you
    rejected and one line of why under Decisions. Write the Design section as views of the
    chosen shape (Design views, below): a code block with one line of text above it, a `diff`
    block where the shape already exists, every name from the code or step 3, and the file each
@@ -70,16 +84,20 @@ Take the steps in order. Meet each step's "done when" before you start the next.
    used by a task.
 
 6. Grill the draft. List every point you would otherwise have to guess, and research each one.
-   What research can't settle is an open question. Write it down and keep going: a decision
-   with your recommended default under Decisions, which the build goes ahead on, or a line
-   under Unknowns for a later phase to fill. Put a decision after any decision it depends on.
+   A point a run can settle gets a throwaway spike outside the repo's source: the smallest
+   script that answers it, with its output cited. What neither settles is an open question.
+   Write it down and keep going. It is a decision under Decisions, with your recommended
+   default, the fact that would change it, and whether it can be undone; the build goes ahead
+   on the default. Or it is a line under Unknowns for a later phase to fill. Put a decision
+   after any decision it depends on. A decision that cannot be undone is a blocker.
    Done when every point in the PRD is a cited fact, a decision with a default, or an Unknown.
 
 7. Plan the tasks as vertical slices. A slice is a thin path through every layer the change
    touches (schema, endpoint, logic, screen, tests) that someone can verify on its own once it
    lands. Cut by behavior, never by layer: recut a task named "the schema" or "all the
    endpoints". The first slice is the thinnest path that reaches every layer, so later slices
-   build on a path proven to connect. A shared type, contract or migration lands in the first
+   build on a path proven to connect. Order the rest with the least certain first. A shared
+   type, contract or migration lands in the first
    slice that needs it. Prefer many thin slices to a few thick ones.
    A slice is one PR. Where it crosses repos it gets one row per repo, and the contract in
    Design lets those rows run at the same time. Order slices with "after"; rows that run at the
@@ -97,9 +115,9 @@ Take the steps in order. Meet each step's "done when" before you start the next.
 A blocker is the only thing that stops the plan for the user. Everything else is an open
 question: write it in the PRD and finish.
 
-The list of blockers is not written yet. It will name the information a build can't start
-without and the plan can't find by research. Until it is written, the one blocker is a
-reserved action:
+There are two blockers. The first is a decision that cannot be undone once it is built, such
+as a public contract, a migration that drops data or a choice of vendor: ask it as one
+question, with your default. The second is a reserved action:
 - deploy: release to production
 - secrets: create, read or change a secret or credential
 - spending: anything that costs money
@@ -123,6 +141,8 @@ System, how the parts talk to each other (binding):
 - Data model. The tables, columns and relations that change, as SQL or a diff. Where data
   changes form on the way, show the shape before and after.
 - Shared types. The types more than one task reads or writes, in the repo's language.
+- States. For work with a lifecycle: the states and the transitions between them, as a Mermaid
+  `stateDiagram` or a union type.
 
 Program, the shape of the code inside a task (a suggestion):
 - Signatures. Each function or method a task adds or changes: name, arguments and return type,
@@ -140,8 +160,9 @@ Kind           bug, feature, refactor or chore; then short or full (a brief has 
 Gate*          `none`, or the reserved actions the build takes.
 Acceptance     Items an observer can check and could find false. At least one, or `unknown`.
 Scope          What may change, and what must not.
-Verify plan    How a later phase will prove it works.
-Decisions      Each with its default. Mark any that becomes an ADR, and the slice that writes it.
+Verify plan    How verify will prove each item in the running app; for a refactor, the baseline.
+Decisions      Each with its default, what would change it, and whether it can be undone. Mark
+               any that becomes an ADR, and the slice that writes it.
 Design         Views of the target. `skipped` when Kind is short.
 Research notes Facts with file:line or link citations; for a bug, the repro and the root cause.
 Unknowns       What is still missing, so a later phase can fill it.
