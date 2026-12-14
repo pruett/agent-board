@@ -8,6 +8,7 @@ import {
   label,
   mainChannel,
   projectChannel,
+  projectOfChannel,
   type ProjectReport,
   type RowReport,
   type Task,
@@ -15,26 +16,37 @@ import {
   type Thread,
   workChannel,
 } from "./model.ts"
-import { toTask } from "./tasks.ts"
+import { matchesRouting, roleTaskQueries, type RoutingFilter, toTask } from "./tasks.ts"
 
-export const inbox = Effect.fn("Protocol.inbox")(function*(): Effect.fn.Return<ReadonlyArray<Task>, BoardError, Board | Caller> {
+export interface InboxOptions extends RoutingFilter {
+  readonly project?: string | undefined
+}
+
+export const inbox = Effect.fn("Protocol.inbox")(function*(
+  opts: InboxOptions = {},
+): Effect.fn.Return<ReadonlyArray<Task>, BoardError, Board | Caller> {
   const caller = yield* Caller
   const board = yield* Board
+  const project = opts.project ?? caller.project
+  const phases = opts.phases ?? (caller.phase ? [caller.phase] : undefined)
+  const agents = opts.agents ?? (caller.agent ? [caller.agent] : undefined)
   if (caller.role === "owner") {
     const open = yield* board.listTasks(mainChannel, { state: "open" })
-    return open.filter((t) => Boolean(t.labels[label.asking] || t.labels[label.approval] || t.labels[label.for] === "owner")).map(toTask)
+    return open
+      .filter((t) => Boolean(t.labels[label.asking] || t.labels[label.approval] || t.labels[label.for] === "owner"))
+      .filter((t) => !project || (t.labels[label.project] ?? projectOfChannel(t.channel)) === project)
+      .filter((t) => matchesRouting(t, { phases, agents }))
+      .map(toTask)
   }
-  const channels = caller.project
-    ? [projectChannel(caller.project), workChannel(caller.project)]
-    : caller.role === "orchestrator"
-    ? [mainChannel, "p/"]
-    : ["p/"]
+  const queries = roleTaskQueries(caller.role, project)
   const out: Array<Task> = []
-  for (const ch of channels) {
+  for (const q of queries) {
     const list = yield* board
-      .listTasks(ch, { state: "open", labels: { [label.for]: caller.role } })
+      .listTasks(q.ch, { state: "open", labels: q.labels })
       .pipe(Effect.catchIf((e) => e.status === 403 || e.status === 404, () => Effect.succeed([])))
-    for (const t of list) out.push(toTask(t))
+    for (const t of list) {
+      if (matchesRouting(t, { phases, agents })) out.push(toTask(t))
+    }
   }
   return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || Number(a.id) - Number(b.id))
 })

@@ -140,6 +140,8 @@ export const makeGateway = Effect.fn("Gateway.make")(function*(
     )
     log.token = bot.tokenId
     log.role = bot.caller.role
+    if (bot.caller.phase) log.phase = bot.caller.phase
+    if (bot.caller.agent) log.agent = bot.caller.agent
     return {
       tokenId: bot.tokenId,
       caller: bot.caller,
@@ -273,6 +275,8 @@ export const makeGateway = Effect.fn("Gateway.make")(function*(
         time: new Date(now()).toISOString(),
         ...(log.token ? { token: log.token } : {}),
         ...(log.role ? { role: log.role } : {}),
+        ...(log.phase ? { phase: log.phase } : {}),
+        ...(log.agent ? { agent: log.agent } : {}),
         ...(log.via === "mcp" ? { via: "mcp" } : {}),
         ...(log.verb ? { verb: log.verb } : {}),
         ...(log.task ? { task: log.task } : {}),

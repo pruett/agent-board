@@ -102,7 +102,11 @@ describe("CLI direct mode, config.toml, remote gateway mode, --skill, and board 
     const approvedData = JSON.parse(approved.stdout) as { tasks: Array<{ id: string }> }
     expect(approvedData.tasks.length).toBe(1)
 
-    const claimed = await runCli(["claim", "--json"], remoteBot)
+    const wrongAgent = await runCli(["claim", "--agent", "devin", "--json"], remoteBot)
+    expect(wrongAgent.code, wrongAgent.stderr).toBe(0)
+    expect(JSON.parse(wrongAgent.stdout)).toEqual({ task: null })
+
+    const claimed = await runCli(["claim", "--phase", "build", "--agent", "claude", "--json"], remoteBot)
     expect(claimed.code, claimed.stderr).toBe(0)
     const taskId = (JSON.parse(claimed.stdout) as { task: { id: string } }).task.id
 
@@ -113,6 +117,28 @@ describe("CLI direct mode, config.toml, remote gateway mode, --skill, and board 
     const rep = await runCli(["report", "cliapp", "--json"], directOwner)
     expect(rep.code, rep.stderr).toBe(0)
     expect(JSON.parse(rep.stdout).rows[0].pr).toBe("https://github.com/acme/cliapp/pull/9")
+
+    // Direct mode supports AGENT_BOARD_PHASE (inferring role) and --phase/--agent filters
+    const directVerifyInbox = await runCli(["inbox", "--project", "cliapp", "--json"], {
+      ...directOwner,
+      AGENT_BOARD_PHASE: "verify",
+    })
+    expect(directVerifyInbox.code, directVerifyInbox.stderr).toBe(0)
+    expect((JSON.parse(directVerifyInbox.stdout) as Array<{ phase: string }>).map((t) => t.phase)).toEqual(["verify"])
+
+    const directReviewClaim = await runCli(["claim", "--project", "cliapp", "--phase", "review", "--json"], {
+      ...directOwner,
+      AGENT_BOARD_ROLE: "reviewer",
+    })
+    expect(directReviewClaim.code, directReviewClaim.stderr).toBe(0)
+    expect(JSON.parse(directReviewClaim.stdout)).toEqual({ task: null })
+
+    const directVerifyClaim = await runCli(["claim", "--project", "cliapp", "--json"], {
+      ...directOwner,
+      AGENT_BOARD_PHASE: "verify",
+    })
+    expect(directVerifyClaim.code, directVerifyClaim.stderr).toBe(0)
+    expect(JSON.parse(directVerifyClaim.stdout).task.phase).toBe("verify")
   })
 
   test("skill setup, status, show, remove, conflict detection, and Claude symlink", async () => {

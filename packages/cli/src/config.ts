@@ -4,7 +4,7 @@ import { homedir, hostname, userInfo } from "node:os"
 import { dirname, join } from "node:path"
 import { parseEnv } from "node:util"
 import { Effect, Layer, Redacted, Schema } from "effect"
-import { Board, Caller, type CallerInfo, type PlanRoutes, Role, type Routes, TaskId } from "@agent-board/protocol"
+import { AgentName, Board, Caller, type CallerInfo, PhaseName, phaseRole, type PlanRoutes, Role, type Routes, TaskId } from "@agent-board/protocol"
 import { Refused } from "./errors.ts"
 
 const RouteValue = Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.String)])
@@ -237,7 +237,20 @@ export const loadCaller = Effect.fn("Cli.loadCaller")(function*(
 ): Effect.fn.Return<CallerInfo, Refused> {
   const env = mergeEnvFile(rawEnv)
   const cfg = yield* readConfigFile(env)
-  const role = yield* Schema.decodeUnknownEffect(Role)(env.AGENT_BOARD_ROLE?.trim() || "owner").pipe(
+  const phaseRaw = env.AGENT_BOARD_PHASE?.trim()
+  const phase = phaseRaw
+    ? yield* Schema.decodeUnknownEffect(PhaseName)(phaseRaw).pipe(
+        Effect.mapError((e) => new Refused({ message: `invalid AGENT_BOARD_PHASE: ${e.message.replace(/\n\s*/g, " ")}` })),
+      )
+    : undefined
+  const agentRaw = env.AGENT_BOARD_AGENT?.trim()
+  const agent = agentRaw
+    ? yield* Schema.decodeUnknownEffect(AgentName)(agentRaw).pipe(
+        Effect.mapError((e) => new Refused({ message: `invalid AGENT_BOARD_AGENT: ${e.message.replace(/\n\s*/g, " ")}` })),
+      )
+    : undefined
+  const roleRaw = env.AGENT_BOARD_ROLE?.trim() || (phase ? phaseRole(phase) : "owner")
+  const role = yield* Schema.decodeUnknownEffect(Role)(roleRaw).pipe(
     Effect.mapError((e) => new Refused({ message: `invalid AGENT_BOARD_ROLE: ${e.message.replace(/\n\s*/g, " ")}` })),
   )
   const machine = (env.AGENT_BOARD_MACHINE?.trim() || cfg.machine || hostname().split(".")[0]!.toLowerCase())
@@ -245,7 +258,14 @@ export const loadCaller = Effect.fn("Cli.loadCaller")(function*(
     .slice(0, 40) || "machine"
   const project = env.AGENT_BOARD_PROJECT?.trim() || undefined
   const task = env.AGENT_BOARD_TASK?.trim() ? TaskId.make(env.AGENT_BOARD_TASK.trim()) : undefined
-  return { role, machine, ...(project ? { project } : {}), ...(task ? { task } : {}) }
+  return {
+    role,
+    machine,
+    ...(project ? { project } : {}),
+    ...(phase ? { phase } : {}),
+    ...(agent ? { agent } : {}),
+    ...(task ? { task } : {}),
+  }
 })
 
 export const loadRoutes = Effect.fn("Cli.loadRoutes")(function*(

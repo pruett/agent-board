@@ -149,17 +149,21 @@ const tokenNew = Command.make(
   {
     role: Flag.String("role").pipe(Flag.withDescription("Bot role (implementer, reviewer, owner)")),
     project: projectFlag,
+    phase: Flag.String("phase").pipe(Flag.withDescription("Restrict token to one SDLC phase (e.g. build, verify, review)"), Flag.optional),
+    agent: Flag.String("agent").pipe(Flag.withDescription("Restrict token to one routed agent name (e.g. devin-cloud, codex)"), Flag.optional),
     machine: Flag.String("machine").pipe(Flag.withDescription("Machine/bot name"), Flag.optional),
     label: Flag.String("label").pipe(Flag.withDescription("Display label"), Flag.optional),
     json: jsonFlag,
   },
-  Effect.fn(function*({ role, project, machine, label, json }) {
+  Effect.fn(function*({ role, project, phase, agent, machine, label, json }) {
     const m = Option.getOrElse(machine, () => hostname().split(".")[0]!.toLowerCase().replace(/[^a-z0-9-]/g, "-") || "bot")
     const issued = yield* withBotStore((s) =>
       s.issueBotToken({
         role,
         machine: m,
         ...(Option.isSome(project) ? { project: project.value } : {}),
+        ...(Option.isSome(phase) ? { phase: phase.value } : {}),
+        ...(Option.isSome(agent) ? { agent: agent.value } : {}),
         ...(Option.isSome(label) ? { label: label.value } : {}),
       }),
     )
@@ -174,7 +178,8 @@ const tokenList = Command.make("list", { json: jsonFlag }, Effect.fn(function*({
   if (json) return yield* printJson(rows)
   if (rows.length === 0) return yield* Console.log("No bot tokens.")
   for (const r of rows) {
-    yield* Console.log(`${r.id}  ${r.role}${r.project ? `/${r.project}` : ""}  ${r.machine}  ${r.revoked ? "[revoked]" : "[active]"}  ${r.label}`)
+    const scope = [r.role, r.project, r.phase, r.agent ? `@${r.agent}` : undefined].filter(Boolean).join("/")
+    yield* Console.log(`${r.id}  ${scope}  ${r.machine}  ${r.revoked ? "[revoked]" : "[active]"}  ${r.label}`)
   }
 })).pipe(Command.withDescription("List gateway bot tokens"))
 

@@ -31,9 +31,9 @@ Completion criterion for status requests: report every item in `inbox`, every wa
 
 ## Mode 2: Executing a Phase (Worker)
 
-Set `AGENT_BOARD_ROLE` (`orchestrator` for `plan`/`learn`, `implementer` for `build`, `reviewer` for `verify`/`review`) or use a bot token via `AGENT_BOARD_URL` + `AGENT_BOARD_TOKEN`.
+Set `AGENT_BOARD_ROLE` (`orchestrator` for `plan`/`learn`, `implementer` for `build`, `reviewer` for `verify`/`review`) — optionally narrowed with `AGENT_BOARD_PHASE` / `AGENT_BOARD_AGENT` — or use a bot token via `AGENT_BOARD_URL` + `AGENT_BOARD_TOKEN`.
 
-1. **Claim**: `agent-board claim [--project <p>] [--agent <name>] --json`
+1. **Claim**: `agent-board claim [--project <p>] [--phase <phase>] [--agent <name>] --json` (same `--phase` / `--agent` filters work on `inbox`).
 2. **Load context**:
    - `agent-board thread <id>` — task brief, prior messages, verify `proof`, or `returned` findings.
    - `agent-board prd show --project <p>` and `agent-board rules show` — current PRD (note its version) and org rules.

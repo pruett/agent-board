@@ -18,6 +18,8 @@ export const mcpInstructions = [
 export interface CallLog {
   token?: string
   role?: string
+  phase?: string
+  agent?: string
   task?: string
   verb?: string
   via?: "http" | "mcp"

@@ -1,6 +1,7 @@
 /** Single verb table driving HTTP `POST /v1/<verb>`, MCP tools, and CLI remote codecs. */
 import { Context, Effect, Schema } from "effect"
 import {
+  AgentName,
   answer,
   appendDoc,
   ApprovedShown,
@@ -23,6 +24,7 @@ import {
   mainChannel,
   newProject,
   pendingApprovals,
+  PhaseName,
   type PlanRoutes,
   PlanShown,
   planSummary,
@@ -67,6 +69,8 @@ const PlainText = Schema.String.check(
 )
 const ShortText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))
 const ProjectOpt = Schema.optionalKey(ProjectName)
+const PhaseOpt = Schema.optionalKey(PhaseName)
+const AgentOpt = Schema.optionalKey(AgentName)
 const Version = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const Empty = Schema.Struct({})
 const Ok = Schema.Struct({ ok: Schema.Literal(true) })
@@ -98,6 +102,26 @@ const ownProject = Effect.fnUntraced(function*(session: SessionService, requeste
     return yield* new Refused({ reason: "OutOfScope", message: `project ${requested} is outside token project ${mine}` })
   }
   return mine
+})
+
+const resolvePhase = Effect.fnUntraced(function*(session: SessionService, requested?: string): Effect.fn.Return<string | undefined, Refused> {
+  if (session.caller.phase) {
+    if (requested && requested !== session.caller.phase) {
+      return yield* new Refused({ reason: "OutOfScope", message: `phase ${requested} is outside token phase ${session.caller.phase}` })
+    }
+    return session.caller.phase
+  }
+  return requested
+})
+
+const resolveAgent = Effect.fnUntraced(function*(session: SessionService, requested?: string): Effect.fn.Return<string | undefined, Refused> {
+  if (session.caller.agent) {
+    if (requested && requested !== session.caller.agent) {
+      return yield* new Refused({ reason: "OutOfScope", message: `agent ${requested} is outside token agent ${session.caller.agent}` })
+    }
+    return session.caller.agent
+  }
+  return requested
 })
 
 const ensureTaskInScope = Effect.fnUntraced(function*(session: SessionService, id: TaskId): Effect.fn.Return<void, VerbError> {
@@ -138,13 +162,20 @@ const verb = <I extends Schema.Top, O extends Schema.Top>(spec: VerbSpec<I, O>):
 
 export const verbs = {
   inbox: verb({
-    description: "List open tasks addressed to your role (or questions/approvals waiting on the owner).",
-    payload: Empty,
+    description: "List open tasks addressed to your role (optionally filtered by phase/agent, or questions/approvals waiting on the owner).",
+    payload: Schema.Struct({ phase: PhaseOpt, agent: AgentOpt }),
     success: Schema.Array(Task),
     who: "any",
     posts: false,
     readOnly: true,
-    run: () => Session.use((s) => s.run(inbox())),
+    run: ({ phase, agent }) =>
+      Session.use((s) =>
+        Effect.gen(function*() {
+          const p = yield* resolvePhase(s, phase)
+          const a = yield* resolveAgent(s, agent)
+          return yield* s.run(inbox({ ...(p ? { phases: [p] } : {}), ...(a ? { agents: [a] } : {}) }))
+        }),
+      ),
   }),
 
   thread: verb({
@@ -179,21 +210,29 @@ export const verbs = {
   }),
 
   claim: verb({
-    description: "Claim the oldest ready task for your role in your project.",
-    payload: Empty,
+    description: "Claim the oldest ready task for your role in your project (optionally filtered by phase/agent; token bounds always apply).",
+    payload: Schema.Struct({ phase: PhaseOpt, agent: AgentOpt }),
     success: ClaimResult,
     who: "bots",
     posts: false,
     readOnly: false,
-    run: () =>
+    run: ({ phase, agent }) =>
       Session.use((s) =>
-        ownProject(s).pipe(
-          Effect.flatMap((project) => s.run(claim({ project, holder: s.tokenId }))),
-          Effect.map((c) => {
-            if (c) s.noteTask(c.task.id)
-            return { task: c ? c.task : null }
-          }),
-        ),
+        Effect.gen(function*() {
+          const project = yield* ownProject(s)
+          const p = yield* resolvePhase(s, phase)
+          const a = yield* resolveAgent(s, agent)
+          const c = yield* s.run(
+            claim({
+              project,
+              ...(p ? { phases: [p] } : {}),
+              ...(a ? { agents: [a] } : {}),
+              holder: s.tokenId,
+            }),
+          )
+          if (c) s.noteTask(c.task.id)
+          return { task: c ? c.task : null }
+        }),
       ),
   }),
 

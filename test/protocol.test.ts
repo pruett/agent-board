@@ -299,4 +299,48 @@ describe("protocol end-to-end 5-phase SDLC", () => {
     expect(postClose.canceled).toBe(0)
     await tb.runAs("orchestrator", done("Logged lesson", learn!.task.id))
   })
+
+  test("phase and agent routing filters inbox and claim across build, verify, and review", async () => {
+    await tb.runAs("owner", newProject("routed"))
+    const rows = [
+      "| T1 | Web feature | web/app.tsx | - | devin-cloud |",
+      "| T2 | API endpoint | api/routes.ts | - | claude |",
+      "| T3 | Shared docs | README.md | - | - |",
+    ].join("\n")
+    await tb.runAs("orchestrator", writeDoc({ project: "routed" }, samplePrd("none", rows), 0, "plan"))
+    await tb.runAs("orchestrator", startPlan("routed", { routes: { verify: "claude", review: "codex" } }))
+
+    // Agent filter sees matching agent + open tasks, skips other agents
+    const devinInbox = await tb.runAs("implementer", inbox({ project: "routed", agents: ["devin-cloud"] }))
+    expect(devinInbox.map((t) => t.row)).toEqual(["T1", "T3"])
+
+    const claudeBuild = await tb.runAs("implementer", claim({ project: "routed", phases: ["build"], agents: ["claude"] }))
+    expect(claudeBuild?.task.row).toBe("T2")
+    await tb.runAs("implementer", done("PR https://github.com/acme/routed/pull/2 at 2222222aaaaaa", claudeBuild!.task.id))
+
+    const devinBuild = await tb.runAs("implementer", claim({ project: "routed", phases: ["build"], agents: ["devin-cloud"] }))
+    expect(devinBuild?.task.row).toBe("T1")
+    await tb.runAs("implementer", done("PR https://github.com/acme/routed/pull/1 at 1111111aaaaaa", devinBuild!.task.id))
+
+    // Move T2 through verify so both verify (T1, claude) and review (T2, codex) are ready at the same time
+    const verifyT2 = await tb.runAs("reviewer", claim({ project: "routed", phases: ["verify"], agents: ["claude"] }))
+    expect(verifyT2?.task.phase).toBe("verify")
+    expect(verifyT2?.task.row).toBe("T2")
+    await tb.runAs("reviewer", done("Verified T2", verifyT2!.task.id))
+
+    // Now T1 is ready in verify (claude) and T2 is ready in review (codex) — both have ab.for = reviewer
+    const reviewOnlyInbox = await tb.runAs("reviewer", inbox({ project: "routed", phases: ["review"] }))
+    expect(reviewOnlyInbox.map((t) => [t.row, t.phase, t.agent])).toEqual([["T2", "review", "codex"]])
+
+    const verifyOnlyInbox = await tb.runAs("reviewer", inbox({ project: "routed", phases: ["verify"] }))
+    expect(verifyOnlyInbox.map((t) => [t.row, t.phase, t.agent])).toEqual([["T1", "verify", "claude"]])
+
+    const claimedReview = await tb.runAs("reviewer", claim({ project: "routed", phases: ["review"], agents: ["codex"] }))
+    expect(claimedReview?.task.row).toBe("T2")
+    expect(claimedReview?.task.phase).toBe("review")
+
+    const claimedVerify = await tb.runAs("reviewer", claim({ project: "routed", phases: ["verify"], agents: ["claude"] }))
+    expect(claimedVerify?.task.row).toBe("T1")
+    expect(claimedVerify?.task.phase).toBe("verify")
+  })
 })

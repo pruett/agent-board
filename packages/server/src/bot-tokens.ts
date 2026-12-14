@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto"
 import { Clock, Context, Effect, Layer, Option, Redacted, Schema, type Scope } from "effect"
 import pg, { type QueryResult } from "pg"
-import { type CallerInfo, Role, type Role as RoleType } from "@agent-board/protocol"
+import { AgentName, type CallerInfo, PhaseName, phaseRole, Role, type Role as RoleType } from "@agent-board/protocol"
 import { sha256Hex } from "./auth.ts"
 
 export const botRoles = ["implementer", "reviewer", "owner"] as const satisfies ReadonlyArray<RoleType>
@@ -22,6 +22,8 @@ export interface StoredBotToken {
   readonly label: string
   readonly role: RoleType
   readonly project?: string | undefined
+  readonly phase?: string | undefined
+  readonly agent?: string | undefined
   readonly machine: string
   readonly created: Date
   readonly lastUsed?: Date | undefined
@@ -92,6 +94,8 @@ const publicOf = ({ hash: _, ...t }: StoredBotToken): BotToken => t
 export interface IssueOptions {
   readonly role: string
   readonly project?: string | undefined
+  readonly phase?: string | undefined
+  readonly agent?: string | undefined
   readonly machine: string
   readonly label?: string | undefined
 }
@@ -101,11 +105,30 @@ export const issueBotToken = Effect.fn("Server.issueBotToken")(function*(o: Issu
     return yield* new InvalidBotToken({ message: `role must be one of ${botRoles.join(", ")}` })
   }
   const project = o.project || undefined
+  const phase = o.phase?.trim() || undefined
+  const agent = o.agent?.trim() || undefined
   if (o.role === "owner" && project) return yield* new InvalidBotToken({ message: "owner tokens take no --project" })
+  if (o.role === "owner" && phase) return yield* new InvalidBotToken({ message: "owner tokens take no --phase" })
+  if (o.role === "owner" && agent) return yield* new InvalidBotToken({ message: "owner tokens take no --agent" })
   if (o.role !== "owner" && !project) return yield* new InvalidBotToken({ message: `${o.role} tokens require --project` })
   if (project && !projectShape.test(project)) return yield* new InvalidBotToken({ message: "project must be lowercase letters, digits and -" })
+  if (phase) {
+    yield* Schema.decodeUnknownEffect(PhaseName)(phase).pipe(
+      Effect.mapError((e) => new InvalidBotToken({ message: `invalid phase: ${e.message.replace(/\n\s*/g, " ")}` })),
+    )
+    const expectedRole = phaseRole(phase)
+    if (expectedRole !== o.role) {
+      return yield* new InvalidBotToken({ message: `phase ${phase} requires role ${expectedRole}, not ${o.role}` })
+    }
+  }
+  if (agent) {
+    yield* Schema.decodeUnknownEffect(AgentName)(agent).pipe(
+      Effect.mapError((e) => new InvalidBotToken({ message: `invalid agent: ${e.message.replace(/\n\s*/g, " ")}` })),
+    )
+  }
   if (!machineShape.test(o.machine)) return yield* new InvalidBotToken({ message: "machine must be 1-40 lowercase letters, digits or -" })
-  const label = (o.label ?? `${o.role}${project ? ` ${project}` : ""} on ${o.machine}`).trim()
+  const scope = [project, phase, agent ? `@${agent}` : undefined].filter(Boolean).join(" ")
+  const label = (o.label ?? `${o.role}${scope ? ` ${scope}` : ""} on ${o.machine}`).trim()
   if (!label || label.length > 100 || /[\r\n]/.test(label)) return yield* new InvalidBotToken({ message: "label must be 1-100 chars on one line" })
 
   const store = yield* BotTokenStore
@@ -116,6 +139,8 @@ export const issueBotToken = Effect.fn("Server.issueBotToken")(function*(o: Issu
     label,
     role: o.role,
     ...(project ? { project } : {}),
+    ...(phase ? { phase } : {}),
+    ...(agent ? { agent } : {}),
     machine: o.machine,
     created: yield* currentDate,
   }
@@ -162,7 +187,13 @@ export const resolveBotToken = Effect.fn("Server.resolveBotToken")(function*(bea
   if (token.revoked) return yield* new BotTokenRefused({ reason: "revoked", tokenId: token.id })
   const at = yield* currentDate
   yield* BotTokenStore.use((s) => s.touch(token.id, at))
-  const caller: CallerInfo = { role: token.role, machine: token.machine, ...(token.project ? { project: token.project } : {}) }
+  const caller: CallerInfo = {
+    role: token.role,
+    machine: token.machine,
+    ...(token.project ? { project: token.project } : {}),
+    ...(token.phase ? { phase: token.phase } : {}),
+    ...(token.agent ? { agent: token.agent } : {}),
+  }
   return { tokenId: token.id, label: token.label, caller } satisfies ResolvedBot
 })
 
@@ -173,6 +204,8 @@ const tableSql = `create table if not exists ${botTokensTable} (
   label text not null,
   role text not null,
   project text,
+  phase text,
+  agent text,
   machine text not null,
   created timestamptz not null,
   last_used timestamptz,
@@ -190,6 +223,8 @@ const StoredRow = Schema.Struct({
   label: Schema.String,
   role: Role,
   project: Schema.NullOr(Schema.String),
+  phase: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  agent: Schema.optionalKey(Schema.NullOr(Schema.String)),
   machine: Schema.String,
   created: PgTimestamp,
   last_used: Schema.NullOr(PgTimestamp),
@@ -208,6 +243,8 @@ const decodeRow = Effect.fnUntraced(function*(raw: unknown): Effect.fn.Return<St
     label: r.label,
     role: r.role,
     ...(r.project ? { project: r.project } : {}),
+    ...(r.phase ? { phase: r.phase } : {}),
+    ...(r.agent ? { agent: r.agent } : {}),
     machine: r.machine,
     created: toDate(r.created),
     ...(r.last_used ? { lastUsed: toDate(r.last_used) } : {}),
@@ -224,6 +261,8 @@ export const makePostgresBotTokenStore = Effect.fn("Server.makePostgresBotTokenS
       catch: (e) => new BotTokenStoreError({ message: `bot tokens: could not ${what}: ${e instanceof Error ? e.message : String(e)}` }),
     })
   yield* run("create table", tableSql)
+  yield* run("add phase column", `alter table ${botTokensTable} add column if not exists phase text`)
+  yield* run("add agent column", `alter table ${botTokensTable} add column if not exists agent text`)
   const one = (what: string, text: string, values: unknown[]) =>
     run(what, text, values).pipe(
       Effect.flatMap((r) => (r.rows[0] ? decodeRow(r.rows[0]).pipe(Effect.map(Option.some)) : Effect.succeed(Option.none()))),
@@ -234,8 +273,8 @@ export const makePostgresBotTokenStore = Effect.fn("Server.makePostgresBotTokenS
     insert: (t) =>
       run(
         "insert",
-        `insert into ${botTokensTable} (id, hash, label, role, project, machine, created, last_used, revoked) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [t.id, t.hash, t.label, t.role, t.project ?? null, t.machine, t.created, t.lastUsed ?? null, t.revoked ?? null],
+        `insert into ${botTokensTable} (id, hash, label, role, project, phase, agent, machine, created, last_used, revoked) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+        [t.id, t.hash, t.label, t.role, t.project ?? null, t.phase ?? null, t.agent ?? null, t.machine, t.created, t.lastUsed ?? null, t.revoked ?? null],
       ).pipe(Effect.asVoid),
     list: () => run("list", `select * from ${botTokensTable} order by created, id`).pipe(Effect.flatMap((r) => Effect.forEach(r.rows, decodeRow))),
     byId: (id) => one("read", `select * from ${botTokensTable} where id = $1`, [id]),

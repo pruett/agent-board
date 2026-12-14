@@ -100,24 +100,54 @@ export const heldBy = Effect.fn("Protocol.heldBy")(function*(
   return { task: toTask(t), lease: h.lease }
 })
 
+export interface RoutingFilter {
+  readonly phases?: ReadonlyArray<string> | undefined
+  readonly agents?: ReadonlyArray<string> | undefined
+}
+
+export const matchesRouting = (t: Pick<BoardTask, "labels">, filter: RoutingFilter): boolean => {
+  if (filter.phases && filter.phases.length > 0) {
+    const phase = t.labels[label.phase]
+    if (!phase || !filter.phases.includes(phase)) return false
+  }
+  if (filter.agents && filter.agents.length > 0) {
+    const agent = t.labels[label.agent]
+    if (agent && !filter.agents.includes(agent)) return false
+  }
+  return true
+}
+
+export const roleTaskQueries = (
+  role: Role,
+  project?: string,
+): ReadonlyArray<{ readonly ch: string; readonly labels: Record<string, string> }> =>
+  project
+    ? [
+        ...(role === "orchestrator" ? [{ ch: mainChannel, labels: { [label.for]: role, [label.project]: project } }] : []),
+        { ch: projectChannel(project), labels: { [label.for]: role } },
+        { ch: workChannel(project), labels: { [label.for]: role } },
+      ]
+    : role === "orchestrator"
+    ? [
+        { ch: mainChannel, labels: { [label.for]: role } },
+        { ch: "p/", labels: { [label.for]: role } },
+      ]
+    : [{ ch: "p/", labels: { [label.for]: role } }]
+
+export interface ClaimOptions extends RoutingFilter {
+  readonly project?: string | undefined
+  readonly holder?: string | undefined
+}
+
 export const claim = Effect.fn("Protocol.claim")(function*(
-  opts: { readonly project?: string | undefined; readonly agents?: ReadonlyArray<string> | undefined; readonly holder?: string | undefined } = {},
+  opts: ClaimOptions = {},
 ): Effect.fn.Return<Claim | null, BoardError, Board | Caller> {
   const caller = yield* Caller
   const board = yield* Board
   const project = opts.project ?? caller.project
-  const queries: Array<{ readonly ch: string; readonly labels: Record<string, string> }> = project
-    ? [
-        ...(caller.role === "orchestrator" ? [{ ch: mainChannel, labels: { [label.for]: caller.role, [label.project]: project } }] : []),
-        { ch: projectChannel(project), labels: { [label.for]: caller.role } },
-        { ch: workChannel(project), labels: { [label.for]: caller.role } },
-      ]
-    : caller.role === "orchestrator"
-    ? [
-        { ch: mainChannel, labels: { [label.for]: caller.role } },
-        { ch: "p/", labels: { [label.for]: caller.role } },
-      ]
-    : [{ ch: "p/", labels: { [label.for]: caller.role } }]
+  const phases = opts.phases ?? (caller.phase ? [caller.phase] : undefined)
+  const agents = opts.agents ?? (caller.agent ? [caller.agent] : undefined)
+  const queries = roleTaskQueries(caller.role, project)
 
   const candidates: Array<BoardTask> = []
   for (const q of queries) {
@@ -129,7 +159,7 @@ export const claim = Effect.fn("Protocol.claim")(function*(
   // When targeting a specific project, prefer project-channel tasks (e.g. learn/escalations) over main-channel requests.
   const rank = (t: BoardTask) => (project && t.channel === mainChannel ? 1 : 0)
   const filtered = candidates
-    .filter((t) => !opts.agents || !t.labels[label.agent] || opts.agents.includes(t.labels[label.agent]!))
+    .filter((t) => matchesRouting(t, { phases, agents }))
     .sort((a, b) => rank(a) - rank(b) || a.createdAt.localeCompare(b.createdAt) || Number(a.id) - Number(b.id))
 
   for (const candidate of filtered) {

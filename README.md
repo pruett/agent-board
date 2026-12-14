@@ -49,7 +49,7 @@ review = "codex"
 ```
 
 Or connect via environment variables alone:
-- **Direct mode:** `BOARD_URL` + `BOARD_TOKEN` (optional `AGENT_BOARD_ROLE`, `AGENT_BOARD_PROJECT`, `AGENT_BOARD_TASK`)
+- **Direct mode:** `BOARD_URL` + `BOARD_TOKEN` (optional `AGENT_BOARD_ROLE`, `AGENT_BOARD_PROJECT`, `AGENT_BOARD_PHASE`, `AGENT_BOARD_AGENT`, `AGENT_BOARD_TASK`)
 - **Remote gateway mode (cloud bots or remote owner):** `AGENT_BOARD_URL=https://board-gw.example.com` + `AGENT_BOARD_TOKEN=abt_...`
 
 ### Serve & Use
@@ -57,7 +57,7 @@ Or connect via environment variables alone:
 ```bash
 agent-board board serve                      # run Vercel Board on Postgres
 agent-board gateway serve                    # run HTTP + MCP gateway for cloud bots
-agent-board token new --role implementer --project myapp --machine devin-1
+agent-board token new --role implementer --project myapp --phase build --agent devin-cloud --machine devin-1
 
 agent-board skill setup                      # install thin stubs (agent-board + phase-plan/build/verify/review/learn) for Claude Code, Codex, OpenCode, Pi, etc.
 agent-board skill show                       # print the full skill (same as `agent-board --skill`)

@@ -42,12 +42,26 @@ const resolveProject = Effect.fnUntraced(function*(arg: Option.Option<string>, f
   return project
 })
 
-export const inboxCmd = Command.make("inbox", { json: jsonFlag }, Effect.fn(function*({ json }) {
-  const items = yield* runVerb("inbox", {}, readInbox())
-  if (json) return yield* printJson(items)
-  if (items.length === 0) return yield* Console.log("Inbox is empty.")
-  for (const t of items) yield* Console.log(taskLine(t))
-})).pipe(Command.withDescription("List open tasks for your role (or items needing owner attention)"))
+const phaseFilterFlag = Flag.String("phase").pipe(Flag.withDescription("Filter by SDLC phase (e.g. build, verify, review)"), Flag.optional)
+const agentFilterFlag = Flag.String("agent").pipe(Flag.withDescription("Filter by routed agent name"), Flag.optional)
+
+export const inboxCmd = Command.make(
+  "inbox",
+  { project: projectFlag, phase: phaseFilterFlag, agent: agentFilterFlag, json: jsonFlag },
+  Effect.fn(function*({ project, phase, agent, json }) {
+    const p = Option.getOrUndefined(project)
+    const ph = Option.getOrUndefined(phase)
+    const ag = Option.getOrUndefined(agent)
+    const items = yield* runVerb(
+      "inbox",
+      { ...(ph ? { phase: ph } : {}), ...(ag ? { agent: ag } : {}) },
+      readInbox({ ...(p ? { project: p } : {}), ...(ph ? { phases: [ph] } : {}), ...(ag ? { agents: [ag] } : {}) }),
+    )
+    if (json) return yield* printJson(items)
+    if (items.length === 0) return yield* Console.log("Inbox is empty.")
+    for (const t of items) yield* Console.log(taskLine(t))
+  }),
+).pipe(Command.withDescription("List open tasks for your role (or items needing owner attention)"))
 
 export const threadCmd = Command.make("thread", { id: Argument.String("id"), json: jsonFlag }, Effect.fn(function*({ id, json }) {
   const taskId = TaskId.make(id)
@@ -100,14 +114,19 @@ export const requestCmd = Command.make(
 
 export const claimCmd = Command.make(
   "claim",
-  { project: projectFlag, agent: Flag.String("agent").pipe(Flag.withDescription("Filter by routed agent name"), Flag.optional), json: jsonFlag },
-  Effect.fn(function*({ project, agent, json }) {
+  { project: projectFlag, phase: phaseFilterFlag, agent: agentFilterFlag, json: jsonFlag },
+  Effect.fn(function*({ project, phase, agent, json }) {
     const p = Option.getOrUndefined(project)
-    const a = Option.getOrUndefined(agent)
+    const ph = Option.getOrUndefined(phase)
+    const ag = Option.getOrUndefined(agent)
     const res = yield* runVerb(
       "claim",
-      {},
-      doClaim({ ...(p ? { project: p } : {}), ...(a ? { agents: [a] } : {}) }).pipe(Effect.map((c) => ({ task: c ? c.task : null }))),
+      { ...(ph ? { phase: ph } : {}), ...(ag ? { agent: ag } : {}) },
+      doClaim({
+        ...(p ? { project: p } : {}),
+        ...(ph ? { phases: [ph] } : {}),
+        ...(ag ? { agents: [ag] } : {}),
+      }).pipe(Effect.map((c) => ({ task: c ? c.task : null }))),
     )
     if (json) return yield* printJson(res)
     if (!res.task) return yield* Console.log("No ready tasks to claim.")

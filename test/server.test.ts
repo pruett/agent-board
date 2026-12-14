@@ -138,11 +138,43 @@ describe("bot tokens", () => {
         const badRole = yield* Effect.result(issueBotToken({ role: "orchestrator", machine: "x" }))
         expect(badRole._tag).toBe("Failure")
         if (badRole._tag === "Failure") expect(badRole.failure._tag).toBe("Server.InvalidBotToken")
+
+        const scoped = yield* issueBotToken({ role: "reviewer", project: "myapp", phase: "review", agent: "codex", machine: "codex-1" })
+        expect(scoped.token.label).toBe("reviewer myapp review @codex on codex-1")
+        const resolvedScoped = yield* resolveBotToken(scoped.plaintext)
+        expect(resolvedScoped.caller).toEqual({
+          role: "reviewer",
+          project: "myapp",
+          phase: "review",
+          agent: "codex",
+          machine: "codex-1",
+        })
+
+        const mismatchedPhase = yield* Effect.result(
+          issueBotToken({ role: "implementer", project: "myapp", phase: "verify", machine: "x" }),
+        )
+        expect(mismatchedPhase._tag).toBe("Failure")
+        if (mismatchedPhase._tag === "Failure") {
+          expect(mismatchedPhase.failure._tag).toBe("Server.InvalidBotToken")
+          expect(mismatchedPhase.failure.message).toContain("requires role reviewer")
+        }
+
+        const ownerPhase = yield* Effect.result(issueBotToken({ role: "owner", phase: "plan", machine: "x" }))
+        expect(ownerPhase._tag).toBe("Failure")
+        if (ownerPhase._tag === "Failure") expect(ownerPhase.failure._tag).toBe("Server.InvalidBotToken")
+
+        const ownerAgent = yield* Effect.result(issueBotToken({ role: "owner", agent: "claude", machine: "x" }))
+        expect(ownerAgent._tag).toBe("Failure")
+        if (ownerAgent._tag === "Failure") expect(ownerAgent.failure._tag).toBe("Server.InvalidBotToken")
+
         return yield* listBotTokens()
       }).pipe(Effect.provide(BotTokenStore.memoryLayer)),
     )
-    expect(out.length).toBe(1)
-    expect(out[0]?.revoked).toBeInstanceOf(Date)
+    expect(out.length).toBe(2)
+    expect(out.find((t) => t.role === "implementer")?.revoked).toBeInstanceOf(Date)
+    const rev = out.find((t) => t.role === "reviewer")
+    expect(rev?.phase).toBe("review")
+    expect(rev?.agent).toBe("codex")
   })
 })
 

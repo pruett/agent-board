@@ -24,6 +24,12 @@ export const DEFAULT_PIPELINE: ReadonlyArray<string> = phases
 export const ProjectName = Schema.String.check(
   Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,39}$/, { message: "must be 1-40 lowercase letters, digits or -" }),
 )
+export const PhaseName = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,39}$/, { message: "must be 1-40 lowercase letters, digits or -" }),
+)
+export const AgentName = Schema.String.check(
+  Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,39}$/, { message: "must be 1-40 letters, digits, ., _ or -" }),
+)
 
 export const mainChannel = "main"
 export const orgContextChannel = "context/org"
@@ -73,6 +79,8 @@ export interface CallerInfo {
   readonly role: Role
   readonly machine: string
   readonly project?: string | undefined
+  readonly phase?: string | undefined
+  readonly agent?: string | undefined
   readonly task?: TaskId | undefined
 }
 

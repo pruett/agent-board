@@ -230,4 +230,110 @@ describe("gateway HTTP /v1/* and /mcp", () => {
       await tight.g.dispose()
     }
   })
+
+  test("gateway enforces token phase and agent bounds on inbox and claim", async () => {
+    await tb.runAs("owner", newProject("routed"))
+    const routedPrd = [
+      "# Routed",
+      "",
+      "## Goal",
+      "Verify phase and agent isolation over gateway.",
+      "",
+      "## Gate",
+      "none",
+      "",
+      "## Tasks",
+      "| id | what | files | after | agent |",
+      "|---|---|---|---|---|",
+      "| T1 | Web UI | web/a.tsx | - | devin-cloud |",
+      "| T2 | Backend | api/b.ts | - | claude |",
+      "| T3 | Open chore | README.md | - | - |",
+    ].join("\n")
+    await tb.runAs("owner", writeDoc({ project: "routed" }, routedPrd, 0, "seed"))
+    await tb.runAs("owner", approvePlan("routed", { routes: { verify: "claude", review: "codex" } }))
+
+    const env = await Effect.runPromise(
+      Effect.gen(function*() {
+        const devin = yield* issueBotToken({ role: "implementer", project: "routed", phase: "build", agent: "devin-cloud", machine: "devin-1" })
+        const claudeBuild = yield* issueBotToken({ role: "implementer", project: "routed", phase: "build", agent: "claude", machine: "claude-1" })
+        const verifier = yield* issueBotToken({ role: "reviewer", project: "routed", phase: "verify", agent: "claude", machine: "verify-1" })
+        const reviewer = yield* issueBotToken({ role: "reviewer", project: "routed", phase: "review", agent: "codex", machine: "codex-1" })
+        const broadReviewer = yield* issueBotToken({ role: "reviewer", project: "routed", machine: "broad-1" })
+        const g = yield* makeGateway({
+          boardUrl: tb.url,
+          boardToken: Redacted.make(tb.gatewayToken),
+          log: () => {},
+        })
+        return {
+          devin: Redacted.value(devin.plaintext),
+          claudeBuild: Redacted.value(claudeBuild.plaintext),
+          verifier: Redacted.value(verifier.plaintext),
+          reviewer: Redacted.value(reviewer.plaintext),
+          broadReviewer: Redacted.value(broadReviewer.plaintext),
+          g,
+        }
+      }).pipe(Effect.provide(BotTokenStore.memoryLayer)),
+    )
+
+    const call = (verb: string, body: unknown, token: string) =>
+      env.g.fetch(
+        new Request(`http://gw.test/v1/${verb}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        "127.0.0.1",
+      )
+
+    try {
+      // devin-cloud sees T1 (devin-cloud) and T3 (open), never T2 (claude)
+      const devinInbox = (await (await call("inbox", {}, env.devin)).json()) as Array<{ row: string }>
+      expect(devinInbox.map((t) => t.row)).toEqual(["T1", "T3"])
+
+      // Trying to override token bounds is refused with OutOfScope
+      const badAgent = await call("claim", { agent: "claude" }, env.devin)
+      expect(badAgent.status).toBe(403)
+      expect(await badAgent.json()).toMatchObject({ _tag: "Gateway.Refused", reason: "OutOfScope" })
+
+      const badPhase = await call("inbox", { phase: "verify" }, env.devin)
+      expect(badPhase.status).toBe(403)
+      expect(await badPhase.json()).toMatchObject({ _tag: "Gateway.Refused", reason: "OutOfScope" })
+
+      // Complete T1 (devin) and T2 (claude)
+      const c1 = (await (await call("claim", {}, env.devin)).json()) as { task: { id: string; row: string } }
+      expect(c1.task.row).toBe("T1")
+      expect((await call("done", { task: c1.task.id, result: "PR https://github.com/acme/routed/pull/1 at 1111111aaaa" }, env.devin)).status).toBe(200)
+
+      const c2 = (await (await call("claim", {}, env.claudeBuild)).json()) as { task: { id: string; row: string } }
+      expect(c2.task.row).toBe("T2")
+      expect((await call("done", { task: c2.task.id, result: "PR https://github.com/acme/routed/pull/2 at 2222222bbbb" }, env.claudeBuild)).status).toBe(200)
+
+      // Both T1 and T2 are now in verify (claude). Codex review token sees nothing and claims nothing.
+      expect(await (await call("inbox", {}, env.reviewer)).json()).toEqual([])
+      expect(await (await call("claim", {}, env.reviewer)).json()).toEqual({ task: null })
+
+      // Verifier claims and completes T1 -> spawns T1 review (codex) while T2 stays in verify (claude)
+      const v1 = (await (await call("claim", {}, env.verifier)).json()) as { task: { id: string; row: string; phase: string } }
+      expect(v1.task.row).toBe("T1")
+      expect(v1.task.phase).toBe("verify")
+      expect((await call("done", { task: v1.task.id, result: "Verified T1" }, env.verifier)).status).toBe(200)
+
+      // Broad reviewer can narrow via request payload
+      const broadReview = (await (await call("inbox", { phase: "review" }, env.broadReviewer)).json()) as Array<{ row: string; phase: string }>
+      expect(broadReview.map((t) => [t.row, t.phase])).toEqual([["T1", "review"]])
+      const broadVerify = (await (await call("inbox", { phase: "verify" }, env.broadReviewer)).json()) as Array<{ row: string; phase: string }>
+      expect(broadVerify.map((t) => [t.row, t.phase])).toEqual([["T2", "verify"]])
+
+      // Codex review token claims T1 review (not T2 verify), verifier claims T2 verify (not T1 review)
+      const r1 = (await (await call("claim", {}, env.reviewer)).json()) as { task: { id: string; row: string; phase: string } }
+      expect(r1.task.row).toBe("T1")
+      expect(r1.task.phase).toBe("review")
+
+      const v2 = (await (await call("claim", {}, env.verifier)).json()) as { task: { id: string; row: string; phase: string } }
+      expect(v2.task.row).toBe("T2")
+      expect(v2.task.phase).toBe("verify")
+    } finally {
+      await env.g.dispose()
+    }
+  })
 })
