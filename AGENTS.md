@@ -11,6 +11,6 @@ Test with `bun test`; typecheck with `bun run typecheck`; build binary with `bun
 | `packages/gateway` | Public cloud-bot gateway: single verb table → `POST /v1/<verb>` + streamable-HTTP `/mcp`, bot-token auth, token-bucket rate limits |
 | `packages/cli` | The `agent-board` CLI (direct board or remote gateway mode, `board serve/backup/mint`, `gateway serve`, `token`, `--skill`) |
 
-The comprehensive agent skill lives in `skill/SKILL.md` (embedded directly as `agent-board --skill`).
+The comprehensive agent skill lives in `skill/SKILL.md` (embedded directly as `agent-board --skill`). The five phase skills live in `skill/phase-<name>/SKILL.md`; `agent-board skill show phase-<name>` prints one and `agent-board skill setup` installs a stub for each. Edit them here, never in an installed copy.
 
 When writing Effect code, read `node_modules/effect/AGENTS.md` first, then `node_modules/effect/src` and `node_modules/effect/ai-docs` for idiomatic usage. Never edit `node_modules`.

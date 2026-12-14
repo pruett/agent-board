@@ -126,6 +126,14 @@ describe("CLI direct mode, config.toml, remote gateway mode, --skill, and board 
     expect(shown.code, shown.stderr).toBe(0)
     expect(shown.stdout.trim()).toBe(readFileSync(resolve(ROOT, "skill/SKILL.md"), "utf8").trim())
 
+    // show <name> prints a phase skill or its closing doc verbatim, and refuses an unknown name
+    for (const [name, file] of [["phase-build", "skill/phase-build/SKILL.md"], ["phase-review-closing", "skill/phase-review/closing.md"]] as const) {
+      const guide = await runCli(["skill", "show", name], env)
+      expect(guide.code, guide.stderr).toBe(0)
+      expect(guide.stdout.trim()).toBe(readFileSync(resolve(ROOT, file), "utf8").trim())
+    }
+    expect((await runCli(["skill", "show", "phase-ship"], env)).code).not.toBe(0)
+
     // status starts missing
     const st0 = await runCli(["skill", "status", "--json"], env)
     expect(st0.code, st0.stderr).toBe(0)
@@ -145,6 +153,17 @@ describe("CLI direct mode, config.toml, remote gateway mode, --skill, and board 
     expect(readFileSync(stubPath, "utf8")).toContain('agent-board-stub: "1"')
     expect(lstatSync(claudeLink).isSymbolicLink()).toBe(true)
     expect(readlinkSync(claudeLink)).toBe("../../.agents/skills/agent-board")
+
+    // setup also installs one user-invoked stub per phase, each pointing at its own guide
+    const phases = ["plan", "build", "verify", "review", "learn"].map((p) => `phase-${p}`)
+    for (const phase of phases) {
+      const stub = readFileSync(join(fakeHome, ".agents/skills", phase, "SKILL.md"), "utf8")
+      expect(stub).toContain(`name: ${phase}\n`)
+      expect(stub).toContain("disable-model-invocation: true")
+      expect(stub).toContain(`agent-board skill show ${phase}`)
+      expect(readFileSync(join(fakeHome, ".agents/skills", phase, "agents/openai.yaml"), "utf8")).toContain("allow_implicit_invocation: false")
+      expect(readlinkSync(join(fakeHome, ".claude/skills", phase))).toBe(`../../.agents/skills/${phase}`)
+    }
 
     // second setup is idempotent (all current)
     const up2 = await runCli(["skill", "setup", "--json"], env)
@@ -171,5 +190,9 @@ describe("CLI direct mode, config.toml, remote gateway mode, --skill, and board 
     expect(rm.code, rm.stderr).toBe(0)
     expect(existsSync(stubPath)).toBe(false)
     expect(existsSync(claudeLink)).toBe(false)
+    for (const phase of phases) {
+      expect(existsSync(join(fakeHome, ".agents/skills", phase))).toBe(false)
+      expect(existsSync(join(fakeHome, ".claude/skills", phase))).toBe(false)
+    }
   })
 })
