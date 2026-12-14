@@ -63,29 +63,33 @@ const safePath = (rawUrl: string): string => {
 }
 
 // pg-pool crashes Bun on unhandled client error events and reuses timed-out clients unless marked broken on release.
-const guardPool = (pool: Pool, logError: (msg: string) => void): Pool => {
+// Return a thin PgPool wrapper rather than Object.create(pool): Pool.prototype.query calls this.connect(cb) with a callback.
+const guardPool = (pool: Pool, logError: (msg: string) => void) => {
   pool.on("error", (err: Error) => logError(`postgres pool error: ${err.message}`))
-  const rawConnect = pool.connect.bind(pool)
-  const wrapped = Object.create(pool) as Pool
-  wrapped.connect = async () => {
-    const client = await rawConnect()
-    let broken = false
-    const onError = (err: Error) => { broken = true; logError(`postgres client error: ${err.message}`) }
-    client.on("error", onError)
-    const rawQuery = client.query.bind(client)
-    const rawRelease = client.release.bind(client)
-    client.query = ((text: string, values?: unknown[]) =>
-      rawQuery(text, values).catch((err: unknown) => {
-        if (err instanceof Error && /timeout|terminated|connection/i.test(err.message)) broken = true
-        throw err
-      })) as typeof client.query
-    client.release = (err?: Error | boolean) => {
-      client.off("error", onError)
-      return rawRelease(err ?? broken)
-    }
-    return client
+  return {
+    query: (text: string, values?: unknown[]) => pool.query(text, values),
+    end: () => pool.end(),
+    connect: async () => {
+      const client = await pool.connect()
+      let broken = false
+      let released = false
+      const onError = (err: Error) => { broken = true; logError(`postgres client error: ${err.message}`) }
+      client.on("error", onError)
+      return {
+        query: (text: string, values?: unknown[]) =>
+          client.query(text, values).catch((err: unknown) => {
+            if (err instanceof Error && /timeout|terminated|connection/i.test(err.message)) broken = true
+            throw err
+          }),
+        release: (err?: Error | boolean) => {
+          if (released) return
+          released = true
+          if (!broken) client.off("error", onError)
+          client.release(err ?? broken)
+        },
+      }
+    },
   }
-  return wrapped
 }
 
 export const serveBoard = Effect.fn("Server.serveBoard")(function*(

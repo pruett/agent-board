@@ -1,7 +1,8 @@
-/** Read-only config loader (`~/.config/agent-board/config.toml` + environment variables). */
+/** Read-only config loader (`~/.config/agent-board/config.toml`, sibling `.env`, + environment variables). */
 import { existsSync, readFileSync } from "node:fs"
 import { homedir, hostname, userInfo } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+import { parseEnv } from "node:util"
 import { Effect, Layer, Redacted, Schema } from "effect"
 import { Board, Caller, type CallerInfo, type PlanRoutes, Role, type Routes, TaskId } from "@agent-board/protocol"
 import { Refused } from "./errors.ts"
@@ -42,6 +43,12 @@ const ConfigFile = Schema.Struct({
       postingPerMinute: Schema.optionalKey(Schema.Number),
     }),
   ),
+  inspector: Schema.optionalKey(
+    Schema.Struct({
+      port: Schema.optionalKey(Schema.Number),
+      hostname: Schema.optionalKey(Schema.String),
+    }),
+  ),
   routes: Schema.optionalKey(Schema.Record(Schema.String, RouteValue)),
   pipeline: Schema.optionalKey(Schema.Struct({ order: Schema.optionalKey(Schema.Array(Schema.String)) })),
 })
@@ -52,11 +59,106 @@ export const expandHome = (p: string): string => (p === "~" || p.startsWith("~/"
 export const configPath = (env: Record<string, string | undefined> = process.env): string =>
   join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "agent-board", "config.toml")
 
+export const envFilePath = (env: Record<string, string | undefined> = process.env): string =>
+  join(dirname(configPath(env)), ".env")
+
+/** Merge sibling `.env` beneath `env` so explicit environment variables always win. */
+export const mergeEnvFile = (
+  env: Record<string, string | undefined> = process.env,
+): Record<string, string | undefined> => {
+  const path = envFilePath(env)
+  if (!existsSync(path)) return env
+  try {
+    const parsed = parseEnv(readFileSync(path, "utf8"))
+    const merged: Record<string, string | undefined> = { ...env }
+    for (const [k, v] of Object.entries(parsed)) {
+      if (merged[k] === undefined && v !== undefined) merged[k] = v
+    }
+    return merged
+  } catch {
+    return env
+  }
+}
+
+const ENV_REF = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/
+
+const envRefName = (raw: string | undefined): string | undefined => {
+  if (raw === undefined) return undefined
+  const m = ENV_REF.exec(raw.trim())
+  return m ? (m[1] ?? m[2]) : undefined
+}
+
+const isOpRef = (raw: string | undefined): boolean => raw !== undefined && raw.trim().startsWith("op://")
+
 const expandEnvRef = (raw: string | undefined, env: Record<string, string | undefined>): string | undefined => {
   if (raw === undefined) return undefined
-  const m = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/.exec(raw.trim())
-  if (!m) return raw
-  return env[m[1] ?? m[2]!] || undefined
+  const name = envRefName(raw)
+  if (!name) return isOpRef(raw) ? undefined : raw
+  return env[name]?.trim() || undefined
+}
+
+const displayPath = (p: string): string => {
+  const home = homedir()
+  return p === home ? "~" : p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p
+}
+
+const shellPath = (p: string): string => {
+  const shown = displayPath(p)
+  if (/^[~A-Za-z0-9._/@-]+$/.test(shown)) return shown
+  const home = homedir()
+  if (p.startsWith(`${home}/`)) return `"$HOME${p.slice(home.length).replace(/(["$`\\])/g, "\\$1")}"`
+  return JSON.stringify(p)
+}
+
+interface MissingVar {
+  readonly name: string
+  readonly example: string
+}
+
+const formatBootstrapError = (
+  heading: string,
+  missing: ReadonlyArray<MissingVar>,
+  env: Record<string, string | undefined>,
+  opts: { readonly opRefs?: ReadonlyArray<string>; readonly footer?: string } = {},
+): string => {
+  const envFile = envFilePath(env)
+  const cfgFile = configPath(env)
+  const envShown = displayPath(envFile)
+  const cfgShown = displayPath(cfgFile)
+  const envExists = existsSync(envFile)
+  const cfgExists = existsSync(cfgFile)
+
+  const seen = new Set<string>()
+  const unique = missing.filter((m) => (seen.has(m.name) ? false : (seen.add(m.name), true)))
+
+  const lines: Array<string> = [heading]
+  if (opts.opRefs && opts.opRefs.length > 0) {
+    lines.push(
+      `  ${cfgShown} contains op:// references (${opts.opRefs.join(", ")}), which agent-board no longer resolves directly.`,
+    )
+  }
+  if (!envExists) {
+    lines.push(`  ${envShown} was not found${cfgExists ? ` (referenced by ${cfgShown})` : ""}.`)
+  } else {
+    lines.push(`  ${envShown} exists, but does not define: ${unique.map((m) => m.name).join(", ")}.`)
+  }
+  lines.push("")
+  if (!envExists) {
+    lines.push(`Create ${envShown} with chmod 600 (or export these variables in your environment):`)
+    lines.push("")
+    lines.push(`  mkdir -p ${shellPath(dirname(envFile))} && umask 077 && cat > ${shellPath(envFile)} <<'EOF'`)
+    for (const m of unique) lines.push(`  ${m.name}="${m.example}"`)
+    lines.push("  EOF")
+  } else {
+    lines.push(`Add the missing variables to ${envShown} (or export them in your environment):`)
+    lines.push("")
+    for (const m of unique) lines.push(`  ${m.name}="${m.example}"`)
+  }
+  if (opts.footer) {
+    lines.push("")
+    lines.push(opts.footer)
+  }
+  return lines.join("\n")
 }
 
 export const readConfigFile = Effect.fn("Cli.readConfigFile")(function*(
@@ -89,8 +191,9 @@ export interface RemoteConnection {
 export type Connection = DirectConnection | RemoteConnection
 
 export const loadConnection = Effect.fn("Cli.loadConnection")(function*(
-  env: Record<string, string | undefined> = process.env,
+  rawEnv: Record<string, string | undefined> = process.env,
 ): Effect.fn.Return<Connection, Refused> {
+  const env = mergeEnvFile(rawEnv)
   const cfg = yield* readConfigFile(env)
   const abUrl = env.AGENT_BOARD_URL?.trim()
   const abToken = env.AGENT_BOARD_TOKEN?.trim()
@@ -109,14 +212,30 @@ export const loadConnection = Effect.fn("Cli.loadConnection")(function*(
   if (url && token) {
     return { mode: "direct", url: url.replace(/\/+$/, ""), token: Redacted.make(token), ...(cfg.lease ? { lease: cfg.lease } : {}) }
   }
+  const missing: Array<MissingVar> = []
+  const opRefs: Array<string> = []
+  if (!url) missing.push({ name: envRefName(cfg.url) ?? "BOARD_URL", example: "http://localhost:8788/api/board" })
+  if (!token) {
+    if (isOpRef(cfg.token)) opRefs.push("token")
+    missing.push({ name: envRefName(cfg.token) ?? "BOARD_TOKEN", example: "..." })
+  }
   return yield* new Refused({
-    message: `not configured: set AGENT_BOARD_URL + AGENT_BOARD_TOKEN (or BOARD_URL + BOARD_TOKEN, or ${configPath(env)})`,
+    message: formatBootstrapError(
+      `not configured (missing ${missing.map((m) => m.name).join(", ")})`,
+      missing,
+      env,
+      {
+        opRefs,
+        footer: "(Or set AGENT_BOARD_URL + AGENT_BOARD_TOKEN for remote gateway mode.)",
+      },
+    ),
   })
 })
 
 export const loadCaller = Effect.fn("Cli.loadCaller")(function*(
-  env: Record<string, string | undefined> = process.env,
+  rawEnv: Record<string, string | undefined> = process.env,
 ): Effect.fn.Return<CallerInfo, Refused> {
+  const env = mergeEnvFile(rawEnv)
   const cfg = yield* readConfigFile(env)
   const role = yield* Schema.decodeUnknownEffect(Role)(env.AGENT_BOARD_ROLE?.trim() || "owner").pipe(
     Effect.mapError((e) => new Refused({ message: `invalid AGENT_BOARD_ROLE: ${e.message.replace(/\n\s*/g, " ")}` })),
@@ -156,16 +275,32 @@ export interface BoardServerSettings {
   readonly agents?: Redacted.Redacted<string> | undefined
 }
 
-export const loadBoardSettings = Effect.fn("Cli.loadBoardSettings")(function*(
-  env: Record<string, string | undefined> = process.env,
-): Effect.fn.Return<BoardServerSettings, Refused> {
-  const cfg = yield* readConfigFile(env)
+const inspectBoardSettings = (
+  cfg: ConfigFile,
+  env: Record<string, string | undefined>,
+): {
+  readonly settings?: BoardServerSettings
+  readonly missing: Array<MissingVar>
+  readonly opRefs: Array<string>
+} => {
   const b = cfg.board
   const url = env.BOARD_URL?.trim() || expandEnvRef(cfg.url, env) || "http://localhost:8788/api/board"
   const token = env.BOARD_TOKEN?.trim() || expandEnvRef(cfg.token, env)
-  if (!token) return yield* new Refused({ message: "missing board token: set BOARD_TOKEN or top-level `token` in config.toml" })
+  const missing: Array<MissingVar> = []
+  const opRefs: Array<string> = []
+  if (!token) {
+    if (isOpRef(cfg.token)) opRefs.push("token")
+    missing.push({ name: envRefName(cfg.token) ?? "BOARD_TOKEN", example: "..." })
+  }
+  const dbRef = envRefName(b?.databaseUrl)
+  const explicitDb = env.DATABASE_URL?.trim() || expandEnvRef(b?.databaseUrl, env)
+  if (!explicitDb && (dbRef || isOpRef(b?.databaseUrl))) {
+    if (isOpRef(b?.databaseUrl)) opRefs.push("board.databaseUrl")
+    missing.push({ name: dbRef ?? "DATABASE_URL", example: "postgres://user:pass@host:5432/db" })
+  }
+  if (missing.length > 0 || !token) return { missing, opRefs }
   const user = userInfo().username
-  const databaseUrl = env.DATABASE_URL?.trim() || expandEnvRef(b?.databaseUrl, env) || `postgres://${user}@localhost:5432/agent_board`
+  const databaseUrl = explicitDb || `postgres://${user}@localhost:5432/agent_board`
   const port = b?.port ?? (Number(new URL(url).port) || 8788)
   const host = b?.hostname ?? "127.0.0.1"
   const files = expandHome(b?.files ?? join(homedir(), ".local/state/agent-board/files"))
@@ -173,16 +308,39 @@ export const loadBoardSettings = Effect.fn("Cli.loadBoardSettings")(function*(
   const ownerId = b?.ownerId ?? `token:user:${ownerHandle}`
   const agents = expandEnvRef(b?.tokens, env)
   return {
-    url,
-    port,
-    hostname: host,
-    databaseUrl: Redacted.make(databaseUrl),
-    files,
-    token: Redacted.make(token),
-    ownerId,
-    ownerHandle,
-    ...(agents ? { agents: Redacted.make(agents) } : {}),
+    missing,
+    opRefs,
+    settings: {
+      url,
+      port,
+      hostname: host,
+      databaseUrl: Redacted.make(databaseUrl),
+      files,
+      token: Redacted.make(token),
+      ownerId,
+      ownerHandle,
+      ...(agents ? { agents: Redacted.make(agents) } : {}),
+    },
   }
+}
+
+export const loadBoardSettings = Effect.fn("Cli.loadBoardSettings")(function*(
+  rawEnv: Record<string, string | undefined> = process.env,
+): Effect.fn.Return<BoardServerSettings, Refused> {
+  const env = mergeEnvFile(rawEnv)
+  const cfg = yield* readConfigFile(env)
+  const res = inspectBoardSettings(cfg, env)
+  if (!res.settings) {
+    return yield* new Refused({
+      message: formatBootstrapError(
+        `missing required secrets: ${res.missing.map((m) => m.name).join(", ")}`,
+        res.missing,
+        env,
+        { opRefs: res.opRefs },
+      ),
+    })
+  }
+  return res.settings
 })
 
 export interface GatewayServerSettings {
@@ -198,29 +356,133 @@ export interface GatewayServerSettings {
   readonly routes: PlanRoutes
 }
 
-export const loadGatewaySettings = Effect.fn("Cli.loadGatewaySettings")(function*(
-  env: Record<string, string | undefined> = process.env,
-): Effect.fn.Return<GatewayServerSettings, Refused> {
+export interface InspectorServerSettings {
+  readonly port: number
+  readonly hostname: string
+}
+
+export const loadInspectorSettings = Effect.fn("Cli.loadInspectorSettings")(function*(
+  rawEnv: Record<string, string | undefined> = process.env,
+): Effect.fn.Return<InspectorServerSettings, Refused> {
+  const env = mergeEnvFile(rawEnv)
   const cfg = yield* readConfigFile(env)
+  return {
+    port: cfg.inspector?.port ?? 8789,
+    hostname: cfg.inspector?.hostname ?? "127.0.0.1",
+  }
+})
+
+const inspectGatewaySettings = (
+  cfg: ConfigFile,
+  env: Record<string, string | undefined>,
+): {
+  readonly settings?: GatewayServerSettings
+  readonly missing: Array<MissingVar>
+  readonly opRefs: Array<string>
+} => {
   const g = cfg.gateway
   const b = cfg.board
   const boardUrl = expandEnvRef(g?.boardUrl, env) || env.BOARD_URL?.trim() || expandEnvRef(cfg.url, env) || "http://localhost:8788/api/board"
   const boardToken = env.GATEWAY_BOARD_TOKEN?.trim() || expandEnvRef(g?.boardToken, env)
-  if (!boardToken) return yield* new Refused({ message: "missing gateway boardToken: set GATEWAY_BOARD_TOKEN or [gateway] boardToken" })
   const ownerBoardToken = env.GATEWAY_OWNER_BOARD_TOKEN?.trim() || expandEnvRef(g?.ownerBoardToken, env)
+  const missing: Array<MissingVar> = []
+  const opRefs: Array<string> = []
+  if (!boardToken) {
+    if (isOpRef(g?.boardToken)) opRefs.push("gateway.boardToken")
+    missing.push({ name: envRefName(g?.boardToken) ?? "GATEWAY_BOARD_TOKEN", example: "..." })
+  }
+  const ownerRef = envRefName(g?.ownerBoardToken)
+  if (!ownerBoardToken && (ownerRef || isOpRef(g?.ownerBoardToken))) {
+    if (isOpRef(g?.ownerBoardToken)) opRefs.push("gateway.ownerBoardToken")
+    missing.push({ name: ownerRef ?? "GATEWAY_OWNER_BOARD_TOKEN", example: "..." })
+  }
+  const dbRef = envRefName(b?.databaseUrl)
+  const explicitDb = env.DATABASE_URL?.trim() || expandEnvRef(b?.databaseUrl, env)
+  if (!explicitDb && (dbRef || isOpRef(b?.databaseUrl))) {
+    if (isOpRef(b?.databaseUrl)) opRefs.push("board.databaseUrl")
+    missing.push({ name: dbRef ?? "DATABASE_URL", example: "postgres://user:pass@host:5432/db" })
+  }
+  if (missing.length > 0 || !boardToken) return { missing, opRefs }
   const user = userInfo().username
-  const databaseUrl = env.DATABASE_URL?.trim() || expandEnvRef(b?.databaseUrl, env) || `postgres://${user}@localhost:5432/agent_board`
-  const routes = yield* loadRoutes(env)
+  const databaseUrl = explicitDb || `postgres://${user}@localhost:5432/agent_board`
+  const routes: PlanRoutes = {
+    routes: cfg.routes ?? {},
+    ...(cfg.pipeline?.order && cfg.pipeline.order.length > 0 ? { order: cfg.pipeline.order } : {}),
+  }
   return {
-    boardUrl,
-    boardToken: Redacted.make(boardToken),
-    ...(ownerBoardToken ? { ownerBoardToken: Redacted.make(ownerBoardToken) } : {}),
-    databaseUrl: Redacted.make(databaseUrl),
-    port: g?.port ?? 8790,
-    hostname: g?.hostname ?? "127.0.0.1",
-    ...(g?.ratePerMinute !== undefined ? { ratePerMinute: g.ratePerMinute } : {}),
-    ...(g?.rateBurst !== undefined ? { rateBurst: g.rateBurst } : {}),
-    ...(g?.postingPerMinute !== undefined ? { postingPerMinute: g.postingPerMinute } : {}),
-    routes,
+    missing,
+    opRefs,
+    settings: {
+      boardUrl,
+      boardToken: Redacted.make(boardToken),
+      ...(ownerBoardToken ? { ownerBoardToken: Redacted.make(ownerBoardToken) } : {}),
+      databaseUrl: Redacted.make(databaseUrl),
+      port: g?.port ?? 8790,
+      hostname: g?.hostname ?? "127.0.0.1",
+      ...(g?.ratePerMinute !== undefined ? { ratePerMinute: g.ratePerMinute } : {}),
+      ...(g?.rateBurst !== undefined ? { rateBurst: g.rateBurst } : {}),
+      ...(g?.postingPerMinute !== undefined ? { postingPerMinute: g.postingPerMinute } : {}),
+      routes,
+    },
+  }
+}
+
+export const loadGatewaySettings = Effect.fn("Cli.loadGatewaySettings")(function*(
+  rawEnv: Record<string, string | undefined> = process.env,
+): Effect.fn.Return<GatewayServerSettings, Refused> {
+  const env = mergeEnvFile(rawEnv)
+  const cfg = yield* readConfigFile(env)
+  const res = inspectGatewaySettings(cfg, env)
+  if (!res.settings) {
+    return yield* new Refused({
+      message: formatBootstrapError(
+        `missing required secrets: ${res.missing.map((m) => m.name).join(", ")}`,
+        res.missing,
+        env,
+        { opRefs: res.opRefs },
+      ),
+    })
+  }
+  return res.settings
+})
+
+export interface StartSettings {
+  readonly board: BoardServerSettings
+  readonly inspector?: InspectorServerSettings | undefined
+  readonly gateway?: GatewayServerSettings | undefined
+}
+
+export const loadStartSettings = Effect.fn("Cli.loadStartSettings")(function*(
+  opts: { readonly noInspector?: boolean; readonly noGateway?: boolean } = {},
+  rawEnv: Record<string, string | undefined> = process.env,
+): Effect.fn.Return<StartSettings, Refused> {
+  const env = mergeEnvFile(rawEnv)
+  const cfg = yield* readConfigFile(env)
+  const boardRes = inspectBoardSettings(cfg, env)
+  const gwRes = opts.noGateway ? undefined : inspectGatewaySettings(cfg, env)
+  const missing = [...boardRes.missing, ...(gwRes?.missing ?? [])]
+  const opRefs = [...boardRes.opRefs, ...(gwRes?.opRefs ?? [])]
+  if (!boardRes.settings || (gwRes && !gwRes.settings)) {
+    const seen = new Set<string>()
+    const names = missing.map((m) => m.name).filter((n) => (seen.has(n) ? false : (seen.add(n), true)))
+    return yield* new Refused({
+      message: formatBootstrapError(
+        `missing required secrets: ${names.join(", ")}`,
+        missing,
+        env,
+        {
+          opRefs,
+          ...(gwRes && gwRes.missing.length > 0 ? { footer: "(Pass --no-gateway to start without gateway tokens.)" } : {}),
+        },
+      ),
+    })
+  }
+  const inspector: InspectorServerSettings | undefined = opts.noInspector
+    ? undefined
+    : { port: cfg.inspector?.port ?? 8789, hostname: cfg.inspector?.hostname ?? "127.0.0.1" }
+  return {
+    board: boardRes.settings,
+    ...(inspector ? { inspector } : {}),
+    ...(gwRes?.settings ? { gateway: gwRes.settings } : {}),
   }
 })

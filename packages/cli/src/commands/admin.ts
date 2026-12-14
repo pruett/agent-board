@@ -5,7 +5,7 @@ import { hostname } from "node:os"
 import { join } from "node:path"
 import { Console, Effect, Option, Redacted, Result } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
-import { expandHome, loadBoardSettings, loadGatewaySettings } from "../config.ts"
+import { expandHome, loadBoardSettings, loadGatewaySettings, loadStartSettings } from "../config.ts"
 import { Refused } from "../errors.ts"
 import { jsonFlag, printJson, projectFlag } from "../io.ts"
 
@@ -196,4 +196,68 @@ export const tokenCmd = Command.make("token").pipe(
   Command.withSubcommands([tokenNew, tokenList, tokenRotate, tokenRevoke]),
 )
 
-export const adminCommands = [boardCmd, gatewayCmd, tokenCmd] as const
+const startCmd = Command.make(
+  "start",
+  {
+    quiet: Flag.Boolean("quiet").pipe(Flag.withDescription("Log errors only for board requests"), Flag.withDefault(false)),
+    noInspector: Flag.Boolean("no-inspector").pipe(Flag.withDescription("Skip starting the VB Inspector UI"), Flag.withDefault(false)),
+    noGateway: Flag.Boolean("no-gateway").pipe(Flag.withDescription("Skip starting the cloud-bot gateway"), Flag.withDefault(false)),
+  },
+  Effect.fn(function*({ quiet, noInspector, noGateway }) {
+    const { board: boardCfg, inspector: inspCfg, gateway: gwCfg } = yield* loadStartSettings({ noInspector, noGateway })
+    const [serverMod, gwMod] = yield* Effect.promise(() =>
+      Promise.all([import("@agent-board/server"), gwCfg ? import("@agent-board/gateway") : Promise.resolve(undefined)]),
+    )
+    yield* Effect.scoped(
+      Effect.gen(function*() {
+        const serving = yield* serverMod.serveBoard({
+          url: boardCfg.url,
+          port: boardCfg.port,
+          hostname: boardCfg.hostname,
+          databaseUrl: boardCfg.databaseUrl,
+          files: boardCfg.files,
+          quiet,
+          auth: {
+            token: boardCfg.token,
+            ownerId: boardCfg.ownerId,
+            ownerHandle: boardCfg.ownerHandle,
+            ...(boardCfg.agents ? { agents: boardCfg.agents } : {}),
+          },
+        }).pipe(Effect.mapError((e) => new Refused({ message: e.message })))
+        for (const line of serverMod.describeServing(serving)) yield* Console.log(line)
+
+        if (inspCfg) {
+          const insp = yield* serverMod.serveInspector({
+            boardUrl: boardCfg.url,
+            token: boardCfg.token,
+            port: inspCfg.port,
+            hostname: inspCfg.hostname,
+          }).pipe(Effect.mapError((e) => new Refused({ message: e.message })))
+          yield* Console.log(`inspector: ${insp.url}`)
+        }
+
+        if (gwCfg && gwMod) {
+          const { listening } = yield* gwMod.serveGateway({
+            boardUrl: gwCfg.boardUrl,
+            boardToken: gwCfg.boardToken,
+            ...(gwCfg.ownerBoardToken ? { ownerBoardToken: gwCfg.ownerBoardToken } : {}),
+            routes: gwCfg.routes,
+            port: gwCfg.port,
+            hostname: gwCfg.hostname,
+            ...(gwCfg.ratePerMinute ? { ratePerMinute: gwCfg.ratePerMinute } : {}),
+            ...(gwCfg.rateBurst ? { rateBurst: gwCfg.rateBurst } : {}),
+            ...(gwCfg.postingPerMinute ? { postingPerMinute: gwCfg.postingPerMinute } : {}),
+          }).pipe(
+            Effect.provide(serverMod.postgresBotTokensUrlLayer(gwCfg.databaseUrl)),
+            Effect.mapError((e) => new Refused({ message: e.message })),
+          )
+          yield* Console.log(`gateway: http://${listening} (board: ${gwCfg.boardUrl})`)
+        }
+
+        yield* Effect.never
+      }),
+    )
+  }),
+).pipe(Command.withDescription("Start Agent Board (board server, VB Inspector UI, and cloud-bot gateway)"))
+
+export const adminCommands = [startCmd, boardCmd, gatewayCmd, tokenCmd] as const
