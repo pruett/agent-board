@@ -160,6 +160,24 @@ export const newProject = Effect.fn("Protocol.newProject")(function*(
   return { name, ...(repo ? { repo } : {}) }
 })
 
+/** Mark a project entry closed in `context/org` without canceling active closing-review/learn tasks. */
+export const markProjectClosed = Effect.fn("Protocol.markProjectClosed")(function*(
+  name: string,
+  reason: string,
+): Effect.fn.Return<boolean, BoardError, Board> {
+  const board = yield* Board
+  const entry = yield* projectEntry(name)
+  if (!entry) return false
+  if (entry.labels[label.closed] === "yes") return true
+  yield* board.label(entry.id, { set: { [label.closed]: "yes" } })
+  yield* board.reply(entry.id, `Closed: ${reason}`)
+  return true
+})
+
+const isPreservedOnClose = (t: { readonly state: string; readonly labels: Record<string, string> }): boolean =>
+  t.labels[label.phase] === "learn" ||
+  (t.labels[label.phase] === "review" && !t.labels[label.row] && t.state === "claimed")
+
 export const closeProject = Effect.fn("Protocol.closeProject")(function*(
   name: string,
   reason: string,
@@ -175,11 +193,11 @@ export const closeProject = Effect.fn("Protocol.closeProject")(function*(
   const openProj = yield* board.listTasks(projectChannel(name), { state: "open" })
   let canceled = 0
   for (const t of [...openWork, ...openProj]) {
+    if (isPreservedOnClose(t)) continue
     yield* board.cancel(t.id, `project ${name} closed: ${reason}`)
     canceled++
   }
-  yield* board.label(entry.id, { set: { [label.closed]: "yes" } })
-  yield* board.reply(entry.id, `Closed: ${reason}`)
+  yield* markProjectClosed(name, reason)
   return { project: name, canceled }
 })
 

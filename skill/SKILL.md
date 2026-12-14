@@ -72,7 +72,7 @@ Set `AGENT_BOARD_ROLE` (`orchestrator` for `plan`/`learn`, `implementer` for `bu
 
 ### `review` (role: `reviewer`)
 - **Per-row PR review** (`row` set): review diff, verify proof, and CI checks. Never merge a single row's PR. Pass with `done` (once every row's review passes, the board automatically creates the project closing review); request changes with `fail` naming file, line, and impact.
-- **Project closing review** (`row` absent): inspect `agent-board report <p>`, ask the owner once (`ask --owner-call`) before merging all PRs in `after` order, close the project (`project close`), and finish with `done` (board automatically spawns `learn`).
+- **Project closing review** (`row` absent): inspect `agent-board report <p>`, ask the owner once (`ask --owner-call`) before merging all PRs in `after` order, then finish with `done` (board automatically closes the project and spawns `learn`).
 
 ### `learn` (role: `orchestrator`)
 - Read `agent-board report <p>` (especially `misses`) and `rules show`.

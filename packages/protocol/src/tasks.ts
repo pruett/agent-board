@@ -17,6 +17,7 @@ import {
   type TaskRef,
   workChannel,
 } from "./model.ts"
+import { markProjectClosed } from "./docs.ts"
 import { nextValue, parseNext, phaseRole, prOf, startProjectReview } from "./plan.ts"
 
 const RESULT_MAX = 400
@@ -105,22 +106,31 @@ export const claim = Effect.fn("Protocol.claim")(function*(
   const caller = yield* Caller
   const board = yield* Board
   const project = opts.project ?? caller.project
-  const channels = project
-    ? [projectChannel(project), workChannel(project)]
+  const queries: Array<{ readonly ch: string; readonly labels: Record<string, string> }> = project
+    ? [
+        ...(caller.role === "orchestrator" ? [{ ch: mainChannel, labels: { [label.for]: caller.role, [label.project]: project } }] : []),
+        { ch: projectChannel(project), labels: { [label.for]: caller.role } },
+        { ch: workChannel(project), labels: { [label.for]: caller.role } },
+      ]
     : caller.role === "orchestrator"
-    ? [mainChannel, "p/"]
-    : ["p/"]
+    ? [
+        { ch: mainChannel, labels: { [label.for]: caller.role } },
+        { ch: "p/", labels: { [label.for]: caller.role } },
+      ]
+    : [{ ch: "p/", labels: { [label.for]: caller.role } }]
 
   const candidates: Array<BoardTask> = []
-  for (const ch of channels) {
+  for (const q of queries) {
     const list = yield* board
-      .listTasks(ch, { state: "ready", labels: { [label.for]: caller.role } })
+      .listTasks(q.ch, { state: "ready", labels: q.labels })
       .pipe(Effect.catchIf((e) => e.status === 403 || e.status === 404, () => Effect.succeed([])))
     candidates.push(...list)
   }
+  // When targeting a specific project, prefer project-channel tasks (e.g. learn/escalations) over main-channel requests.
+  const rank = (t: BoardTask) => (project && t.channel === mainChannel ? 1 : 0)
   const filtered = candidates
     .filter((t) => !opts.agents || !t.labels[label.agent] || opts.agents.includes(t.labels[label.agent]!))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || Number(a.id) - Number(b.id))
+    .sort((a, b) => rank(a) - rank(b) || a.createdAt.localeCompare(b.createdAt) || Number(a.id) - Number(b.id))
 
   for (const candidate of filtered) {
     const won = yield* board.claim(candidate.id).pipe(
@@ -192,6 +202,11 @@ export const done = Effect.fn("Protocol.done")(function*(
 
   const remaining = parseNext(t.labels[label.next])
   const project = t.labels[label.project] ?? projectOfChannel(t.channel)
+  if (project && !t.labels[label.row] && t.labels[label.phase] === "review") {
+    yield* markProjectClosed(project, summarize(result)).pipe(
+      Effect.catchIf((e) => e.status === 403 || e.status === 404, () => Effect.void),
+    )
+  }
   if (remaining.length > 0 && project) {
     const [next, ...rest] = remaining
     const nextPhase = next!.phase

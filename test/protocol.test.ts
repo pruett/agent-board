@@ -256,4 +256,47 @@ describe("protocol end-to-end 5-phase SDLC", () => {
     expect(escalated?.task.phase).toBe("plan")
     expect(escalated?.task.text).toContain("2 send-backs")
   })
+
+  test("orchestrator claim --project finds main plan tasks and closing review preserves learn on close", async () => {
+    await tb.runAs("owner", newProject("other"))
+    await tb.runAs("owner", newProject("delta"))
+    await tb.runAs("owner", request("Unrelated work", "other"))
+    const deltaReq = await tb.runAs("owner", request("Launch delta", "delta"))
+
+    // Claiming with --project finds delta's plan task in main instead of other's older task
+    const claimed = await tb.runAs("orchestrator", claim({ project: "delta" }))
+    expect(claimed?.task.id).toBe(deltaReq.id)
+    expect(claimed?.task.phase).toBe("plan")
+
+    await tb.runAs("orchestrator", writeDoc({ project: "delta" }, samplePrd("none", "| T1 | Ship | a.ts | - | claude |"), 0, "plan"))
+    await tb.runAs("orchestrator", startPlan("delta"))
+    await tb.runAs("orchestrator", done("Started T1", deltaReq.id))
+
+    const b = await tb.runAs("implementer", claim({ project: "delta" }))
+    await tb.runAs("implementer", done("PR https://github.com/acme/delta/pull/1 at 1111111aaaaaa", b!.task.id))
+    const v = await tb.runAs("reviewer", claim({ project: "delta" }))
+    await tb.runAs("reviewer", done("Verified", v!.task.id))
+    const r = await tb.runAs("reviewer", claim({ project: "delta" }))
+    await tb.runAs("reviewer", done("LGTM", r!.task.id))
+
+    // Claim closing review; calling closeProject before done does not cancel the claimed closing review
+    const closing = await tb.runAs("reviewer", claim({ project: "delta" }))
+    expect(closing?.task.phase).toBe("review")
+    expect(closing?.task.row).toBeUndefined()
+
+    const preClose = await tb.runAs("owner", closeProject("delta", "launched"))
+    expect(preClose.canceled).toBe(0)
+
+    await tb.runAs("reviewer", done("Merged PR #1", closing!.task.id))
+
+    // Project is closed and learn is still spawned and claimable
+    expect((await tb.runAs("owner", listProjects())).map((p) => p.name)).not.toContain("delta")
+    const learn = await tb.runAs("orchestrator", claim({ project: "delta" }))
+    expect(learn?.task.phase).toBe("learn")
+
+    // Re-closing while learn is active also preserves learn
+    const postClose = await tb.runAs("owner", closeProject("delta", "launched"))
+    expect(postClose.canceled).toBe(0)
+    await tb.runAs("orchestrator", done("Logged lesson", learn!.task.id))
+  })
 })
